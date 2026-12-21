@@ -74,6 +74,28 @@ final class Errors
         return self::make($response->getStatusCode(), is_array($body) ? $body : $text, $headers);
     }
 
+    /**
+     * A failed download from a CDN or storage host: classified by status only, and neither the
+     * message nor the exception carries the body (a storage error names its bucket and key).
+     */
+    public static function download(ResponseInterface $response, string $host, bool $upload = false): Exception\ApiException
+    {
+        $status = $response->getStatusCode();
+        $headers = [];
+        foreach ($response->getHeaders() as $name => $values) {
+            $headers[strtolower((string) $name)] = implode(', ', $values);
+        }
+        $class = self::BY_STATUS[$status] ?? Exception\ApiException::class;
+        return new $class(
+            $upload
+                ? "could not upload the file: HTTP $status to $host"
+                : "could not download the file: HTTP $status from $host",
+            $status,
+            retryAfter: self::retryAfter($headers['retry-after'] ?? null),
+            headers: $headers,
+        );
+    }
+
     /** @param array<string, string> $headers lower-case names */
     public static function make(?int $status, mixed $body, array $headers = []): Exception\ApiException
     {

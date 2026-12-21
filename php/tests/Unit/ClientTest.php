@@ -45,6 +45,22 @@ final class ClientTest extends TestCase
         $this->assertSame('modality=video&locale=zh-TW', $m->calls[0]->getUri()->getQuery());
     }
 
+    public function testNoDiscoverableTransportIsAVberException(): void
+    {
+        $strategies = \Http\Discovery\ClassDiscovery::getStrategies();
+        \Http\Discovery\ClassDiscovery::setStrategies([]);
+        try {
+            new Client(['api_key' => 'k', 'http_client' => new \Vber\Tests\MockClient(fn () => new Response(200))]);
+            $this->fail('no exception');
+        } catch (Exception\VberException $e) {
+            $this->assertStringContainsString('composer require symfony/http-client nyholm/psr7', $e->getMessage());
+            $this->assertStringContainsString('http_client', $e->getMessage());
+            $this->assertInstanceOf(\Http\Discovery\Exception\NotFoundException::class, $e->getPrevious());
+        } finally {
+            \Http\Discovery\ClassDiscovery::setStrategies(is_array($strategies) ? $strategies : iterator_to_array($strategies));
+        }
+    }
+
     public function testInvalidBaseUrl(): void
     {
         $this->expectExceptionMessage('invalid base_url');
@@ -57,7 +73,7 @@ final class ClientTest extends TestCase
         $acct = $c->account->retrieve();
         $r = $m->calls[0];
         $this->assertSame('Bearer ' . Support::KEY, $r->getHeaderLine('Authorization'));
-        $this->assertStringStartsWith('vber-sdk-php/0.1.3', $r->getHeaderLine('User-Agent'));
+        $this->assertStringStartsWith('vber-sdk-php/0.1.4', $r->getHeaderLine('User-Agent'));
         $this->assertSame('abc', $r->getHeaderLine('X-Trace'));
         $this->assertFalse($r->hasHeader('Idempotency-Key'));
         $this->assertSame(Support::fixture('account')['response']['headers']['X-Request-Id'], $acct->meta()->requestId);

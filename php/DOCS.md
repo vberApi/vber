@@ -3,7 +3,7 @@ title: PHP SDK
 description: The official PHP client — PSR-18 compatible, PHP 8.1+, Composer.
 sdk: php
 package: vber/sdk
-version: 0.1.3
+version: 0.1.4
 install: composer require vber/sdk
 order: 4
 ---
@@ -22,6 +22,8 @@ composer require vber/sdk symfony/http-client nyholm/psr7
 
 With Symfony HttpClient (or Guzzle) installed the client configures it itself — timeouts on,
 redirects off. Any other PSR-18 client is found through `php-http/discovery`, or passed explicitly.
+With none installed and none passed, `new Vber\Client()` throws a `VberException` that names the
+command above.
 
 ## Configure
 
@@ -36,7 +38,7 @@ $client = new Vber\Client([
 |---|---|---|
 | `api_key` | `VBER_API_KEY` | Your key (`sk-vb-…`). Pass `null` to read the public catalogue anonymously. |
 | `base_url` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
-| `timeout` | `600` | Seconds, applied to the Symfony or Guzzle client the SDK creates. |
+| `timeout` | `600` | Seconds, applied to the Symfony or Guzzle client the SDK creates. Per client only: there is no per-call timeout. |
 | `max_retries` | `2` | Retries after connection errors, timeouts, `409`, `429` and `503`. |
 | `max_retry_delay` | `60` | Longest `Retry-After` waited out automatically; a longer one is thrown at once. |
 | `default_headers` | — | Extra headers on every API request (never sent to result downloads). |
@@ -46,7 +48,10 @@ $client = new Vber\Client([
 
 Every method takes its parameters as an array (unknown members, such as model parameters from the
 model's `input_schema`, are sent as they are) and an optional `$options` array:
-`idempotency_key`, `max_retries`, `headers`, and `wait` on task and video creation.
+`idempotency_key`, `max_retries`, `headers`, and `wait` on task and video creation. `$options` is
+always the last argument, after any others a method takes, as in `tasks->run($params, $wait, $options)`,
+`tasks->wait($id, $wait, $options)`, `files->upload($file, $waitReady, $readyTimeout, $options)`,
+`models->retrieve($id, $params, $options)` and `videos->downloadContent($id, $variant, $options)`.
 
 ## Chat
 
@@ -147,6 +152,10 @@ $client->tasks->downloadTo($task, 'fox.mp4');          // streams to disk
 $bytes = $client->tasks->download($task, 1)->contents(); // any result, in memory
 ```
 
+A failed download throws the exception of its HTTP status (`NotFoundException` for a 404, and so on)
+with the message `could not download the file: HTTP <status> from <host>`; the storage host's error
+body is left out.
+
 ## Queue and cancellation
 
 Your account has a concurrency limit per model category (`text`, `image`, `video`, `audio`,
@@ -223,7 +232,7 @@ $edited = $client->images->edit(['model' => $model, 'prompt' => 'Snowy pine fore
 $vectors = $client->embeddings->create(['model' => $model, 'input' => ['red fox', 'arctic fox']]);
 
 $speech = $client->audio->speech->create(['model' => $model, 'input' => 'Red foxes hunt by sound.', 'voice' => $voice]);
-$speech->meta->cost; // charge from X-Cost
+$speech->meta()->cost; // charge from X-Cost
 $speech->saveTo('fox.mp3');
 
 $text = $client->audio->transcriptions->create(['model' => $model, 'file' => FileInput::fromPath('clip.mp3')]);
@@ -366,8 +375,8 @@ Money::formatUsd(30 * Money::toNanoUsd('0.2790924')); // "8.3728": 30 s, rounded
 
 ## Response metadata
 
-Every response object has `meta()` (`requestId`, `cost` from `X-Cost`, `rateLimit`, `concurrency` —
+Every response object, pages, streams and binary responses included, has `meta()` (`requestId`, `cost` from `X-Cost`, `rateLimit`, `concurrency` —
 from `X-Concurrency-*` on a synchronous generation response: the `limit` of the pool it counted in and
 `remaining`, how many more requests you can start now (the pool's free slots, or fewer when your API
 key's own concurrency limit leaves fewer); null when the pool is unlimited — `idempotencyKey`,
-`headers`) and `toArray()` with the JSON exactly as received.
+`headers`); JSON response objects also have `toArray()` with the JSON exactly as received.

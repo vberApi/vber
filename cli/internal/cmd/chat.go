@@ -47,7 +47,7 @@ prompt (and with a terminal) an interactive conversation starts; with a pipe, st
 prompt.`,
 		Example: `
 vber models list --modality text      # the chat model IDs and their prices
-vber run chat <chat-model-id> "Write a haiku about vbere"
+vber run chat <chat-model-id> "Write a haiku about a mosaic"
 git diff | vber run chat <chat-model-id> "Review this change:" --max-tokens 800 --max-cost 0.05
 vber run chat <chat-model-id> --image ./chart.png "What does this chart show?"
 vber run chat <chat-model-id> "Summarise" --messages @history.json --json`,

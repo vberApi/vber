@@ -14,7 +14,7 @@ images, audio, video and long-running tasks behind one key.
 <dependency>
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.1.3</version>
+  <version>0.1.4</version>
 </dependency>
 ```
 
@@ -42,7 +42,7 @@ client.tasks().downloadTo(task, Path.of("fox.mp4"));
 System.out.println(task.id() + " " + task.cost());
 ```
 
-`<chat-model-id>` and `<video-model-id>` stand for IDs from the model catalogue: `client.models().list(new ModelListParams(), RequestOptions.NONE)` lists them, with their prices.
+`<chat-model-id>` and `<video-model-id>` stand for IDs from the model catalogue: `client.models().list()` lists them, with their prices.
 
 Streaming, quotes, files, webhooks, errors and every option are in [DOCS.md](./DOCS.md).
 

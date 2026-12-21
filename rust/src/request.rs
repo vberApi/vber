@@ -8,7 +8,7 @@ use reqwest::{Method, StatusCode, Url};
 use serde::de::DeserializeOwned;
 use tokio::time::{sleep, timeout_at};
 
-use crate::error::{ApiError, Error, ErrorKind, Result, header};
+use crate::error::{ApiError, Error, ErrorKind, Result, header, parse_retry_after};
 use crate::types::{ConcurrencySlots, RateLimit, ResponseMeta, SetResponse};
 use crate::{Client, RequestOptions};
 
@@ -310,7 +310,16 @@ impl Client {
                     meta,
                 });
             }
-            let err = ApiError::from_response(status.as_u16(), body, headers);
+            // A result download from, or an upload to, a CDN or storage host (not the API's origin).
+            let foreign = call.external
+                && Url::parse(&cfg.base_url)
+                    .ok()
+                    .is_none_or(|b| b.origin() != url.origin());
+            let err = if foreign {
+                storage_error(status.as_u16(), &call.method, &url, headers)
+            } else {
+                ApiError::from_response(status.as_u16(), body, headers)
+            };
             if !last {
                 let delay = if call.external {
                     status.is_server_error().then(|| backoff(attempt))
@@ -374,6 +383,24 @@ pub(crate) fn path_id(id: &str) -> Result<String> {
         }
     }
     Ok(out)
+}
+
+/// The error of a CDN or storage host: classified by status, its body (storage XML naming the
+/// bucket and key) kept out of the error; the message names the host only.
+fn storage_error(status: u16, method: &Method, url: &Url, headers: HeaderMap) -> ApiError {
+    let host = match url.port() {
+        Some(port) => format!("{}:{port}", url.host_str().unwrap_or_default()),
+        None => url.host_str().unwrap_or_default().to_owned(),
+    };
+    let message = if method == Method::GET {
+        format!("could not download the file: HTTP {status} from {host}")
+    } else {
+        format!("could not upload the file: HTTP {status} to {host}")
+    };
+    let mut err = ApiError::local(status, message, ErrorKind::of_status(status));
+    err.retry_after = header(&headers, "retry-after").and_then(|v| parse_retry_after(&v));
+    err.headers = headers;
+    err
 }
 
 pub(crate) fn not_found(status: u16, message: &str) -> Error {

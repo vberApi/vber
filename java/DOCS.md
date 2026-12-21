@@ -3,8 +3,8 @@ title: Java SDK
 description: The official Java client — Java 11+, java.net.http, Maven.
 sdk: java
 package: ai.vber:vber-sdk
-version: 0.1.3
-install: Maven dependency ai.vber:vber-sdk:0.1.3
+version: 0.1.4
+install: Maven dependency ai.vber:vber-sdk:0.1.4
 order: 5
 ---
 
@@ -20,11 +20,11 @@ unchecked `VberException`. 繁體中文版：[`DOCS.zh-TW.md`](DOCS.zh-TW.md).
 <dependency>
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.1.3</version>
+  <version>0.1.4</version>
 </dependency>
 ```
 
-Gradle: `implementation("ai.vber:vber-sdk:0.1.3")`.
+Gradle: `implementation("ai.vber:vber-sdk:0.1.4")`.
 
 ## Configure
 
@@ -34,6 +34,19 @@ VberClient client = VberClient.builder()
         .maxRetries(3)
         .build();
 ```
+
+Everything lives in five packages; `WaitOptions` is a nested class of `Resources`:
+
+```java
+import ai.vber.sdk.*;                               // VberClient, RequestOptions, FileInput, Stream, BinaryResponse, Page, Webhooks, Money
+import ai.vber.sdk.errors.*;                        // VberException, ApiException and its subclasses
+import ai.vber.sdk.models.*;                        // ChatCompletion, Task, Quote, Message, Video, WebhookEvent, …
+import ai.vber.sdk.params.*;                        // ChatCompletionParams, TaskCreateParams, ModelListParams, …
+import ai.vber.sdk.resources.Resources.WaitOptions; // polling options of tasks().run() and tasks().await()
+```
+
+`ai.vber.sdk.Stream` has the same simple name as `java.util.stream.Stream`: in a file that uses both,
+write one of them with its package.
 
 | Builder method | Default | Meaning |
 |---|---|---|
@@ -47,7 +60,16 @@ VberClient client = VberClient.builder()
 | `webhookSecret` | `VBER_WEBHOOK_SECRET` | Secret(s) for `client.webhooks()`. |
 
 Per-call `RequestOptions`: `idempotencyKey`, `timeout`, `maxRetries`, `header`, and `wait` for task and
-video creation. Parameter builders have typed setters for the documented members and `put(name,
+video creation. Every call takes them as its last argument, and the overload without them sends
+`RequestOptions.NONE`:
+
+```java
+Message reply = client.messages().create(MessageParams.of(model, 1024).message("user", "Hello"),
+        RequestOptions.builder().idempotencyKey("order-42").timeout(Duration.ofSeconds(30)).build());
+```
+
+A result download or a file upload to storage uses only their `timeout` and `maxRetries`: no key and no
+header leaves for a host other than the API. Parameter builders have typed setters for the documented members and `put(name,
 value)` for anything else, such as model parameters from the model's `input_schema`.
 
 ## Chat
@@ -75,8 +97,9 @@ try (ChatCompletionStream stream = client.chat().completions().stream(params)) {
 }
 ```
 
-Closing the stream cancels the request; the tokens produced so far are charged. An error after output
-started is thrown from the loop as a typed exception.
+Closing the stream cancels the request; the tokens produced so far are charged. A stream closed
+before its end never reads the final chunk, so its `usage()` stays `null` and does not show that charge.
+An error after output started is thrown from the loop as a typed exception.
 
 ## Quotes
 
@@ -145,6 +168,10 @@ client.tasks().downloadTo(task, Path.of("fox.mp4"));   // streams to disk
 byte[] still = client.tasks().download(task, 1).bytes(); // any result
 ```
 
+A failed download throws the exception class of its HTTP status (`NotFoundException` for a 404,
+`PermissionDeniedException` for a 403) with the message `could not download the file: HTTP <status>
+from <host>`: the file host's response body, which can name storage buckets and keys, is left out.
+
 ## Queue and cancellation
 
 Your account has a concurrency limit per model category (`text`, `image`, `video`, `audio`,
@@ -211,6 +238,7 @@ ImagesResponse images = client.images().generate(ImageGenerateParams.of("seedrea
 images.data().get(0).url();
 
 client.images().edit(ImageEditParams.of(model, "Snowy pine forest background").image(FileInput.of(Path.of("fox.png"))));
+client.images().edit(ImageEditParams.of(model, "Snowy pine forest background").image(FileInput.of(pngBytes, "fox.png", "image/png")));
 // image / mask: URL strings go as JSON, FileInput values as multipart
 
 EmbeddingsResponse vectors = client.embeddings().create(EmbeddingParams.of(model, List.of("red fox", "arctic fox")));
@@ -223,6 +251,10 @@ try (BinaryResponse speech = client.audio().speech().create(SpeechParams.of(mode
 TranscriptionResponse text = client.audio().transcriptions().create(TranscriptionParams.of(model, FileInput.of(Path.of("clip.mp3"))));
 ```
 
+`FileInput.of(path)` reads a local file and guesses its content type from the extension.
+`FileInput.of(bytes, filename, contentType)` takes bytes already in memory, such as an upload your own
+server received; a `null` content type is guessed from the filename.
+
 ## Files
 
 ```java
@@ -231,7 +263,8 @@ client.tasks().run(TaskCreateParams.of("seedance-2-5", Map.of("prompt", prompt, 
 ```
 
 The SDK registers the file with its SHA-256, uploads the bytes to the pre-signed URL (without your
-key) and waits until the file is `ready`.
+key) and waits until the file is `ready`. Bytes in memory upload the same way, with
+`FileInput.of(bytes, filename, contentType)`; an upload needs a content type.
 
 ## Account and models
 
@@ -241,7 +274,7 @@ account.available();
 account.concurrency().categories(); // per category: limit() (null: unlimited), inUse(), queued()
 account.concurrency().models();     // models with a pool of their own
 
-ModelList models = client.models().list(new ModelListParams().modality("video"), RequestOptions.NONE);
+ModelList models = client.models().list(new ModelListParams().modality("video"));
 ModelDetail detail = client.models().retrieve("seedance-2-5"); // inputSchema(), outputSchema(), pricing()
 ```
 
@@ -325,7 +358,7 @@ Verify every delivery over the **raw** body before trusting it:
 ```java
 WebhookEvent event;
 try {
-    event = client.webhooks().verify(rawBody, headers); // headers: Map<String, String or List<String>>
+    event = client.webhooks().verify(rawBody, headers); // rawBody: byte[] or String; headers: Map<String, String or List<String>>
 } catch (WebhookVerificationException e) {
     return 400;
 }
@@ -334,6 +367,9 @@ if ("task.succeeded".equals(event.type())) {
 }
 ```
 
+- `rawBody` is the body exactly as received, as a `byte[]` or a `String` (encoded as UTF-8 to check the
+  signature); never JSON your framework parsed and serialized again. `headers` is the request's
+  headers in any case, each value a `String` or a `List<String>`.
 - `X-Vber-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`; during a rotation the
   header carries one `v1` per active secret, and several secrets may be configured.
 - Signatures older than five minutes are refused, against replays

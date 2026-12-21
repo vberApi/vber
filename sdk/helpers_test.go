@@ -3,7 +3,9 @@ package vber_test
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,9 +30,28 @@ type fixtureFile struct {
 	Response fixtureResponse `json:"response"`
 }
 
+// sharedFile returns the path of a file shared by every SDK in the repository (sdks/fixtures,
+// sdks/spec). They sit outside this module, so the module zip (go test go.vber.ai/sdk from the module
+// cache) does not have them: the test is skipped then. Call it from the test's own goroutine, before
+// starting a server whose handler reads fixtures.
+func sharedFile(t *testing.T, parts ...string) string {
+	t.Helper()
+	path := filepath.Join(append([]string{".."}, parts...)...)
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		t.Skipf("skipped: %s is not here; this test reads the shared fixtures of the SDK repository, which the Go module does not include", filepath.ToSlash(path))
+	}
+	return path
+}
+
+// needFixtures skips the test when the shared fixtures are missing.
+func needFixtures(t *testing.T) {
+	t.Helper()
+	sharedFile(t, "fixtures")
+}
+
 func fixture(t *testing.T, name string) fixtureResponse {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "fixtures", name+".json"))
+	b, err := os.ReadFile(filepath.Join(sharedFile(t, "fixtures"), name+".json"))
 	if err != nil {
 		t.Fatal(err)
 	}

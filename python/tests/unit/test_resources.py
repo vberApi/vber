@@ -321,6 +321,23 @@ def test_files_upload(make_client) -> None:
     assert put.method == "PUT" and "authorization" not in put.headers and put.content == b"hello png"
 
 
+def test_failed_upload_names_only_status_and_host(make_client) -> None:
+    created = fixture("file_create")["response"]["body"]
+    xml = b'<?xml version="1.0"?><Error><Code>AccessDenied</Code><BucketName>private-bucket</BucketName></Error>'
+
+    def h(r: httpx.Request, i: int) -> httpx.Response:
+        if str(r.url) == created["upload"]["url"]:
+            return httpx.Response(403, content=xml, headers={"content-type": "application/xml"})
+        return respond(fixture("file_create"))
+
+    c, _ = make_client(h)
+    host = httpx.URL(created["upload"]["url"]).host
+    with pytest.raises(vber.PermissionDeniedError) as ei:
+        c.files.upload(("fox.png", b"x"), content_type="image/png")
+    assert str(ei.value) == f"could not upload the file: HTTP 403 to {host}"
+    assert "bucket" not in repr(ei.value.body).lower()
+
+
 def test_files_upload_rejected(make_client) -> None:
     created = fixture("file_create")["response"]["body"]
 
@@ -396,3 +413,92 @@ def test_presigned_url_is_sent_byte_for_byte(make_client) -> None:
     c, rec = make_client(h)
     c.files.upload(b"png", filename="x.png", content_type="image/png")
     assert rec.calls[1].url.raw_path.decode() == url.split("storage.test", 1)[1]
+
+
+def test_stream_text_sync_and_async(make_client) -> None:
+    c, _ = make_client(lambda r, i: respond(fixture("chat_stream")))
+    with c.chat.completions.stream(model="dev-chat", messages=MSGS) as s:
+        assert isinstance(s, vber.ChatCompletionStream)
+        sync_text = list(s.text())
+        assert s.usage is not None
+    assert sync_text and all(isinstance(t, str) and t for t in sync_text)
+
+    async def main() -> None:
+        def h(r: httpx.Request) -> httpx.Response:
+            return respond(fixture("chat_stream"))
+
+        async with vber.AsyncVber(api_key=KEY, base_url="http://api.test", http_client=httpx.AsyncClient(transport=httpx.MockTransport(h)), max_retries=0) as ac:
+            async with await ac.chat.completions.stream(model="dev-chat", messages=MSGS) as s:
+                assert isinstance(s, vber.AsyncChatCompletionStream)
+                assert [t async for t in s.text()] == sync_text
+                assert s.usage is not None and s.usage.cost == "0.0001"
+            with pytest.raises(RuntimeError):
+                async for _ in s.text():
+                    pass
+
+    asyncio.run(main())
+
+
+def test_async_streams_mirror_the_sync_ones() -> None:
+    def public(cls: type) -> set:
+        return {n for n in dir(cls) if not n.startswith("_") or n in ("__enter__", "__exit__", "__iter__")}
+
+    swap = {"__enter__": "__aenter__", "__exit__": "__aexit__", "__iter__": "__aiter__"}
+    for sync_cls, async_cls in ((vber.Stream, vber.AsyncStream), (vber.ChatCompletionStream, vber.AsyncChatCompletionStream)):
+        missing = {swap.get(n, n) for n in public(sync_cls)} - set(dir(async_cls))
+        assert not missing, f"{async_cls.__name__} lacks {missing}"
+
+
+STORAGE_XML = b"<?xml version='1.0'?><Error><Code>AccessDenied</Code><BucketName>secret-bucket</BucketName><Key>r7d/abc/output.mp4</Key></Error>"
+
+
+def test_failed_cdn_download_names_only_status_and_host(make_client, tmp_path: Path) -> None:
+    done = vber.Task.from_dict(fixture("task_succeeded")["response"]["body"])
+    host = httpx.URL(done.output_urls()[0]).host
+    c, _ = make_client(lambda r, i: httpx.Response(403, headers={"content-type": "application/xml"}, content=STORAGE_XML))
+    for call in (lambda: c.tasks.download(done), lambda: c.tasks.download_to(done, tmp_path / "o.mp4")):
+        with pytest.raises(vber.PermissionDeniedError) as ei:
+            call()
+        e = ei.value
+        assert e.message == str(e) == f"could not download the file: HTTP 403 from {host}"
+        assert e.status == 403 and e.body is None and b"secret-bucket" not in repr(e).encode()
+
+    def h(r: httpx.Request, i: int) -> httpx.Response:
+        if r.url.path.endswith("/content"):
+            return respond(fixture("video_content"))
+        return httpx.Response(404, content=STORAGE_XML)
+
+    c, _ = make_client(h)
+    with pytest.raises(vber.NotFoundError, match=r"^could not download the file: HTTP 404 from cdn\.vber\.ai$"):
+        c.videos.download_content("task_1")
+
+    async def main() -> None:
+        async with vber.AsyncVber(
+            api_key=KEY, base_url="http://api.test", max_retries=0,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(500, content=STORAGE_XML))),
+        ) as ac:
+            with pytest.raises(vber.InternalServerError) as ei:
+                await ac.tasks.download(done)
+            assert str(ei.value) == f"could not download the file: HTTP 500 from {host}"
+
+    asyncio.run(main())
+
+
+def test_failed_api_error_keeps_its_envelope(make_client) -> None:
+    body = {"error": {"type": "not_found_error", "code": "resource_not_found", "message": "No such task.", "request_id": "req_9"}}
+    c, _ = make_client(lambda r, i: httpx.Response(404, json=body))
+    with pytest.raises(vber.NotFoundError) as ei:
+        c.videos.download_content("task_1")
+    assert ei.value.message == "No such task." and ei.value.request_id == "req_9"
+
+
+def test_storage_on_the_api_host_name_but_another_port_is_still_storage(make_client) -> None:
+    # A local stack serves the API on localhost:7080 and storage on localhost:59100.
+    xml = b'<?xml version="1.0"?><Error><Code>NoSuchKey</Code><BucketName>private-bucket</BucketName></Error>'
+    c, _ = make_client(lambda r, i: httpx.Response(404, content=xml, headers={"content-type": "application/xml"}))
+    body = fixture("task_succeeded")["response"]["body"]
+    task = vber.Task.from_dict({**body, "output": {"video_url": "http://api.test:59100/r/v.mp4"}})
+    with pytest.raises(vber.NotFoundError) as ei:
+        c.tasks.download(task)
+    assert str(ei.value) == "could not download the file: HTTP 404 from api.test:59100"
+    assert "bucket" not in repr(ei.value.body).lower()

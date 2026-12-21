@@ -19,7 +19,7 @@ from typing import Any, Dict, Generator, List, Mapping, Optional, Tuple, Type, U
 
 import httpx
 
-from ._errors import APIConnectionError, APIError, APITimeoutError, VberError, make_api_error
+from ._errors import _BY_STATUS, APIConnectionError, APIError, APITimeoutError, VberError, make_api_error, parse_retry_after
 from ._models import BaseModel, ConcurrencySlots, RateLimit, ResponseMeta
 from ._streaming import AsyncStream, Stream
 from ._version import __version__
@@ -175,6 +175,39 @@ def error_of(resp: httpx.Response) -> APIError:
     return make_api_error(resp.status_code, body, {k.lower(): v for k, v in resp.headers.items()})
 
 
+def download_error(resp: httpx.Response, host: str, upload: bool = False) -> APIError:
+    """The error of a failed download from (or upload to) a CDN or storage host: class by status,
+    and only the status and host in the message. The body (storage XML naming a bucket and key) is
+    dropped."""
+    headers = {k.lower(): v for k, v in resp.headers.items()}
+    if upload:
+        message = f"could not upload the file: HTTP {resp.status_code} to {host}"
+    else:
+        message = f"could not download the file: HTTP {resp.status_code} from {host}"
+    err = _BY_STATUS.get(resp.status_code, APIError)(
+        message, status=resp.status_code, retry_after=parse_retry_after(headers.get("retry-after")), headers=headers
+    )
+    err.args = (message,)
+    return err
+
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _origin(url: httpx.URL) -> Tuple[str, str, Optional[int]]:
+    scheme = url.scheme.lower()
+    return scheme, url.host.lower(), url.port or _DEFAULT_PORTS.get(scheme)
+
+
+def _error(cfg: Config, req: Request, resp: httpx.Response) -> APIError:
+    # The origin that answered, after any redirect: storage can share the API's host name on
+    # another port (a local stack), so the port counts too.
+    if req.external and _origin(resp.url) != _origin(httpx.URL(cfg.base_url)):
+        host = resp.url.netloc.decode("ascii") if resp.url.port else resp.url.host
+        return download_error(resp, host, upload=req.method != "GET")
+    return error_of(resp)
+
+
 def backoff(attempt: int) -> float:
     return min(0.5 * 2**attempt, 8.0) * (1 - random.random() * 0.25)
 
@@ -258,7 +291,7 @@ class SyncTransport:
             if not _ok(req, resp):
                 resp.read()
                 resp.close()
-                err = error_of(resp)
+                err = _error(self.cfg, req, resp)
                 if not last and ((req.external and resp.status_code >= 500) or (not req.external and retryable(err))):
                     delay = backoff(attempt) if req.external else retry_delay(attempt, err, self.cfg.max_retry_delay)
                     if delay is not None:
@@ -315,7 +348,7 @@ class AsyncTransport:
             if not _ok(req, resp):
                 await resp.aread()
                 await resp.aclose()
-                err = error_of(resp)
+                err = _error(self.cfg, req, resp)
                 if not last and ((req.external and resp.status_code >= 500) or (not req.external and retryable(err))):
                     delay = backoff(attempt) if req.external else retry_delay(attempt, err, self.cfg.max_retry_delay)
                     if delay is not None:

@@ -9,10 +9,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import ai.vber.sdk.Support.Reply;
 import ai.vber.sdk.Support.Server;
+import ai.vber.sdk.errors.ApiTimeoutException;
 import ai.vber.sdk.errors.BillingException;
 import ai.vber.sdk.errors.FileRejectedException;
 import ai.vber.sdk.errors.GenerationFailedException;
 import ai.vber.sdk.errors.MaxCostExceededException;
+import ai.vber.sdk.errors.NotFoundException;
+import ai.vber.sdk.errors.PermissionDeniedException;
 import ai.vber.sdk.errors.TaskFailedException;
 import ai.vber.sdk.errors.TaskNotCancellableException;
 import ai.vber.sdk.errors.VberException;
@@ -35,6 +38,7 @@ import ai.vber.sdk.params.EmbeddingParams;
 import ai.vber.sdk.params.ImageEditParams;
 import ai.vber.sdk.params.ImageGenerateParams;
 import ai.vber.sdk.params.MessageParams;
+import ai.vber.sdk.params.ModelListParams;
 import ai.vber.sdk.params.ResponseParams;
 import ai.vber.sdk.params.SpeechParams;
 import ai.vber.sdk.params.TaskCreateParams;
@@ -471,6 +475,83 @@ class ResourcesTest {
                 return Reply.json(200, cur);
             })) {
                 assertThrows(FileRejectedException.class, () -> Support.client(api).files().upload(new FileInput(new byte[] {1}, "x.png", "image/png")));
+            }
+        }
+    }
+
+    @Test
+    void perCallOptionsReachEveryCall() {
+        try (Server s = new Server((r, i) -> {
+            if ("slow".equals(r.header("X-Case"))) {
+                Thread.sleep(400);
+            }
+            switch (r.path) {
+                case "/v1/messages": return Reply.of(r.text().contains("\"stream\":true") ? "messages_stream" : r.text().contains("\"dry_run\":true") ? "chat_quote" : "messages_create");
+                case "/v1/responses": return Reply.of(r.text().contains("\"dry_run\":true") ? "chat_quote" : "responses_create");
+                case "/v1/models": return Reply.of("models_list");
+                case "/v1/videos/task_1": return Reply.of("video_create");
+                default: return Reply.of("task_cancel");
+            }
+        })) {
+            VberClient c = Support.client(s);
+            RequestOptions o = RequestOptions.builder().idempotencyKey("order-42").header("X-Case", "fast").build();
+            c.messages().create(MessageParams.of("dev-chat", 8).message("user", "x"), o);
+            c.responses().create(ResponseParams.of("dev-chat", "x"), o);
+            c.responses().quote(ResponseParams.of("dev-chat", "x"), o);
+            c.tasks().cancel("task_1", o);
+            try (Stream<StreamEvent> st = c.messages().stream(MessageParams.of("dev-chat", 8).message("user", "x"), o)) {
+                assertEquals("message_start", st.iterator().next().type());
+            }
+            for (int i = 0; i < 5; i++) {
+                assertEquals("order-42", s.call(i).header("Idempotency-Key"), s.call(i).path);
+                assertEquals("fast", s.call(i).header("X-Case"));
+            }
+            assertEquals("/v1/tasks/task_1/cancel", s.call(3).path);
+            assertEquals(true, s.call(2).json().get("dry_run"));
+            c.videos().retrieve("task_1", o);
+            assertEquals("fast", s.call(5).header("X-Case"));
+            assertNull(s.call(5).header("Idempotency-Key"));
+            c.models().list(new ModelListParams().modality("video"));
+            assertEquals("modality=video", s.call(6).query);
+            RequestOptions slow = RequestOptions.builder().timeout(Duration.ofMillis(100)).header("X-Case", "slow").build();
+            assertThrows(ApiTimeoutException.class, () -> c.messages().create(MessageParams.of("dev-chat", 8).message("user", "x"), slow));
+            assertThrows(ApiTimeoutException.class, () -> c.videos().retrieve("task_1", slow));
+        }
+    }
+
+    @Test
+    void failedTransfersNameOnlyStatusAndHost() {
+        String xml = "<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code><BucketName>vber-results-prod</BucketName><Key>acct_1/task_1/v.mp4</Key></Error>";
+        try (Server cdn = new Server((r, i) -> Reply.bytes(r.path.equals("/gone.mp4") ? 404 : 403, "application/xml", xml.getBytes(StandardCharsets.UTF_8)));
+             Server api = new Server((r, i) -> Reply.json(500, Map.of()))) {
+            Map<String, Object> out = new LinkedHashMap<>(Support.body("task_succeeded"));
+            out.put("output", Map.of("video_url", cdn.url() + "/v.mp4", "thumbnail_url", cdn.url() + "/gone.mp4"));
+            Task done = Json.MAPPER.convertValue(out, Task.class);
+            VberClient c = Support.client(api); // the CDN is another origin than the API
+            PermissionDeniedException e = assertThrows(PermissionDeniedException.class,
+                    () -> c.tasks().download(done, 0, RequestOptions.builder().header("X-Secret", "s").build()));
+            assertEquals(Integer.valueOf(403), e.status());
+            assertEquals("403 could not download the file: HTTP 403 from " + cdn.url().replaceFirst("^http://", ""), e.getMessage());
+            assertNull(e.body());
+            assertNull(e.code());
+            assertNull(cdn.call(0).header("X-Secret"));
+            assertNull(cdn.call(0).header("Authorization"));
+            NotFoundException nf = assertThrows(NotFoundException.class, () -> c.tasks().download(done, 1));
+            assertEquals("404 could not download the file: HTTP 404 from " + cdn.url().replaceFirst("^http://", ""), nf.getMessage());
+            assertFalse(nf.getMessage().contains("vber-results-prod"));
+        }
+        try (Server storage = new Server((r, i) -> Reply.bytes(403, "application/xml", xml.getBytes(StandardCharsets.UTF_8)))) {
+            Map<String, Object> created = new LinkedHashMap<>(Support.body("file_create"));
+            Map<String, Object> upload = new LinkedHashMap<>(castMap(created.get("upload")));
+            upload.put("url", storage.url() + "/up/x.png?X-Amz-Signature=abc");
+            created.put("upload", upload);
+            try (Server api = new Server((r, i) -> Reply.json(200, created))) {
+                PermissionDeniedException e = assertThrows(PermissionDeniedException.class,
+                        () -> Support.client(api).files().upload(FileInput.of(new byte[] {1, 2}, "x.png", null), RequestOptions.builder().idempotencyKey("file-1").build()));
+                assertEquals("403 could not upload the file: HTTP 403 to " + storage.url().replaceFirst("^http://", ""), e.getMessage());
+                assertNull(e.body());
+                assertEquals("file-1", api.call(0).header("Idempotency-Key"));
+                assertEquals("image/png", api.call(0).json().get("content_type"));
             }
         }
     }

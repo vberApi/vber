@@ -3,7 +3,7 @@ title: Go SDK
 description: 官方 Go 用戶端：只用標準函式庫、支援 context、以迭代器處理分頁。
 sdk: go
 package: go.vber.ai/sdk
-version: 0.1.3
+version: 0.1.4
 install: go get go.vber.ai/sdk
 order: 3
 ---
@@ -85,7 +85,9 @@ if err := stream.Err(); err != nil { // a typed *APIError when the stream ended 
 fmt.Println(stream.Usage.Cost)
 ```
 
-取消 context（或呼叫 `Close`）會取消請求，已產生的 token 照常扣費。
+`Close` 也能提早結束串流，可從任何 goroutine 呼叫：之後 `Next` 回傳 `false`，`Err` 維持 `nil`。
+取消 context 同樣會取消請求，此時 `Err` 回傳包裝了 context 錯誤的 `*ConnectionError`。
+無論哪一種，已產生的 token 照常扣費。
 
 ## 報價
 
@@ -154,8 +156,12 @@ one, err := client.Tasks.Get(ctx, created.ID)
 
 ```go
 n, err := client.Tasks.DownloadTo(ctx, task, "fox.mp4") // streams to disk
-file, err := client.Tasks.Download(ctx, task, 1)        // any result, as an io.ReadCloser; Close it
+file, err := client.Tasks.Download(ctx, task, 1)        // any result: a *BinaryResponse; read file.Body, or Bytes()/WriteTo(); Close it
 ```
+
+`Download`、`Videos.DownloadContent` 與 `Audio.Speech.New` 回傳的是 `*vber.BinaryResponse`，而不是
+`io.Reader`。從 CDN 下載失敗時回傳依 HTTP 狀態分類的 `*APIError`，訊息為
+`could not download the file: HTTP <status> from <host>`；儲存服務的錯誤內容不會保留。
 
 結果檔案在 `task.ExpiresAt` 到期（預設為 7 天）。
 
@@ -307,11 +313,16 @@ API 錯誤是 `*vber.APIError`（`Status`、`Type`、`Code`、`Message`、`Param
 | `ErrServiceUnavailable` | 503 | `service_unavailable` |
 | `ErrGatewayTimeout` | 504 | `timeout` |
 
-`ErrMaxCostExceeded` 同時符合 `ErrBilling`，422 類別符合 `ErrUnprocessable`，5xx 類別符合 `ErrServer`。
-傳輸層的失敗符合 `ErrConnection`（逾時則另外符合 `ErrTimeout`）。
+部分類別同時符合較廣的類別：
 
-`ErrTaskNotCancellable` 同時符合 `ErrConflict`，`ErrQueueFull` 同時符合 `ErrRateLimit`。呼叫本身從不
-回傳 `queue_timeout`：它是排隊超過最長排隊時間的任務（不收費）其 `*TaskFailedError` 的 `Code()`。
+- `ErrMaxCostExceeded` 符合 `ErrBilling`。
+- `ErrTaskNotCancellable` 符合 `ErrConflict`，`ErrQueueFull` 符合 `ErrRateLimit`。
+- 三個 422 類別（`ErrIdempotencyKeyReused`、`ErrContentRejected`、`ErrInputUnprocessable`）
+  符合 `ErrUnprocessable`。
+- 四個 5xx 類別符合 `ErrServer`。
+
+傳輸層的失敗是 `*ConnectionError`，符合 `ErrConnection`（逾時則另外符合 `ErrTimeout`）。
+呼叫本身從不回傳 `queue_timeout`：它是排隊超過最長排隊時間的任務（不收費）其 `*TaskFailedError` 的 `Code()`。
 
 ```go
 var apiErr *vber.APIError
@@ -321,7 +332,7 @@ case errors.Is(err, vber.ErrQueueFull) && errors.As(err, &apiErr):
 case errors.Is(err, vber.ErrBilling):
 	// top up
 case errors.As(err, &apiErr):
-	log.Print(apiErr.Code, apiErr.Message, apiErr.RequestID) // quote the request id to support
+	log.Printf("%s: %s (request %s)", apiErr.Code, apiErr.Message, apiErr.RequestID) // quote the request id to support
 }
 ```
 
@@ -336,6 +347,9 @@ case errors.As(err, &apiErr):
 - 每個 POST 都帶有 `Idempotency-Key`（`sdk-<uuid>`），每次重試都相同：API 會重送第一次的結果，而不會
   執行並扣費兩次。`WithIdempotencyKey` 能讓請求跨行程安全地重複送出（鍵保留 24 小時）。
 - context 限制一切；取消它會立即停止重試、等待與輪詢。
+- context 被取消或逾期時，回傳 context 本身的錯誤（`context.Canceled` 或 `context.DeadlineExceeded`，
+  即 `ctx.Err()` 的值），它既不符合 `ErrConnection` 也不符合 `ErrTimeout`。若正在讀取串流，串流會以
+  包裝該錯誤的 `*ConnectionError` 結束：`errors.Is(stream.Err(), context.Canceled)` 成立。
 
 ## Webhook
 

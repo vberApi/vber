@@ -17,6 +17,12 @@ final class BinaryResponse
     ) {
     }
 
+    /** The request id, X-Cost and rate-limit facts of the response. */
+    public function meta(): ResponseMeta
+    {
+        return $this->meta;
+    }
+
     /** The whole body as a string. */
     public function contents(): string
     {

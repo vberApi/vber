@@ -38,6 +38,7 @@ func TestEnvironmentAndBaseURL(t *testing.T) {
 }
 
 func TestAnonymousCatalogue(t *testing.T) {
+	needFixtures(t)
 	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) { write(w, fixture(t, "models_list")) })
 	c, _ := vber.NewClient(vber.WithAnonymous(), vber.WithBaseURL(s.URL))
 	list, err := c.Models.List(context.Background(), vber.ModelListParams{Modality: "video", Locale: "zh-TW"})
@@ -50,6 +51,7 @@ func TestAnonymousCatalogue(t *testing.T) {
 }
 
 func TestHeadersMetaAndIdempotency(t *testing.T) {
+	needFixtures(t)
 	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
 		if r.URL.Path == "/v1/account" {
 			write(w, fixture(t, "account"))
@@ -64,7 +66,7 @@ func TestHeadersMetaAndIdempotency(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := s.call(0).Header
-	if h.Get("Authorization") != "Bearer "+testKey || !strings.HasPrefix(h.Get("User-Agent"), "vber-sdk-go/0.1.3") || h.Get("X-Trace") != "abc" || h.Get("Idempotency-Key") != "" {
+	if h.Get("Authorization") != "Bearer "+testKey || !strings.HasPrefix(h.Get("User-Agent"), "vber-sdk-go/0.1.4") || h.Get("X-Trace") != "abc" || h.Get("Idempotency-Key") != "" {
 		t.Fatalf("headers %v", h)
 	}
 	if acct.Meta().RequestID != fixture(t, "account").Headers["X-Request-Id"] || acct.Meta().RateLimit.Limit != 3000 || acct.Object != "account" || acct.Meta().Concurrency != nil {
@@ -106,6 +108,7 @@ func TestHeadersMetaAndIdempotency(t *testing.T) {
 }
 
 func TestRetry503SameKey(t *testing.T) {
+	needFixtures(t)
 	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
 		if i == 0 {
 			write(w, fixture(t, "error_503"))
@@ -127,6 +130,7 @@ func TestRetry503SameKey(t *testing.T) {
 }
 
 func TestLongRetryAfterIsReturned(t *testing.T) {
+	needFixtures(t)
 	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
 		f := fixture(t, "error_429")
 		f.Headers["Retry-After"] = "120"
@@ -145,6 +149,7 @@ func TestLongRetryAfterIsReturned(t *testing.T) {
 }
 
 func TestConflictRetries(t *testing.T) {
+	needFixtures(t)
 	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) { write(w, fixture(t, "error_409_not_cancellable")) })
 	_, err := newClient(t, s, vber.WithMaxRetries(2)).Tasks.Cancel(context.Background(), "task_1")
 	if !errors.Is(err, vber.ErrTaskNotCancellable) || !errors.Is(err, vber.ErrConflict) || s.count() != 1 {
@@ -167,6 +172,7 @@ func TestConflictRetries(t *testing.T) {
 }
 
 func TestPoolRefusals(t *testing.T) {
+	needFixtures(t)
 	zero := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
 		w.Header().Set("Retry-After", "0")
 		writeJSON(w, 429, map[string]any{"error": map[string]any{"type": "rate_limit_error", "code": "concurrency_limit_exceeded", "message": "m",
@@ -201,6 +207,7 @@ func TestPoolRefusals(t *testing.T) {
 }
 
 func TestRetriesExhaustedAnd400NotRetried(t *testing.T) {
+	needFixtures(t)
 	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
 		f := fixture(t, "error_503")
 		f.Headers["Retry-After"] = "0"
@@ -239,6 +246,7 @@ func TestConnectionErrorsAndTimeouts(t *testing.T) {
 }
 
 func TestPathIDs(t *testing.T) {
+	needFixtures(t)
 	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) { write(w, fixture(t, "error_404_task")) })
 	c := newClient(t, s)
 	if _, err := c.Tasks.Get(context.Background(), "a/b?c"); !errors.Is(err, vber.ErrNotFound) {

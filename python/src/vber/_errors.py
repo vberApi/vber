@@ -147,6 +147,14 @@ class QueueFullError(RateLimitError):
     charged. ``details`` names the pool (``category``, ``model``) with ``queued`` and
     ``queue_limit``. Retry after ``retry_after`` seconds, or cancel queued tasks of that pool."""
 
+    details: Dict[str, Any]
+    """Always set for ``queue_full``: ``category``, ``model``, ``limit``, ``in_use``, ``queued``,
+    ``queue_limit``."""
+
+    def __init__(self, message: str, *, details: Optional[Dict[str, Any]] = None, **kwargs: Any) -> None:
+        super().__init__(message, **kwargs)
+        self.details = details if details is not None else {}
+
 
 class ServerError(APIError):
     """5xx ``api_error``."""

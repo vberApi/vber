@@ -3,7 +3,7 @@ title: PHP SDK
 description: 官方 PHP 用戶端：相容 PSR-18、支援 PHP 8.1+，以 Composer 安裝。
 sdk: php
 package: vber/sdk
-version: 0.1.3
+version: 0.1.4
 install: composer require vber/sdk
 order: 4
 ---
@@ -21,7 +21,8 @@ composer require vber/sdk symfony/http-client nyholm/psr7
 ```
 
 已安裝 Symfony HttpClient（或 Guzzle）時，用戶端會自行完成設定：啟用逾時、關閉自動重新導向。其他
-PSR-18 用戶端會透過 `php-http/discovery` 找到，或由你明確傳入。
+PSR-18 用戶端會透過 `php-http/discovery` 找到，或由你明確傳入。既未安裝也未傳入任何用戶端時，
+`new Vber\Client()` 會拋出 `VberException`，訊息中列出上面的安裝指令。
 
 ## 設定
 
@@ -36,7 +37,7 @@ $client = new Vber\Client([
 |---|---|---|
 | `api_key` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。傳入 `null` 可匿名讀取公開的模型目錄。 |
 | `base_url` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
-| `timeout` | `600` | 秒數，套用在 SDK 建立的 Symfony 或 Guzzle 用戶端上。 |
+| `timeout` | `600` | 秒數，套用在 SDK 建立的 Symfony 或 Guzzle 用戶端上。只能針對整個用戶端設定，沒有單次呼叫的逾時。 |
 | `max_retries` | `2` | 連線錯誤、逾時、`409`、`429` 與 `503` 之後的重試次數。 |
 | `max_retry_delay` | `60` | 自動等待的 `Retry-After` 上限；更長的會立即拋出。 |
 | `default_headers` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
@@ -46,6 +47,9 @@ $client = new Vber\Client([
 
 每個方法都以陣列接收參數（未知的欄位，例如模型 `input_schema` 中的模型參數，會原樣送出），並可再傳入
 選用的 `$options` 陣列：`idempotency_key`、`max_retries`、`headers`，以及建立任務與影片時的 `wait`。
+`$options` 一律是最後一個引數，排在方法其他引數之後，例如 `tasks->run($params, $wait, $options)`、
+`tasks->wait($id, $wait, $options)`、`files->upload($file, $waitReady, $readyTimeout, $options)`、
+`models->retrieve($id, $params, $options)` 與 `videos->downloadContent($id, $variant, $options)`。
 
 ## 對話
 
@@ -142,6 +146,9 @@ $client->tasks->downloadTo($task, 'fox.mp4');          // streams to disk
 $bytes = $client->tasks->download($task, 1)->contents(); // any result, in memory
 ```
 
+下載失敗時會拋出對應其 HTTP 狀態碼的例外（404 為 `NotFoundException`，以此類推），訊息為
+`could not download the file: HTTP <status> from <host>`；儲存主機回傳的錯誤內容不會包含在內。
+
 ## 排隊與取消
 
 你的帳戶在每個模型類別（`text`、`image`、`video`、`audio`、`embedding`）各有一個並行上限，部分模型另
@@ -213,7 +220,7 @@ $edited = $client->images->edit(['model' => $model, 'prompt' => 'Snowy pine fore
 $vectors = $client->embeddings->create(['model' => $model, 'input' => ['red fox', 'arctic fox']]);
 
 $speech = $client->audio->speech->create(['model' => $model, 'input' => 'Red foxes hunt by sound.', 'voice' => $voice]);
-$speech->meta->cost; // charge from X-Cost
+$speech->meta()->cost; // charge from X-Cost
 $speech->saveTo('fox.mp3');
 
 $text = $client->audio->transcriptions->create(['model' => $model, 'file' => FileInput::fromPath('clip.mp3')]);
@@ -353,7 +360,7 @@ Money::formatUsd(30 * Money::toNanoUsd('0.2790924')); // "8.3728": 30 s, rounded
 
 ## 回應中繼資料
 
-每個回應物件都有 `meta()`（`requestId`、來自 `X-Cost` 的 `cost`、`rateLimit`、`concurrency`——來自同步
+每個回應物件（包括分頁、串流與二進位回應）都有 `meta()`（`requestId`、來自 `X-Cost` 的 `cost`、`rateLimit`、`concurrency`——來自同步
 生成回應的 `X-Concurrency-*`：`limit` 為該請求所屬名額池的上限，`remaining` 為此刻還能再發起的請求數
 （名額池的剩餘名額；若 API 金鑰自身的並行上限剩下的更少，則為金鑰剩下的名額）；名額池不設上限時為
-null——`idempotencyKey`、`headers`），以及 `toArray()`，內容與收到的 JSON 完全一致。
+null——`idempotencyKey`、`headers`）；JSON 回應物件另有 `toArray()`，內容與收到的 JSON 完全一致。

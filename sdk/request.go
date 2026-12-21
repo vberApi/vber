@@ -248,7 +248,12 @@ func (c *Client) do(ctx context.Context, cl call, opts []RequestOption) (*http.R
 		if ok {
 			return resp, body, meta, func() {}, nil
 		}
-		apiErr := makeAPIError(resp.StatusCode, body, resp.Header)
+		var apiErr *APIError
+		if cl.external && !c.isAPIHost(resp.Request.URL) {
+			apiErr = downloadError(resp)
+		} else {
+			apiErr = makeAPIError(resp.StatusCode, body, resp.Header)
+		}
 		if !last {
 			var delay time.Duration = -1
 			if cl.external && resp.StatusCode >= 500 {
@@ -295,6 +300,30 @@ func metaOf(resp *http.Response, key string) ResponseMeta {
 		m.Concurrency = &ConcurrencySlots{Limit: limit, Remaining: rem}
 	}
 	return m
+}
+
+// isAPIHost reports whether u is on the API's own host (the configured base URL).
+func (c *Client) isAPIHost(u *url.URL) bool {
+	base, err := url.Parse(c.cfg.baseURL)
+	return err == nil && u != nil && strings.EqualFold(u.Host, base.Host)
+}
+
+// downloadError is the error of a failed download from (or upload to) a CDN or storage host:
+// classified by status only, and neither the message nor the error carries the body (a storage
+// error names its bucket and object key).
+func downloadError(resp *http.Response) *APIError {
+	msg := fmt.Sprintf("could not download the file: HTTP %d from %s", resp.StatusCode, resp.Request.URL.Host)
+	if resp.Request.Method != http.MethodGet {
+		msg = fmt.Sprintf("could not upload the file: HTTP %d to %s", resp.StatusCode, resp.Request.URL.Host)
+	}
+	e := &APIError{
+		Status:  resp.StatusCode,
+		Header:  resp.Header,
+		Message: msg,
+		class:   classByStatus[resp.StatusCode],
+	}
+	e.RetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"))
+	return e
 }
 
 // makeAPIError builds the typed error of an error body: the platform envelope or the Anthropic one

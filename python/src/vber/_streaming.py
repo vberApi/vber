@@ -7,6 +7,8 @@ import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, Generic, Iterable, Iterator, List, Optional, Type, TypeVar
 
+from typing_extensions import Self
+
 from ._errors import APIError, make_api_error
 from ._models import ChatCompletion, ChatCompletionChunk, ChatUsage, ResponseMeta
 
@@ -139,7 +141,7 @@ class Stream(Generic[T]):
         """Stops reading and closes the connection (the request is canceled server-side)."""
         self.response.close()
 
-    def __enter__(self) -> "Stream[T]":
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc: object) -> None:
@@ -177,9 +179,10 @@ class AsyncStream(Generic[T]):
         return self._items()
 
     async def close(self) -> None:
+        """Stops reading and closes the connection (the request is canceled server-side)."""
         await self.response.aclose()
 
-    async def __aenter__(self) -> "AsyncStream[T]":
+    async def __aenter__(self) -> Self:
         return self
 
     async def __aexit__(self, *exc: object) -> None:
@@ -265,6 +268,8 @@ class ChatCompletionStream(Stream[ChatCompletionChunk]):
 
 
 class AsyncChatCompletionStream(AsyncStream[ChatCompletionChunk]):
+    """The asyncio counterpart of :class:`ChatCompletionStream`; ``usage`` is set once it has ended."""
+
     usage: Optional[ChatUsage] = None
 
     async def _chunks(self) -> AsyncIterator[ChatCompletionChunk]:
@@ -277,7 +282,14 @@ class AsyncChatCompletionStream(AsyncStream[ChatCompletionChunk]):
         return self._chunks()
 
     async def final_completion(self) -> ChatCompletion:
+        """Reads the rest of the stream and joins it into one ``ChatCompletion``."""
         acc = _ChatAccumulator()
         async for chunk in self:
             acc.add(chunk)
         return acc.result()
+
+    async def text(self) -> AsyncIterator[str]:
+        """Yields only the text deltas of the first choice: ``async for t in stream.text()``."""
+        async for chunk in self:
+            if chunk.choices and chunk.choices[0].delta.content:
+                yield chunk.choices[0].delta.content

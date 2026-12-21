@@ -1046,3 +1046,176 @@ async fn files_upload() {
         Some("EXAMPLEKEY/20261214/us-east-1")
     );
 }
+
+#[tokio::test]
+async fn chat_tool_round_trip() {
+    let s = Server::start(|_, i| {
+        let mut body = fixture_body("chat_completion");
+        if i == 0 {
+            body["choices"][0]["finish_reason"] = json!("tool_calls");
+            body["choices"][0]["message"] = json!({
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "get_weather", "arguments": "{\"city\":\"Oslo\"}"}
+                }]
+            });
+        }
+        Reply::json(200, &body)
+    })
+    .await;
+    let c = s.client().build().unwrap();
+    let tools = vec![json!({
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}
+        }
+    })];
+    let mut messages = vec![ChatMessage::user("Weather in Oslo?")];
+    let first = c
+        .chat()
+        .completions()
+        .create(ChatCompletionParams {
+            model: "m".into(),
+            messages: messages.clone(),
+            tools: tools.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(s.call(0).json()["tools"], json!(tools));
+    let reply = first.choices[0].message.clone();
+    assert_eq!(reply.tool_calls[0].function.name, "get_weather");
+    let call_id = reply.tool_calls[0].id.clone();
+    messages.push(reply.into());
+    messages.push(ChatMessage::tool(call_id, "{\"temp_c\":-3}"));
+    c.chat()
+        .completions()
+        .create(ChatCompletionParams {
+            model: "m".into(),
+            messages,
+            tools,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let sent = s.call(1).json();
+    assert_eq!(
+        sent["messages"][1],
+        json!({
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [{
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "get_weather", "arguments": "{\"city\":\"Oslo\"}"}
+            }]
+        })
+    );
+    assert_eq!(
+        sent["messages"][2],
+        json!({"role": "tool", "content": "{\"temp_c\":-3}", "tool_call_id": "call_1"})
+    );
+}
+
+#[test]
+fn chat_message_from_completion_message() {
+    let mut m = ChatCompletionMessage::default();
+    m.content = Some("Hi".into());
+    m.reasoning_content = Some("thinking".into());
+    let sent = ChatMessage::from(m);
+    assert_eq!(sent.role, "assistant", "an empty role is the assistant's");
+    assert_eq!(sent.content, Some(json!("Hi")));
+    assert!(sent.tool_calls.is_empty());
+    assert_eq!(
+        serde_json::to_value(&sent).unwrap(),
+        json!({"role": "assistant", "content": "Hi"})
+    );
+}
+
+#[tokio::test]
+async fn download_errors_keep_the_storage_body_out() {
+    let xml = "<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code><BucketName>private-results</BucketName><Key>acct/task_1/out.mp4</Key></Error>";
+    let cdn = Server::start(move |r, _| {
+        let status = if r.path.starts_with("/gone") {
+            404
+        } else {
+            403
+        };
+        Reply {
+            status,
+            body: xml.as_bytes().to_vec(),
+            ..Reply::default()
+        }
+        .header("Content-Type", "application/xml")
+    })
+    .await;
+    let target = format!("{}/denied/out.mp4", cdn.url);
+    let api = Server::start(move |_, _| Reply::status(302).header("Location", &target)).await;
+    let c = api.client().build().unwrap();
+
+    let err = c
+        .videos()
+        .download_content("task_1", None)
+        .await
+        .unwrap_err();
+    let e = err.api().expect("an API error");
+    assert!(e.is(ErrorKind::PermissionDenied), "{e:?}");
+    assert_eq!(e.status, 403);
+    assert_eq!(
+        e.message,
+        format!(
+            "could not download the file: HTTP 403 from {}",
+            cdn.url.trim_start_matches("http://")
+        )
+    );
+    assert!(e.body.is_empty());
+    assert!(!err.to_string().contains("private-results"), "{err}");
+
+    let mut task = Task::new("task_1", TaskStatus::Succeeded);
+    task.output = Some(obj(json!({"video_url": format!("{}/gone.mp4", cdn.url)})));
+    let err = c.tasks().download(&task, 0).await.unwrap_err();
+    assert!(err.is(ErrorKind::NotFound), "{err:?}");
+    assert_eq!(
+        err.api().unwrap().message,
+        format!(
+            "could not download the file: HTTP 404 from {}",
+            cdn.url.trim_start_matches("http://")
+        )
+    );
+}
+
+#[tokio::test]
+async fn upload_errors_keep_the_storage_body_out() {
+    let xml =
+        "<Error><Code>SignatureDoesNotMatch</Code><Key>uploads/quarantine/x.png</Key></Error>";
+    let storage = Server::start(move |_, _| Reply {
+        status: 403,
+        body: xml.as_bytes().to_vec(),
+        ..Reply::default()
+    })
+    .await;
+    let mut created = fixture_body("file_create");
+    created["upload"]["url"] = Value::String(format!("{}/up/x.png", storage.url));
+    let api = Server::start(move |_, _| Reply::json(200, &created)).await;
+    let err = api
+        .client()
+        .build()
+        .unwrap()
+        .files()
+        .upload("fox.png", "image/png", &b"hello png"[..])
+        .await
+        .unwrap_err();
+    assert!(err.is(ErrorKind::PermissionDenied), "{err:?}");
+    assert_eq!(
+        err.api().unwrap().message,
+        format!(
+            "could not upload the file: HTTP 403 to {}",
+            storage.url.trim_start_matches("http://")
+        )
+    );
+    assert!(!err.to_string().contains("quarantine"), "{err}");
+}

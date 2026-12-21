@@ -29,6 +29,12 @@ final class Page implements \IteratorAggregate
     ) {
     }
 
+    /** The request id, X-Cost and rate-limit facts of the request that fetched this page. */
+    public function meta(): ?ResponseMeta
+    {
+        return $this->meta;
+    }
+
     public function hasNextPage(): bool
     {
         return $this->nextCursor !== null && $this->nextCursor !== '';

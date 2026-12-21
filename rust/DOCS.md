@@ -3,7 +3,7 @@ title: Rust SDK
 description: The official Rust client — async on tokio, typed requests and responses, rustls by default.
 sdk: rust
 package: vber
-version: 0.1.3
+version: 0.1.4
 install: cargo add vber
 order: 6
 ---
@@ -41,11 +41,20 @@ let client = Client::builder()
 | `api_key` | `VBER_API_KEY` | Your key (`sk-vb-…`). `anonymous()` reads the public catalogue without one. |
 | `base_url` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
 | `timeout` | 10 min | Bound of one buffered attempt; streams and downloads run until you drop them. |
-| `max_retries` | 2 | Retries after connection errors, timeouts, `409`, `429` and `503`. |
+| `max_retries` | 2 | Retries after connection errors, timeouts, `409 request_in_progress`, `429` and `503`. |
 | `max_retry_delay` | 60 s | Longest `Retry-After` waited out automatically; a longer one is returned at once. |
 | `header` | — | Extra header on every API request (never sent to result downloads). |
-| `http_client` | `reqwest::ClientBuilder::new()` | Your own reqwest settings (proxies, TLS roots, pool). The SDK follows redirects itself. |
+| `http_client` | `vber::reqwest::ClientBuilder::new()` | Your own reqwest settings (proxies, TLS roots, pool). The SDK follows redirects itself. |
 | `webhook_secret(s)` | `VBER_WEBHOOK_SECRET` | Secret(s) for `client.webhooks()`. |
+
+`vber::reqwest` is the reqwest the SDK is built on: `http_client` and `webhooks().verify_headers` take
+its types, so they need no `reqwest` dependency of your own.
+
+```rust
+let client = Client::builder()
+    .http_client(vber::reqwest::Client::builder().connect_timeout(Duration::from_secs(5)))
+    .build()?;
+```
 
 `Client::new()` is `Client::builder().build()`. Per-call options go through `with_options` on any
 resource: `RequestOptions::new()` with `idempotency_key`, `timeout`, `max_retries`, `header` and
@@ -100,6 +109,58 @@ if let Some(usage) = stream.usage() {
 
 Dropping the stream closes the connection and cancels the request; the tokens produced so far are
 charged.
+
+### Tools
+
+Pass function definitions in `tools`. When the model calls them, `message.tool_calls` carries each
+call's `id`, `function.name` and `function.arguments` (JSON text). Send the assistant message back as
+it came (`.into()` turns it into a `ChatMessage`), then one `ChatMessage::tool` per call with your
+result, and ask again:
+
+```rust
+use serde_json::json;
+use vber::{ChatCompletionParams, ChatMessage};
+
+let tools = vec![json!({
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "The current weather of a city",
+        "parameters": {
+            "type": "object",
+            "properties": {"city": {"type": "string"}},
+            "required": ["city"]
+        }
+    }
+})];
+let mut messages = vec![ChatMessage::user("What is the weather in Oslo?")];
+loop {
+    let out = client
+        .chat()
+        .completions()
+        .create(ChatCompletionParams {
+            model: "seed-2-1-turbo".into(),
+            messages: messages.clone(),
+            tools: tools.clone(),
+            ..Default::default()
+        })
+        .await?;
+    let reply = out.choices[0].message.clone();
+    if reply.tool_calls.is_empty() {
+        println!("{}", reply.text());
+        break;
+    }
+    let calls = reply.tool_calls.clone();
+    messages.push(reply.into()); // the assistant turn, its tool calls included
+    for call in calls {
+        let result = run_tool(&call.function.name, &call.function.arguments); // your code
+        messages.push(ChatMessage::tool(call.id, result));
+    }
+}
+```
+
+`tool_choice` and `parallel_tool_calls` steer the calls. In a stream, tool calls arrive in pieces in
+`delta.tool_calls`; `final_completion()` joins them into `message.tool_calls`.
 
 ## Quotes
 
@@ -195,6 +256,10 @@ while let Some(bytes) = file.chunk().await? {
 ```
 
 Result files expire at `task.expires_at` (7 days by default).
+
+A failed download is an `Error::Api` classified by its HTTP status (`ErrorKind::NotFound`,
+`ErrorKind::PermissionDenied` …). Its message names only the host, never the storage's response:
+`could not download the file: HTTP 403 from <host>`.
 
 ## Queue and cancellation
 
@@ -333,6 +398,9 @@ let task = client
     .await?;
 ```
 
+A failed upload to storage is likewise classified by its HTTP status, with the host alone in its
+message: `could not upload the file: HTTP 403 to <host>`.
+
 ## Account and models
 
 ```rust
@@ -446,7 +514,8 @@ match client.tasks().create(params).await {
 Verify every delivery over the **raw** body before trusting it. With axum:
 
 ```rust
-use axum::{body::Bytes, extract::State, http::{HeaderMap, StatusCode}};
+use axum::{body::Bytes, extract::State, http::StatusCode};
+use vber::reqwest::header::HeaderMap; // the http crate's HeaderMap, the one axum uses
 
 async fn hook(State(client): State<vber::Client>, headers: HeaderMap, body: Bytes) -> StatusCode {
     let Ok(event) = client.webhooks().verify_headers(&body, &headers, Default::default()) else {

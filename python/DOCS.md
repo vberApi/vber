@@ -3,7 +3,7 @@ title: Python SDK
 description: The official Python client — sync and asyncio, fully typed, built on httpx.
 sdk: python
 package: vber
-version: 0.1.3
+version: 0.1.4
 install: pip install vber
 order: 2
 ---
@@ -74,13 +74,19 @@ completion = client.chat.completions.stream(model=model, messages=messages).fina
 `stream.close()` (or a `with` block) cancels the request; the tokens produced so far are charged. An
 error after output started is raised from the loop as a typed error.
 
-Asyncio is identical with `await` and `async for`:
+Asyncio is identical with `await` and `async for`, `text()`, `final_completion()` and `async with`
+included:
 
 ```python
 async with AsyncVber() as client:
     stream = await client.chat.completions.stream(model=model, messages=messages)
     async for chunk in stream:
         ...
+
+    async with await client.chat.completions.stream(model=model, messages=messages) as stream:
+        async for text in stream.text():
+            print(text, end="", flush=True)
+    print(stream.usage.cost)
 ```
 
 ## Quotes
@@ -150,6 +156,10 @@ Download results without handing your key to the CDN:
 client.tasks.download_to(task, "fox.mp4")      # streams to disk, returns the bytes written
 data = client.tasks.download(task).content     # or in memory; index= picks another result
 ```
+
+A failed download raises the error class of its HTTP status (`PermissionDeniedError` for a 403, for
+example). Its message names only the status and the host, such as
+`could not download the file: HTTP 403 from cdn.vber.ai`; the storage's own response body is not kept.
 
 Result files expire at `task.expires_at` (7 days by default).
 

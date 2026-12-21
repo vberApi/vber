@@ -28,6 +28,8 @@ final class ResourcesTest extends TestCase
         $stream = $c->chat->completions->stream(['model' => 'dev-chat', 'messages' => self::MSGS]);
         $this->assertInstanceOf(ChatCompletionStream::class, $stream);
         $this->assertSame('text/event-stream', $m->calls[1]->getHeaderLine('Accept'));
+        $this->assertSame($stream->meta, $stream->meta());
+        $this->assertSame(200, $stream->meta()->status);
         $text = implode('', iterator_to_array($stream->text(), false));
         $this->assertNotSame('', $text);
         $this->assertSame('0.0001', $stream->usage['cost']);
@@ -178,6 +180,7 @@ final class ResourcesTest extends TestCase
         $audio = $c->audio->speech->create(['model' => 's', 'input' => 'Hello', 'voice' => 'v']);
         $this->assertSame('audio/mpeg', $audio->contentType);
         $this->assertSame('0.0012', $audio->meta->cost);
+        $this->assertSame('0.0012', $audio->meta()->cost);
         $this->assertSame('ID3', substr($audio->contents(), 0, 3));
         $tr = $c->audio->transcriptions->create(['file' => new FileInput('RIFF', 'a.wav'), 'model' => 't', 'language' => 'en']);
         $this->assertInstanceOf(\Vber\Object\TranscriptionResponse::class, $tr);
@@ -204,6 +207,8 @@ final class ResourcesTest extends TestCase
         $page = $c->tasks->list(['limit' => 2, 'status' => 'succeeded']);
         $this->assertCount(2, $page->data);
         $this->assertTrue($page->hasNextPage());
+        $this->assertSame($page->meta, $page->meta());
+        $this->assertSame(200, $page->meta()->status);
         $this->assertCount(3, iterator_to_array($page, false));
         parse_str($m->calls[2]->getUri()->getQuery(), $q);
         $this->assertSame($list['response']['body']['next_cursor'], $q['cursor']);
@@ -326,8 +331,39 @@ final class ResourcesTest extends TestCase
         $this->assertSame($redirect['response']['headers']['Location'], (string) $m->calls[2]->getUri());
         $this->assertFalse($m->calls[2]->hasHeader('Authorization'));
         $this->assertSame(12, strlen($v->contents()));
+        $this->assertSame($v->meta, $v->meta());
         $this->expectExceptionMessage('only succeeded');
         $c->tasks->download(Task::from(['status' => 'failed'] + $done->toArray()));
+    }
+
+    public function testFailedDownloadNamesOnlyStatusAndHost(): void
+    {
+        $done = Task::from(Support::fixture('task_succeeded')['response']['body']);
+        $host = (string) parse_url($done->outputUrls()[0], PHP_URL_HOST);
+        $xml = '<?xml version="1.0"?><Error><Code>NoSuchKey</Code><BucketName>private-bucket</BucketName><Key>results/secret.mp4</Key></Error>';
+        foreach ([404 => Exception\NotFoundException::class, 403 => Exception\PermissionDeniedException::class, 503 => Exception\ServiceUnavailableException::class] as $status => $class) {
+            [$c, $m] = Support::client(fn () => new Response($status, ['Content-Type' => 'application/xml'], $xml), ['max_retries' => 2]);
+            try {
+                $c->tasks->download($done);
+                $this->fail('no exception');
+            } catch (Exception\ApiException $e) {
+                $this->assertInstanceOf($class, $e);
+                $this->assertSame($status, $e->status);
+                $this->assertSame("$status: could not download the file: HTTP $status from $host", $e->getMessage());
+                $this->assertStringNotContainsString('bucket', strtolower($e->getMessage()));
+                $this->assertNull($e->body);
+                $this->assertNull($e->errorCode);
+            }
+            $this->assertCount($status >= 500 ? 3 : 1, $m->calls);
+        }
+        // An error from the API itself keeps its envelope.
+        [$c] = Support::client(fn () => Support::respond(Support::fixture('error_409_not_cancellable')));
+        try {
+            $c->videos->downloadContent('task_1');
+            $this->fail('no exception');
+        } catch (Exception\TaskNotCancellableException $e) {
+            $this->assertSame('task_not_cancellable', $e->errorCode);
+        }
     }
 
     public function testOutputUrlsOrder(): void
@@ -376,6 +412,39 @@ final class ResourcesTest extends TestCase
         $this->assertFalse($put->hasHeader('Authorization'));
         $this->assertSame($created['upload']['url'], (string) $put->getUri());
         $this->assertSame('hello png', $m->bodies[1]);
+    }
+
+    public function testFailedUploadNamesOnlyStatusAndHost(): void
+    {
+        $created = Support::fixture('file_create')['response']['body'];
+        $created['upload']['url'] = 'http://storage.test/up/x.png?X-Amz-Signature=abc';
+        $xml = '<?xml version="1.0"?><Error><Code>AccessDenied</Code><BucketName>private-bucket</BucketName></Error>';
+        [$c] = Support::client(fn (RequestInterface $r) => $r->getUri()->getHost() === 'storage.test'
+            ? new Response(403, ['Content-Type' => 'application/xml'], $xml)
+            : Support::json(200, $created));
+        try {
+            $c->files->upload(new FileInput('x', 'x.png', 'image/png'));
+            $this->fail('no exception');
+        } catch (Exception\PermissionDeniedException $e) {
+            $this->assertSame('403: could not upload the file: HTTP 403 to storage.test', $e->getMessage());
+            $this->assertNull($e->body);
+        }
+    }
+
+    public function testStorageOnTheApiHostNameButAnotherPortIsStillStorage(): void
+    {
+        // A local stack serves the API on localhost:7080 and storage on localhost:59100.
+        $body = Support::fixture('task_succeeded')['response']['body'];
+        $body['output'] = ['video_url' => 'http://API.test:59100/r/v.mp4'];
+        $xml = '<?xml version="1.0"?><Error><Code>NoSuchKey</Code><BucketName>private-bucket</BucketName></Error>';
+        [$c] = Support::client(fn () => new Response(404, ['Content-Type' => 'application/xml'], $xml));
+        try {
+            $c->tasks->download(Task::from($body));
+            $this->fail('no exception');
+        } catch (Exception\NotFoundException $e) {
+            $this->assertSame('404: could not download the file: HTTP 404 from API.test:59100', $e->getMessage());
+            $this->assertNull($e->body);
+        }
     }
 
     public function testFilesUploadRejected(): void

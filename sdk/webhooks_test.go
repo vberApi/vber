@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +24,8 @@ type vector struct {
 }
 
 func loadVector(t *testing.T) vector {
-	b, err := os.ReadFile(filepath.Join("..", "fixtures", "webhook.json"))
+	t.Helper()
+	b, err := os.ReadFile(sharedFile(t, "fixtures", "webhook.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,6 +37,7 @@ func loadVector(t *testing.T) vector {
 }
 
 func TestWebhookVector(t *testing.T) {
+	needFixtures(t)
 	v := loadVector(t)
 	at := vber.VerifyOptions{Now: time.Unix(v.Timestamp, 0)}
 	ev, err := vber.VerifyWebhook([]byte(v.Body), v.Signature, []string{v.Secret}, at)

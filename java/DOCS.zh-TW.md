@@ -3,8 +3,8 @@ title: Java SDK
 description: 官方 Java 用戶端：支援 Java 11+，以 java.net.http 實作，透過 Maven 發布。
 sdk: java
 package: ai.vber:vber-sdk
-version: 0.1.3
-install: Maven dependency ai.vber:vber-sdk:0.1.3
+version: 0.1.4
+install: Maven dependency ai.vber:vber-sdk:0.1.4
 order: 5
 ---
 
@@ -20,11 +20,11 @@ English: [`DOCS.md`](DOCS.md)。
 <dependency>
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.1.3</version>
+  <version>0.1.4</version>
 </dependency>
 ```
 
-Gradle：`implementation("ai.vber:vber-sdk:0.1.3")`。
+Gradle：`implementation("ai.vber:vber-sdk:0.1.4")`。
 
 ## 設定
 
@@ -34,6 +34,18 @@ VberClient client = VberClient.builder()
         .maxRetries(3)
         .build();
 ```
+
+所有類別分屬五個套件；`WaitOptions` 是 `Resources` 的巢狀類別：
+
+```java
+import ai.vber.sdk.*;                               // VberClient, RequestOptions, FileInput, Stream, BinaryResponse, Page, Webhooks, Money
+import ai.vber.sdk.errors.*;                        // VberException, ApiException and its subclasses
+import ai.vber.sdk.models.*;                        // ChatCompletion, Task, Quote, Message, Video, WebhookEvent, …
+import ai.vber.sdk.params.*;                        // ChatCompletionParams, TaskCreateParams, ModelListParams, …
+import ai.vber.sdk.resources.Resources.WaitOptions; // polling options of tasks().run() and tasks().await()
+```
+
+`ai.vber.sdk.Stream` 與 `java.util.stream.Stream` 同名：同一個檔案兩者都用時，請以完整套件名稱寫出其中一個。
 
 | Builder 方法 | 預設值 | 說明 |
 |---|---|---|
@@ -47,7 +59,15 @@ VberClient client = VberClient.builder()
 | `webhookSecret` | `VBER_WEBHOOK_SECRET` | `client.webhooks()` 使用的密鑰（可多組）。 |
 
 單次呼叫的 `RequestOptions`：`idempotencyKey`、`timeout`、`maxRetries`、`header`，以及建立任務與影片時的
-`wait`。參數 builder 為文件記載的欄位提供有型別的 setter，其他內容則用 `put(name, value)`，例如模型
+`wait`。每個呼叫都以它作為最後一個引數；不帶它的多載會送出 `RequestOptions.NONE`：
+
+```java
+Message reply = client.messages().create(MessageParams.of(model, 1024).message("user", "Hello"),
+        RequestOptions.builder().idempotencyKey("order-42").timeout(Duration.ofSeconds(30)).build());
+```
+
+下載結果或把檔案上傳到儲存空間時，只會套用其中的 `timeout` 與 `maxRetries`：金鑰與標頭都不會送往 API 以外
+的主機。參數 builder 為文件記載的欄位提供有型別的 setter，其他內容則用 `put(name, value)`，例如模型
 `input_schema` 中的模型參數。
 
 ## 對話
@@ -75,7 +95,8 @@ try (ChatCompletionStream stream = client.chat().completions().stream(params)) {
 }
 ```
 
-關閉串流會取消請求，已產生的 token 照常扣費。輸出開始之後才發生的錯誤，會以有型別的例外從迴圈中拋出。
+關閉串流會取消請求，已產生的 token 照常扣費。在結束前關閉的串流讀不到最後一個 chunk，因此其 `usage()` 維持
+`null`，看不到這筆扣費。輸出開始之後才發生的錯誤，會以有型別的例外從迴圈中拋出。
 
 ## 報價
 
@@ -140,6 +161,10 @@ client.tasks().downloadTo(task, Path.of("fox.mp4"));   // streams to disk
 byte[] still = client.tasks().download(task, 1).bytes(); // any result
 ```
 
+下載失敗時，會拋出對應其 HTTP 狀態的例外類別（404 為 `NotFoundException`，403 為
+`PermissionDeniedException`），訊息為 `could not download the file: HTTP <status> from <host>`：檔案主機的
+回應主體可能含有儲存空間的 bucket 與 key 名稱，因此不會納入。
+
 ## 排隊與取消
 
 你的帳戶在每個模型類別（`text`、`image`、`video`、`audio`、`embedding`）各有一個並行上限，部分模型另
@@ -201,6 +226,7 @@ ImagesResponse images = client.images().generate(ImageGenerateParams.of("seedrea
 images.data().get(0).url();
 
 client.images().edit(ImageEditParams.of(model, "Snowy pine forest background").image(FileInput.of(Path.of("fox.png"))));
+client.images().edit(ImageEditParams.of(model, "Snowy pine forest background").image(FileInput.of(pngBytes, "fox.png", "image/png")));
 // image / mask: URL strings go as JSON, FileInput values as multipart
 
 EmbeddingsResponse vectors = client.embeddings().create(EmbeddingParams.of(model, List.of("red fox", "arctic fox")));
@@ -213,6 +239,9 @@ try (BinaryResponse speech = client.audio().speech().create(SpeechParams.of(mode
 TranscriptionResponse text = client.audio().transcriptions().create(TranscriptionParams.of(model, FileInput.of(Path.of("clip.mp3"))));
 ```
 
+`FileInput.of(path)` 讀取本機檔案，並依副檔名推測內容類型。`FileInput.of(bytes, filename, contentType)`
+接受已在記憶體中的位元組，例如你自己的伺服器收到的上傳檔案；內容類型為 `null` 時依檔名推測。
+
 ## 檔案
 
 ```java
@@ -221,7 +250,7 @@ client.tasks().run(TaskCreateParams.of("seedance-2-5", Map.of("prompt", prompt, 
 ```
 
 SDK 會以檔案的 SHA-256 登記它、把位元組上傳到預先簽署的網址（不附帶你的金鑰），並等到檔案狀態為
-`ready`。
+`ready`。記憶體中的位元組以 `FileInput.of(bytes, filename, contentType)` 同樣上傳；上傳必須有內容類型。
 
 ## 帳戶與模型
 
@@ -231,7 +260,7 @@ account.available();
 account.concurrency().categories(); // per category: limit() (null: unlimited), inUse(), queued()
 account.concurrency().models();     // models with a pool of their own
 
-ModelList models = client.models().list(new ModelListParams().modality("video"), RequestOptions.NONE);
+ModelList models = client.models().list(new ModelListParams().modality("video"));
 ModelDetail detail = client.models().retrieve("seedance-2-5"); // inputSchema(), outputSchema(), pricing()
 ```
 
@@ -313,7 +342,7 @@ API 金鑰自身的並行上限為 0）。每個 POST 都帶有 `Idempotency-Key
 ```java
 WebhookEvent event;
 try {
-    event = client.webhooks().verify(rawBody, headers); // headers: Map<String, String or List<String>>
+    event = client.webhooks().verify(rawBody, headers); // rawBody: byte[] or String; headers: Map<String, String or List<String>>
 } catch (WebhookVerificationException e) {
     return 400;
 }
@@ -322,6 +351,8 @@ if ("task.succeeded".equals(event.type())) {
 }
 ```
 
+- `rawBody` 是收到時原封不動的主體，型別為 `byte[]` 或 `String`（以 UTF-8 編碼後檢查簽章）；絕不能是框架
+  解析後再序列化的 JSON。`headers` 是請求的標頭，名稱大小寫不拘，每個值為 `String` 或 `List<String>`。
 - `X-Vber-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`；輪替密鑰期間，標頭會為
   每一組有效的密鑰各帶一個 `v1`，也可以設定多組密鑰。
 - 超過五分鐘的舊簽章一律拒絕，以防重送攻擊（`Webhooks.verify(body, header, secrets, tolerance, now)`

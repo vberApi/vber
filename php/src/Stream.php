@@ -30,6 +30,12 @@ class Stream implements \IteratorAggregate
     ) {
     }
 
+    /** The request id, X-Cost and rate-limit facts of the streamed response. */
+    public function meta(): ResponseMeta
+    {
+        return $this->meta;
+    }
+
     /** @return \Generator<int, T> */
     public function getIterator(): \Generator
     {

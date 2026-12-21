@@ -155,3 +155,12 @@ def test_every_billable_request_takes_max_cost() -> None:
     assert billable == set(BILLABLE_PARAMS), f"map these request schemas to their params: {sorted(billable ^ set(BILLABLE_PARAMS))}"
     for name, params in BILLABLE_PARAMS.items():
         assert typing.get_type_hints(params).get("max_cost") is str, f"{params.__name__} lacks max_cost ({name})"
+
+
+def test_queue_full_details_are_always_a_dict() -> None:
+    fx = fixture("error_429_queue_full")["response"]["body"]
+    e = vber.make_api_error(429, fx)
+    assert isinstance(e, vber.QueueFullError) and isinstance(e.details, dict) and "queued" in e.details
+    bare = vber.make_api_error(429, {"error": {"type": "rate_limit_error", "code": "queue_full", "message": "m"}})
+    assert isinstance(bare, vber.QueueFullError) and bare.details == {}
+    assert vber.make_api_error(429, {"error": {"code": "rate_limit_exceeded", "message": "m"}}).details is None

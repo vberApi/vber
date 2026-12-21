@@ -3,7 +3,7 @@ title: TypeScript SDK
 description: 官方 TypeScript 與 JavaScript 用戶端：支援 Node 18+、Deno、Bun 與 Edge 執行環境。
 sdk: typescript
 package: '@vber.ai/sdk'
-version: 0.1.3
+version: 0.1.4
 install: npm install @vber.ai/sdk
 order: 1
 ---
@@ -45,7 +45,7 @@ const client = new Vber({
 | `defaultHeaders` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
 | `fetch` | 全域 `fetch` | 自訂實作（代理伺服器、監測、測試）。 |
 | `webhookSecret` | `VBER_WEBHOOK_SECRET` | `client.webhooks.verify()` 使用的密鑰（可多組）。 |
-| `dangerouslyAllowBrowser` | `false` | 允許網頁持有金鑰。請改從你的伺服器呼叫 API。 |
+| `dangerouslyAllowBrowser` | `false` | 解除 SDK 拒絕在網頁中執行的限制。它只解除這道防護：API 不送出 CORS 標頭，因此瀏覽器無法直接呼叫它。請把金鑰留在你的伺服器上。 |
 
 每個方法也接受單次呼叫的選項：`{ idempotencyKey, timeout, maxRetries, headers, signal }`。
 
@@ -77,7 +77,8 @@ const joined = await (await client.chat.completions.stream({ model, messages }))
 ```
 
 以 `stream.controller.abort()`（或傳入 `signal`）中止串流：請求會被取消，已產生的 token 照常扣費。
-輸出開始之後才發生的錯誤，會以有型別的錯誤從迴圈中拋出。
+接著迴圈會拋出該 signal 的 `AbortError`（即它的 `reason`），而不是 `VberError`；任何透過 `signal`
+中止的呼叫都是如此。輸出開始之後才發生的錯誤，會以有型別的錯誤從迴圈中拋出。
 
 不屬於 OpenAI 格式的模型參數直接放進請求主體即可，可用的參數見模型的 `input_schema`
 （`client.models.retrieve(id)`）。
@@ -130,8 +131,9 @@ task.cost;            // "1.4071"
 client.tasks.outputUrls(task); // every result URL, main artefact first
 ```
 
-任務失敗或被取消時，它會拋出 `TaskFailedError`（帶有 `code` 與該任務；已退款時任務的 `cost` 為
-`"0.0000"`）；超過 `maxWait` 時則拋出 `WaitTimeoutError`（帶有最後一次取得的狀態）。
+任務失敗或被取消時，它會拋出 `TaskFailedError`；超過 `maxWait` 時則拋出 `WaitTimeoutError`（帶有最後
+一次取得的狀態）。`TaskFailedError` 帶有該任務（已退款時其 `cost` 為 `"0.0000"`）與 `code`，也就是任務的
+`error.code`：任務被取消時沒有這個值。
 
 各個步驟也可以單獨使用：
 
@@ -141,6 +143,9 @@ const done = await client.tasks.wait(created.id, { maxWait: 300_000, pollInterva
 await client.tasks.cancel(created.id);
 const one = await client.tasks.retrieve(created.id);
 ```
+
+`wait()` 會以任何終止狀態的任務（`succeeded`、`failed` 或 `canceled`）完成，只會拋出
+`WaitTimeoutError`：請自行檢查 `status`。只有 `run()` 會拋出 `TaskFailedError`。
 
 下載結果時不必把金鑰交給 CDN：SDK 會自行抓取結果網址，且不附帶任何憑證。
 
@@ -152,7 +157,9 @@ await saveTo(file, 'fox.mp4');                        // streams to disk
 const bytes = await (await client.tasks.download(task)).bytes(); // or keep it in memory
 ```
 
-結果檔案在 `task.expires_at` 到期（預設為 7 天）。
+結果檔案在 `task.expires_at` 到期（預設為 7 天）。從 CDN 下載失敗時，會拋出對應其狀態碼的錯誤類別
+（檔案已到期或已刪除時為 `NotFoundError`），訊息為 `could not download the file: HTTP 404 from <host>`；
+不會包含儲存服務本身的回應內容。
 
 ## 排隊與取消
 
@@ -234,6 +241,10 @@ await saveTo(speech, 'fox.mp3');
 
 const text = await client.audio.transcriptions.create({ model, file: audioBytes, filename: 'clip.mp3' });
 ```
+
+在 Node 18 上，第一次 multipart 上傳（以位元組傳給 `images.edit`、`audio.transcriptions` 或
+`videos.create`）會印出一次關於 `buffer.File` 的 `ExperimentalWarning`。它來自 Node 本身的 `FormData`，
+而不是 SDK；Node 20 以上不會印出。
 
 ## 檔案
 

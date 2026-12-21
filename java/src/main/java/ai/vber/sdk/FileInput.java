@@ -26,6 +26,14 @@ public final class FileInput {
         this.contentType = contentType;
     }
 
+    /**
+     * Bytes already in memory, such as an upload your own server received. {@code contentType} may be
+     * {@code null}: it is then guessed from the filename's extension.
+     */
+    public static FileInput of(byte[] data, String filename, String contentType) {
+        return new FileInput(data, filename, contentType);
+    }
+
     /** Reads a local file; the MIME type is guessed from the extension. */
     public static FileInput of(Path path) {
         try {

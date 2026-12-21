@@ -40,7 +40,7 @@ def test_headers_and_meta(make_client) -> None:
     acct = c.account.retrieve()
     h = rec.calls[0].headers
     assert h["authorization"] == f"Bearer {KEY}"
-    assert h["user-agent"].startswith("vber-sdk-python/0.1.3")
+    assert h["user-agent"].startswith("vber-sdk-python/0.1.4")
     assert h["x-trace"] == "abc"
     assert "idempotency-key" not in h
     assert acct.meta is not None and acct.meta.request_id == fixture("account")["response"]["headers"]["X-Request-Id"]

@@ -7,6 +7,7 @@ import {
   ChatCompletionStream,
   MaxCostExceededError,
   NotFoundError,
+  PermissionDeniedError,
   TaskFailedError,
   TaskNotCancellableError,
   Vber,
@@ -351,6 +352,25 @@ test('downloads never send the API key to the CDN', async () => {
   await assert.rejects(c.tasks.download({ ...done, status: 'failed' }), /only succeeded/);
 });
 
+test('a failed download from the CDN names the status and the host, never the storage body', async () => {
+  const done = fixture('task_succeeded').response.body;
+  const xml =
+    '<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchKey</Code><BucketName>results-bucket</BucketName><Key>t/secret-key.mp4</Key></Error>';
+  const f = mockFetch(() => new Response(xml, { status: 404, headers: { 'content-type': 'application/xml' } }));
+  const err = await client(f).tasks.download(done).catch((e) => e);
+  assert.ok(err instanceof NotFoundError);
+  assert.equal(err.status, 404);
+  const host = new URL(done.output.video_url).host;
+  assert.equal(err.message, `could not download the file: HTTP 404 from ${host}`);
+  assert.equal(err.body, undefined);
+  assert.ok(!String(err.stack).includes('NoSuchKey'));
+  assert.ok(String(err.stack).startsWith(`NotFoundError: ${err.message}`));
+  const forbidden = mockFetch(() => new Response(xml, { status: 403 }));
+  const denied = await client(forbidden).tasks.download(done).catch((e) => e);
+  assert.equal(denied.name, 'PermissionDeniedError');
+  assert.equal(denied.message, `could not download the file: HTTP 403 from ${host}`);
+});
+
 test('outputUrls orders the main artefact first', () => {
   const urls = outputUrls({ output: { thumbnail_url: 'https://c/t.jpg', video_url: 'https://c/v.mp4', image_urls: ['https://c/1.png', 'https://c/2.png'], seed: 7 } });
   assert.deepEqual(urls, ['https://c/1.png', 'https://c/2.png', 'https://c/v.mp4', 'https://c/t.jpg']);
@@ -416,6 +436,20 @@ test('files.upload surfaces a rejected file', async () => {
     return respond({ status: 200, headers: {}, body: { ...created, status: 'rejected' } });
   });
   await assert.rejects(client(f).files.upload(new Uint8Array([1]), { filename: 'x.png', contentType: 'image/png' }), /rejected/);
+});
+
+test('a failed upload to storage names only the status and host', async () => {
+  const created = fixture('file_create').response.body;
+  const xml = '<?xml version="1.0"?><Error><Code>AccessDenied</Code><BucketName>private-bucket</BucketName></Error>';
+  const f = mockFetch((req) => {
+    if (req.url.toString() === created.upload.url) return new Response(xml, { status: 403, headers: { 'content-type': 'application/xml' } });
+    return respond(fixture('file_create'));
+  });
+  const err = await client(f).files.upload(new Uint8Array([1]), { filename: 'x.png', contentType: 'image/png' }).catch((e) => e);
+  assert.ok(err instanceof PermissionDeniedError);
+  assert.equal(err.message, `could not upload the file: HTTP 403 to ${new URL(created.upload.url).host}`);
+  assert.ok(!String(err.stack).includes('private-bucket'));
+  assert.equal(err.body, undefined);
 });
 
 test('path parameters are encoded and required', async () => {

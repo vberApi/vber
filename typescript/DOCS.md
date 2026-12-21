@@ -3,7 +3,7 @@ title: TypeScript SDK
 description: The official TypeScript and JavaScript client — Node 18+, Deno, Bun and edge runtimes.
 sdk: typescript
 package: '@vber.ai/sdk'
-version: 0.1.3
+version: 0.1.4
 install: npm install @vber.ai/sdk
 order: 1
 ---
@@ -45,7 +45,7 @@ const client = new Vber({
 | `defaultHeaders` | — | Extra headers on every API request (never sent to result downloads). |
 | `fetch` | global `fetch` | A custom implementation (proxies, instrumentation, tests). |
 | `webhookSecret` | `VBER_WEBHOOK_SECRET` | Secret(s) for `client.webhooks.verify()`. |
-| `dangerouslyAllowBrowser` | `false` | Allow a web page to hold the key. Call the API from your server instead. |
+| `dangerouslyAllowBrowser` | `false` | Lift the SDK's refusal to run in a web page. It lifts only that guard: the API sends no CORS headers, so a browser cannot call it directly. Keep the key on your server. |
 
 Every method also takes per-call options: `{ idempotencyKey, timeout, maxRetries, headers, signal }`.
 
@@ -77,8 +77,9 @@ const joined = await (await client.chat.completions.stream({ model, messages }))
 ```
 
 Abort a stream with `stream.controller.abort()` (or pass `signal`); the request is canceled and the
-tokens produced so far are charged. An error after output started is thrown from the loop as a typed
-error.
+tokens produced so far are charged. The loop then throws the signal's `AbortError` (its `reason`), not
+a `VberError`; any call aborted through `signal` does the same. An error after output started is
+thrown from the loop as a typed error.
 
 Model parameters that are not part of the OpenAI shape go straight into the body — they come from the
 model's `input_schema` (`client.models.retrieve(id)`).
@@ -135,8 +136,9 @@ task.cost;            // "1.4071"
 client.tasks.outputUrls(task); // every result URL, main artefact first
 ```
 
-It throws `TaskFailedError` (with `code` and the task, whose `cost` is `"0.0000"` when refunded) for a
-failed or canceled task, and `WaitTimeoutError` (with the last state) after `maxWait`.
+It throws `TaskFailedError` for a failed or canceled task, and `WaitTimeoutError` (with the last state)
+after `maxWait`. `TaskFailedError` carries the task (whose `cost` is `"0.0000"` when refunded) and
+`code`, the task's `error.code`: absent for a cancellation.
 
 The building blocks are available on their own:
 
@@ -146,6 +148,9 @@ const done = await client.tasks.wait(created.id, { maxWait: 300_000, pollInterva
 await client.tasks.cancel(created.id);
 const one = await client.tasks.retrieve(created.id);
 ```
+
+`wait()` resolves with any terminal task (`succeeded`, `failed` or `canceled`) and throws only
+`WaitTimeoutError`: check `status` yourself. Only `run()` throws `TaskFailedError`.
 
 Download results without handing your key to the CDN — the SDK fetches result URLs itself, without
 credentials:
@@ -158,7 +163,9 @@ await saveTo(file, 'fox.mp4');                        // streams to disk
 const bytes = await (await client.tasks.download(task)).bytes(); // or keep it in memory
 ```
 
-Result files expire at `task.expires_at` (7 days by default).
+Result files expire at `task.expires_at` (7 days by default). A download that fails at the CDN throws
+the class of its status (`NotFoundError` for an expired or deleted file) with the message
+`could not download the file: HTTP 404 from <host>`; the storage's own response is left out.
 
 ## Queue and cancellation
 
@@ -245,6 +252,10 @@ await saveTo(speech, 'fox.mp3');
 
 const text = await client.audio.transcriptions.create({ model, file: audioBytes, filename: 'clip.mp3' });
 ```
+
+On Node 18 the first multipart upload (bytes sent to `images.edit`, `audio.transcriptions` or
+`videos.create`) prints a one-time `ExperimentalWarning` about `buffer.File`. It comes from Node's own
+`FormData`, not from the SDK; Node 20 and newer print nothing.
 
 ## Files
 

@@ -25,6 +25,10 @@ pub use webhooks::{
     DEFAULT_TOLERANCE, SIGNATURE_HEADER, VerifyOptions, Webhooks, sign_webhook, verify_webhook,
 };
 
+/// The `reqwest` this SDK is built on: its types in [`ClientBuilder::http_client`] and
+/// [`Webhooks::verify_headers`] need no separate, version-matched dependency.
+pub use reqwest;
+
 /// The version of this SDK.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -158,7 +162,8 @@ impl ClientBuilder {
         self
     }
 
-    /// The automatic retries after connection errors, timeouts, `409`, `429` and `503` (default 2).
+    /// The automatic retries after connection errors, timeouts, `409 request_in_progress`, `429`
+    /// and `503` (default 2).
     pub fn max_retries(mut self, n: u32) -> Self {
         self.max_retries = Some(n);
         self

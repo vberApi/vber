@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 // ServerSentEvent is one parsed SSE event.
@@ -96,40 +98,55 @@ func (s *SSEReader) Next() (*ServerSentEvent, error) {
 //	for stream.Next() { ev := stream.Current() }
 //	if err := stream.Err(); err != nil { ... }
 //
-// An error event in the stream ends it with the matching *APIError. Always Close the stream.
+// An error event in the stream ends it with the matching *APIError. Always Close the stream; Close
+// also ends it early, from any goroutine: Next then returns false and Err stays nil.
 type Stream[T any] struct {
-	resp    *http.Response
-	sse     *SSEReader
-	cancel  context.CancelFunc
-	meta    ResponseMeta
-	current T
-	err     error
-	done    bool
-	onItem  func(*T)
+	resp      *http.Response
+	sse       *SSEReader
+	cancel    context.CancelFunc
+	meta      ResponseMeta
+	current   T
+	err       error
+	done      bool
+	aborted   bool // ended by the caller's Close, before the end of the stream
+	closed    atomic.Bool
+	closeOnce sync.Once
+	closeErr  error
+	onItem    func(*T)
 }
 
 func newStream[T any](resp *http.Response, meta ResponseMeta, cancel context.CancelFunc) *Stream[T] {
 	return &Stream[T]{resp: resp, sse: NewSSEReader(resp.Body), cancel: cancel, meta: meta}
 }
 
-// Next advances to the next event; false at the end of the stream or on an error.
+// Next advances to the next event; false at the end of the stream, on an error, or once the stream
+// is closed.
 func (s *Stream[T]) Next() bool {
 	if s.done {
 		return false
 	}
 	for {
+		if s.closed.Load() {
+			// Closed by the caller: events still buffered are dropped and nothing is an error.
+			s.done, s.aborted = true, true
+			return false
+		}
 		ev, err := s.sse.Next()
 		if err != nil {
 			s.done = true
+			if s.closed.Load() {
+				s.aborted = true
+				return false
+			}
 			if !errors.Is(err, io.EOF) {
 				s.err = &ConnectionError{Err: err}
 			}
-			_ = s.Close()
+			_ = s.release()
 			return false
 		}
 		if ev.Data == "[DONE]" {
 			s.done = true
-			_ = s.Close()
+			_ = s.release()
 			return false
 		}
 		if ev.Data == "" {
@@ -138,14 +155,14 @@ func (s *Stream[T]) Next() bool {
 		if isErrorEvent(ev) {
 			s.done = true
 			s.err = makeAPIError(0, []byte(ev.Data), s.meta.Header)
-			_ = s.Close()
+			_ = s.release()
 			return false
 		}
 		var v T
 		if err := json.Unmarshal([]byte(ev.Data), &v); err != nil {
 			s.done = true
 			s.err = &APIError{Message: "malformed stream event: " + err.Error(), Body: []byte(ev.Data)}
-			_ = s.Close()
+			_ = s.release()
 			return false
 		}
 		s.current = v
@@ -183,18 +200,25 @@ func (s *Stream[T]) Err() error { return s.err }
 // Meta returns the transport facts of the streamed response.
 func (s *Stream[T]) Meta() ResponseMeta { return s.meta }
 
-// Close releases the connection (the request is canceled server-side if still running).
+// Close ends the stream and releases the connection (the request is canceled server-side if still
+// running). It is safe to call more than once and from another goroutine; after it, Next returns
+// false and Err reports nothing for the close itself.
 func (s *Stream[T]) Close() error {
-	if s.cancel != nil {
-		s.cancel()
-		s.cancel = nil
-	}
-	if s.resp != nil {
-		err := s.resp.Body.Close()
-		s.resp = nil
-		return err
-	}
-	return nil
+	s.closed.Store(true)
+	return s.release()
+}
+
+// release cancels the request and closes the body, once.
+func (s *Stream[T]) release() error {
+	s.closeOnce.Do(func() {
+		if s.cancel != nil {
+			s.cancel()
+		}
+		if s.resp != nil {
+			s.closeErr = s.resp.Body.Close()
+		}
+	})
+	return s.closeErr
 }
 
 // ChatCompletionStream is a chat completion stream with an accumulator.
@@ -217,11 +241,16 @@ func newChatStream(resp *http.Response, meta ResponseMeta, cancel context.Cancel
 }
 
 // FinalCompletion reads the rest of the stream and joins everything read into one ChatCompletion.
+// After Close nothing more is read: it returns the completion when the final usage chunk had already
+// arrived, and otherwise an error saying the stream was closed before it.
 func (s *ChatCompletionStream) FinalCompletion() (*ChatCompletion, error) {
 	for s.Next() {
 	}
 	if err := s.Err(); err != nil {
 		return nil, err
+	}
+	if s.aborted && s.Usage == nil {
+		return nil, errors.New("vber: the stream was closed before its final usage chunk")
 	}
 	return s.acc.result(s.Usage, s.meta)
 }

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	vber "go.vber.ai/sdk"
 )
@@ -18,6 +19,7 @@ import (
 var ctx = context.Background()
 
 func TestChatSyncAndStream(t *testing.T) {
+	needFixtures(t)
 	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
 		if r.Header.Get("Accept") == "text/event-stream" {
 			write(w, fixture(t, "chat_stream"))
@@ -75,7 +77,118 @@ func TestStreamErrorEvent(t *testing.T) {
 	}
 }
 
+func chunkSSE(n int, usage bool) string {
+	var b strings.Builder
+	for i := range n {
+		b.WriteString(`data: {"id":"req_1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"w` + strconv.Itoa(i) + ` "},"finish_reason":null}]}` + "\n\n")
+	}
+	if usage {
+		b.WriteString(`data: {"id":"req_1","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3,"cost":"0.0001"}}` + "\n\n")
+	}
+	b.WriteString("data: [DONE]\n\n")
+	return b.String()
+}
+
+func TestStreamCloseMidLoop(t *testing.T) {
+	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, chunkSSE(15, true)) // one write: the client has it all buffered
+	})
+	c := newClient(t, s)
+	stream, err := c.Chat.Completions.NewStreaming(ctx, vber.ChatCompletionParams{Model: "m", Messages: msgs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for stream.Next() {
+		n++
+		if n == 2 {
+			if err := stream.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if n != 2 || stream.Err() != nil || stream.Usage != nil {
+		t.Fatalf("read %d after Close, Err %v, Usage %v", n, stream.Err(), stream.Usage)
+	}
+	if stream.Next() || stream.Close() != nil {
+		t.Fatal("closed stream advanced or failed to close twice")
+	}
+	if out, err := stream.FinalCompletion(); out != nil || err == nil || errors.Is(err, vber.ErrConnection) || !strings.Contains(err.Error(), "closed before") {
+		t.Fatalf("FinalCompletion after Close: %v %v", out, err)
+	}
+
+	// Closing after the end (the defer pattern) keeps the result.
+	done, err := c.Chat.Completions.NewStreaming(ctx, vber.ChatCompletionParams{Model: "m", Messages: msgs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for done.Next() {
+	}
+	_ = done.Close()
+	if out, err := done.FinalCompletion(); err != nil || *out.Choices[0].Message.Content != wordsUpTo(15) || out.Usage.Cost != "0.0001" {
+		t.Fatalf("%+v %v", out, err)
+	}
+}
+
+func wordsUpTo(n int) string {
+	var b strings.Builder
+	for i := range n {
+		b.WriteString("w" + strconv.Itoa(i) + " ")
+	}
+	return b.String()
+}
+
+// streamThenHold sends one chunk and holds the response open until the client goes away.
+func streamThenHold(w http.ResponseWriter, r *http.Request, _ int) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	_, _ = io.WriteString(w, strings.TrimSuffix(chunkSSE(1, false), "data: [DONE]\n\n"))
+	w.(http.Flusher).Flush()
+	<-r.Context().Done()
+}
+
+func TestStreamCloseFromAnotherGoroutine(t *testing.T) {
+	s := newServer(t, streamThenHold)
+	stream, err := newClient(t, s).Chat.Completions.NewStreaming(ctx, vber.ChatCompletionParams{Model: "m", Messages: msgs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stream.Next() {
+		t.Fatal(stream.Err())
+	}
+	go func() { time.Sleep(50 * time.Millisecond); _ = stream.Close() }()
+	if stream.Next() || stream.Err() != nil {
+		t.Fatalf("Err after Close: %v", stream.Err())
+	}
+}
+
+func TestCanceledContextErrors(t *testing.T) {
+	s := newServer(t, streamThenHold)
+	c := newClient(t, s)
+	sctx, cancel := context.WithCancel(ctx)
+	stream, err := c.Chat.Completions.NewStreaming(sctx, vber.ChatCompletionParams{Model: "m", Messages: msgs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stream.Close() }()
+	if !stream.Next() {
+		t.Fatal(stream.Err())
+	}
+	cancel()
+	var cerr *vber.ConnectionError
+	if stream.Next() || !errors.As(stream.Err(), &cerr) || !errors.Is(stream.Err(), context.Canceled) {
+		t.Fatalf("stream after cancel: %v", stream.Err())
+	}
+	expired, stop := context.WithTimeout(ctx, time.Nanosecond)
+	defer stop()
+	<-expired.Done()
+	if _, err := c.Account.Get(expired); err != context.DeadlineExceeded {
+		t.Fatalf("expired ctx: %v", err)
+	}
+}
+
 func TestMessagesResponses(t *testing.T) {
+	needFixtures(t)
 	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
 		switch {
 		case r.URL.Path == "/v1/messages" && r.Header.Get("Accept") == "text/event-stream":
@@ -109,6 +222,7 @@ func TestMessagesResponses(t *testing.T) {
 }
 
 func TestQuotesSendDryRun(t *testing.T) {
+	needFixtures(t)
 	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) { write(w, fixture(t, "chat_quote")) })
 	c := newClient(t, s)
 	q, err := c.Chat.Completions.Quote(ctx, vber.ChatCompletionParams{Model: "dev-chat", Messages: msgs})
@@ -131,6 +245,7 @@ func TestQuotesSendDryRun(t *testing.T) {
 }
 
 func TestQuoteChargeBasisAndMaxCost(t *testing.T) {
+	needFixtures(t)
 	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
 		if r.URL.Path == "/v1/tasks" {
 			write(w, fixture(t, "task_quote"))
@@ -156,6 +271,7 @@ func TestQuoteChargeBasisAndMaxCost(t *testing.T) {
 }
 
 func TestMaxCostReachesEveryBillableCall(t *testing.T) {
+	needFixtures(t)
 	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
 		stream := r.Header.Get("Accept") == "text/event-stream"
 		names := map[string]string{"/v1/audio/speech": "speech", "/v1/audio/transcriptions": "transcription", "/v1/embeddings": "embeddings",
@@ -221,6 +337,7 @@ func TestMaxCostReachesEveryBillableCall(t *testing.T) {
 }
 
 func TestMaxCostExceededIsTypedAndNotRetried(t *testing.T) {
+	needFixtures(t)
 	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) { write(w, fixture(t, "error_402_max_cost")) })
 	c := newClient(t, s, vber.WithMaxRetries(2))
 	_, err := c.Images.Generate(ctx, vber.ImageGenerateParams{Model: "i", Prompt: "x", MaxCost: "0.0001"})
@@ -234,6 +351,7 @@ func TestMaxCostExceededIsTypedAndNotRetried(t *testing.T) {
 }
 
 func TestEmbeddingsImagesEdit(t *testing.T) {
+	needFixtures(t)
 	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
 		if r.URL.Path == "/v1/embeddings" {
 			write(w, fixture(t, "embeddings"))
@@ -270,6 +388,7 @@ func TestEmbeddingsImagesEdit(t *testing.T) {
 }
 
 func TestSpeechAndTranscription(t *testing.T) {
+	needFixtures(t)
 	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
 		if r.URL.Path == "/v1/audio/speech" {
 			write(w, fixture(t, "speech"))
@@ -296,6 +415,7 @@ func TestSpeechAndTranscription(t *testing.T) {
 }
 
 func TestTasksCreateWaitListCancel(t *testing.T) {
+	needFixtures(t)
 	list := fixtureBody(t, "task_list")
 	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
 		switch {
@@ -344,6 +464,7 @@ func TestTasksCreateWaitListCancel(t *testing.T) {
 }
 
 func TestQueuedTaskAndOnUpdate(t *testing.T) {
+	needFixtures(t)
 	queued, done := fixtureBody(t, "task_queued"), fixtureBody(t, "task_succeeded")
 	with := func(m map[string]any, kv ...any) map[string]any {
 		out := map[string]any{}
@@ -399,6 +520,7 @@ func TestQueuedTaskAndOnUpdate(t *testing.T) {
 }
 
 func TestWaitPollsAndRunFails(t *testing.T) {
+	needFixtures(t)
 	queued, done := fixtureBody(t, "task_create"), fixtureBody(t, "task_succeeded")
 	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
 		if i < 2 {
@@ -487,7 +609,49 @@ func TestDownloadsNeverSendTheKey(t *testing.T) {
 	}
 }
 
+func TestDownloadErrorHidesStorageBody(t *testing.T) {
+	const xml = `<?xml version="1.0"?><Error><Code>AccessDenied</Code><BucketName>results-bucket</BucketName><Key>tasks/task_1/out.mp4</Key></Error>`
+	cdn := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, xml)
+	})
+	api := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
+		w.Header().Set("Location", cdn.URL+"/tasks/task_1/out.mp4?X-Amz-Signature=abc")
+		w.WriteHeader(http.StatusFound)
+	})
+	c := newClient(t, api)
+	host := strings.TrimPrefix(cdn.URL, "http://")
+	task := &vber.Task{ID: "task_1", Status: vber.TaskSucceeded, Output: map[string]any{"video_url": cdn.URL + "/tasks/task_1/out.mp4?X-Amz-Signature=abc"}}
+	_, err1 := c.Tasks.Download(ctx, task, 0)
+	_, err2 := c.Videos.DownloadContent(ctx, "task_1", "")
+	for _, err := range []error{err1, err2} {
+		var apiErr *vber.APIError
+		if !errors.As(err, &apiErr) || !errors.Is(err, vber.ErrPermissionDenied) || apiErr.Status != 403 {
+			t.Fatalf("class: %v", err)
+		}
+		if apiErr.Message != "could not download the file: HTTP 403 from "+host || len(apiErr.Body) != 0 {
+			t.Fatalf("message %q body %q", apiErr.Message, apiErr.Body)
+		}
+		for _, leak := range []string{"results-bucket", "tasks/", "Signature", "AccessDenied"} {
+			if strings.Contains(err.Error(), leak) {
+				t.Fatalf("%q leaks %q", err.Error(), leak)
+			}
+		}
+	}
+	// A download from the API's own host keeps the API error.
+	own := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
+		writeJSON(w, 404, map[string]any{"error": map[string]any{"type": "not_found_error", "code": "resource_not_found", "message": "No such file."}})
+	})
+	_, err := newClient(t, own).Tasks.Download(ctx, &vber.Task{ID: "t", Status: vber.TaskSucceeded, Output: map[string]any{"video_url": own.URL + "/v1/files/f/content"}}, 0)
+	var apiErr *vber.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != "resource_not_found" || apiErr.Message != "No such file." {
+		t.Fatalf("API host download: %v", err)
+	}
+}
+
 func TestVideosCreateListDelete(t *testing.T) {
+	needFixtures(t)
 	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
 		switch r.Method {
 		case http.MethodDelete:
@@ -517,6 +681,7 @@ func TestVideosCreateListDelete(t *testing.T) {
 }
 
 func TestFilesUpload(t *testing.T) {
+	needFixtures(t)
 	created := fixtureBody(t, "file_create")
 	storage := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) { w.WriteHeader(200) })
 	upload := created["upload"].(map[string]any)
@@ -549,5 +714,28 @@ func TestFilesUpload(t *testing.T) {
 	put := storage.call(0)
 	if put.Method != http.MethodPut || put.Header.Get("Authorization") != "" || string(put.Body) != "hello png" || put.Header.Get("Content-Type") != "image/png" {
 		t.Fatalf("put %+v", put)
+	}
+}
+
+func TestUploadErrorHidesStorageBody(t *testing.T) {
+	needFixtures(t)
+	created := fixtureBody(t, "file_create")
+	storage := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `<?xml version="1.0"?><Error><Code>AccessDenied</Code><BucketName>private-bucket</BucketName></Error>`)
+	})
+	created["upload"].(map[string]any)["url"] = storage.URL + "/up/x.png?X-Amz-Signature=abc"
+	api := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) { writeJSON(w, 200, created) })
+	_, err := newClient(t, api).Files.Upload(ctx, "x.png", "image/png", []byte("x"))
+	var apiErr *vber.APIError
+	if !errors.As(err, &apiErr) || !errors.Is(err, vber.ErrPermissionDenied) {
+		t.Fatalf("class: %v", err)
+	}
+	if want := "could not upload the file: HTTP 403 to " + strings.TrimPrefix(storage.URL, "http://"); apiErr.Message != want || len(apiErr.Body) != 0 {
+		t.Fatalf("message %q body %q", apiErr.Message, apiErr.Body)
+	}
+	if strings.Contains(err.Error(), "private-bucket") {
+		t.Fatalf("%q leaks the bucket", err.Error())
 	}
 }

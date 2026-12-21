@@ -1,7 +1,8 @@
 import type { RequestOptions } from '../core/http.js';
 import { getCrypto, sleep, toHex, userAgent } from '../core/runtime.js';
 import { toBlob, type Uploadable } from '../core/uploads.js';
-import { APIConnectionError, FileRejectedError, VberError, makeAPIError } from '../errors.js';
+import { APIConnectionError, FileRejectedError, VberError } from '../errors.js';
+import { fileError } from '../core/download.js';
 import type { Account, FileCreateRequest, FileObject, WithMeta } from '../types.js';
 import { APIResource, enc } from './core.js';
 
@@ -57,8 +58,9 @@ export class Files extends APIResource {
       throw new APIConnectionError('uploading the file failed', { cause: err });
     }
     if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      throw makeAPIError(res.status, text, res.headers);
+      // The storage's own error body names the bucket and key: keep only the status and host.
+      await res.body?.cancel().catch(() => undefined);
+      throw fileError(res.status, new URL(file.upload.url).host, res.headers, 'upload');
     }
     if (opts.waitReady === false) return file;
     const deadline = Date.now() + (opts.readyTimeout ?? 60_000);

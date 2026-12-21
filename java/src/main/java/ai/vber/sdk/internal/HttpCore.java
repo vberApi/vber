@@ -108,6 +108,22 @@ public final class HttpCore {
 
     public String baseUrl() { return baseUrl; }
 
+    /** Scheme, host (case-insensitive) and effective port: storage can share the API's host name on another port. */
+    static boolean sameOrigin(URI a, URI b) {
+        return String.valueOf(a.getScheme()).equalsIgnoreCase(String.valueOf(b.getScheme()))
+                && String.valueOf(a.getHost()).equalsIgnoreCase(String.valueOf(b.getHost()))
+                && portOf(a) == portOf(b);
+    }
+
+    private static int portOf(URI u) {
+        if (u.getPort() != -1) return u.getPort();
+        return "https".equalsIgnoreCase(u.getScheme()) ? 443 : "http".equalsIgnoreCase(u.getScheme()) ? 80 : -1;
+    }
+
+    private static String hostOf(URI u) {
+        return u.getPort() == -1 ? u.getHost() : u.getHost() + ":" + u.getPort();
+    }
+
     public Duration timeout() { return timeout; }
 
     public void sleep(Duration d) {
@@ -192,7 +208,10 @@ public final class HttpCore {
                 return new Result(resp, meta);
             }
             String text = readAll(resp.body());
-            ApiException err = Errors.make(status, text, meta.headers());
+            URI answered = resp.uri() != null ? resp.uri() : uri;
+            ApiException err = call.external && !sameOrigin(answered, URI.create(baseUrl))
+                    ? Errors.transfer(!"GET".equals(call.method), status, hostOf(answered), meta.headers())
+                    : Errors.make(status, text, meta.headers());
             if (!last) {
                 Duration delay = null;
                 if (call.external && status >= 500) {

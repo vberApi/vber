@@ -119,7 +119,7 @@ impl ErrorKind {
         })
     }
 
-    fn of_status(status: u16) -> ErrorKind {
+    pub(crate) fn of_status(status: u16) -> ErrorKind {
         use ErrorKind::*;
         match status {
             400 => BadRequest,

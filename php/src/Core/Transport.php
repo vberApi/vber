@@ -115,7 +115,11 @@ final class Transport
             if (($status >= 200 && $status < 300) || ($redirectOk && $status >= 300 && $status < 400)) {
                 return [$response, $meta];
             }
-            $error = Errors::fromResponse($response);
+            $port = parse_url($url, PHP_URL_PORT);
+            $host = (string) parse_url($url, PHP_URL_HOST) . (is_int($port) ? ":$port" : '');
+            $error = $external && self::origin($url) !== self::origin($this->baseUrl)
+                ? Errors::download($response, $host, upload: $method !== 'GET')
+                : Errors::fromResponse($response);
             if (!$last) {
                 $delay = null;
                 if ($external && $status >= 500) {
@@ -195,6 +199,15 @@ final class Transport
             return $error->errorCode === null || $error->errorCode === 'request_in_progress';
         }
         return !($error->errorCode === 'concurrency_limit_exceeded' && ($error->details['limit'] ?? null) === 0);
+    }
+
+    /** Scheme, host (case-insensitive) and effective port: storage can share the API's host name on another port. */
+    private static function origin(string $url): string
+    {
+        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+        $port = parse_url($url, PHP_URL_PORT);
+        $port = is_int($port) ? $port : ($scheme === 'https' ? 443 : ($scheme === 'http' ? 80 : 0));
+        return $scheme . '://' . strtolower((string) parse_url($url, PHP_URL_HOST)) . ':' . $port;
     }
 
     public static function backoff(int $attempt): float

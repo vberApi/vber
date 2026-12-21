@@ -15,6 +15,7 @@ images, audio, video and long-running tasks behind one key.
 ```sh
 cargo add vber
 cargo add tokio --features macros,rt-multi-thread
+cargo add serde_json  # the json! macro for model inputs
 ```
 
 ## Quickstart

@@ -94,6 +94,12 @@ public final class Resources {
             if (!"https".equals(u.getScheme()) && !"http".equals(u.getScheme())) {
                 throw new VberException("refusing to download " + url);
             }
+            HttpCore.Result r = http.send(Call.get(url).external(), external(o));
+            return new BinaryResponse(r.response.body(), r.response.headers().firstValue("content-type").orElse(null), r.meta);
+        }
+
+        /** Only the timeout and retries of per-call options reach a CDN or storage host (no headers, no key). */
+        static RequestOptions external(RequestOptions o) {
             RequestOptions.Builder b = RequestOptions.builder();
             if (o != null && o.maxRetries() != null) {
                 b.maxRetries(o.maxRetries());
@@ -101,8 +107,7 @@ public final class Resources {
             if (o != null && o.timeout() != null) {
                 b.timeout(o.timeout());
             }
-            HttpCore.Result r = http.send(Call.get(url).external(), b.build());
-            return new BinaryResponse(r.response.body(), r.response.headers().firstValue("content-type").orElse(null), r.meta);
+            return b.build();
         }
     }
 
@@ -111,6 +116,8 @@ public final class Resources {
         public Models(HttpCore http) { super(http); }
 
         public ModelList list() { return list(new ModelListParams(), RequestOptions.NONE); }
+
+        public ModelList list(ModelListParams p) { return list(p, RequestOptions.NONE); }
 
         public ModelList list(ModelListParams p, RequestOptions o) {
             Call c = Call.get("/v1/models");
@@ -171,6 +178,8 @@ public final class Resources {
         }
 
         public Quote quote(EmbeddingParams p) { return quote("/v1/embeddings", p, RequestOptions.NONE); }
+
+        public Quote quote(EmbeddingParams p, RequestOptions o) { return quote("/v1/embeddings", p, o); }
     }
 
     /** Image generation and editing. */
@@ -184,6 +193,8 @@ public final class Resources {
         }
 
         public Quote quote(ImageGenerateParams p) { return quote("/v1/images/generations", p, RequestOptions.NONE); }
+
+        public Quote quote(ImageGenerateParams p, RequestOptions o) { return quote("/v1/images/generations", p, o); }
 
         /** URL inputs go as JSON; FileInput inputs as multipart. */
         public ImagesResponse edit(ImageEditParams p) { return edit(p, RequestOptions.NONE); }
@@ -234,6 +245,8 @@ public final class Resources {
         }
 
         public Quote quote(SpeechParams p) { return quote("/v1/audio/speech", p, RequestOptions.NONE); }
+
+        public Quote quote(SpeechParams p, RequestOptions o) { return quote("/v1/audio/speech", p, o); }
     }
 
     /** /v1/audio/transcriptions. */
@@ -248,6 +261,8 @@ public final class Resources {
         }
 
         /** Plain-text formats (response_format text, srt or vtt; default text). */
+        public String createText(TranscriptionParams p) { return createText(p, RequestOptions.NONE); }
+
         public String createText(TranscriptionParams p, RequestOptions o) {
             if (!p.toMap().containsKey("response_format")) {
                 p.responseFormat("text");
@@ -324,6 +339,8 @@ public final class Resources {
         /** The amount that would be authorized (dry_run); nothing runs or is charged. */
         public Quote quote(TaskCreateParams p) { return quote("/v1/tasks", p, RequestOptions.NONE); }
 
+        public Quote quote(TaskCreateParams p, RequestOptions o) { return quote("/v1/tasks", p, o); }
+
         public Task retrieve(String id) { return retrieve(id, RequestOptions.NONE); }
 
         public Task retrieve(String id, RequestOptions o) {
@@ -350,8 +367,10 @@ public final class Resources {
          * A task that has started (processing) or finished throws TaskNotCancellableException and is
          * not affected.
          */
-        public Task cancel(String id) {
-            return http.json(Call.post("/v1/tasks/" + HttpCore.pathId(id) + "/cancel", Map.of()), RequestOptions.NONE, Task.class);
+        public Task cancel(String id) { return cancel(id, RequestOptions.NONE); }
+
+        public Task cancel(String id, RequestOptions o) {
+            return http.json(Call.post("/v1/tasks/" + HttpCore.pathId(id) + "/cancel", Map.of()), o, Task.class);
         }
 
         /**
@@ -412,7 +431,10 @@ public final class Resources {
         }
 
         /** A result file of a succeeded task (index into outputUrls()); the key never reaches the CDN. */
-        public BinaryResponse download(Task task, int index) {
+        public BinaryResponse download(Task task, int index) { return download(task, index, RequestOptions.NONE); }
+
+        /** Same; only the timeout and maxRetries of the options apply (nothing else reaches the CDN). */
+        public BinaryResponse download(Task task, int index, RequestOptions o) {
             if (!"succeeded".equals(task.status())) {
                 throw new VberException("task " + task.id() + " is " + task.status() + "; only succeeded tasks have results");
             }
@@ -420,12 +442,14 @@ public final class Resources {
             if (index < 0 || index >= urls.size()) {
                 throw new VberException("task " + task.id() + " has no result file at index " + index);
             }
-            return download(urls.get(index), RequestOptions.NONE);
+            return download(urls.get(index), o);
         }
 
         /** Streams the main result file to path; returns the bytes written. */
-        public long downloadTo(Task task, Path path) {
-            return download(task, 0).saveTo(path);
+        public long downloadTo(Task task, Path path) { return downloadTo(task, path, RequestOptions.NONE); }
+
+        public long downloadTo(Task task, Path path, RequestOptions o) {
+            return download(task, 0, o).saveTo(path);
         }
     }
 
@@ -451,18 +475,25 @@ public final class Resources {
 
         public Quote quote(VideoCreateParams p) { return quote("/v1/videos", p, RequestOptions.NONE); }
 
-        public Video retrieve(String id) {
-            return http.json(Call.get("/v1/videos/" + HttpCore.pathId(id)), RequestOptions.NONE, Video.class);
+        public Quote quote(VideoCreateParams p, RequestOptions o) { return quote("/v1/videos", p, o); }
+
+        public Video retrieve(String id) { return retrieve(id, RequestOptions.NONE); }
+
+        public Video retrieve(String id, RequestOptions o) {
+            return http.json(Call.get("/v1/videos/" + HttpCore.pathId(id)), o, Video.class);
         }
 
-        public Page<Video> list(VideoListParams p) {
+        public Page<Video> list(VideoListParams p) { return list(p, RequestOptions.NONE); }
+
+        /** Newest first; iterating the page walks every following page (with the same options). */
+        public Page<Video> list(VideoListParams p, RequestOptions o) {
             Call c = Call.get("/v1/videos");
             p.toMap().forEach(c::query);
-            VideoList res = http.json(c, RequestOptions.NONE, VideoList.class);
+            VideoList res = http.json(c, o, VideoList.class);
             return new Page<>(res.data(), res.hasMore() ? res.lastId() : null, after -> {
                 VideoListParams next = new VideoListParams();
                 p.toMap().forEach(next::put);
-                return list(next.after(after));
+                return list(next.after(after), o);
             }, res.meta());
         }
 
@@ -470,23 +501,28 @@ public final class Resources {
          * Deletes a finished video's files, or cancels one still queued (not charged). A video that has
          * started (in_progress) throws TaskNotCancellableException until it completes.
          */
-        public VideoDeleted delete(String id) {
-            return http.json(Call.get("/v1/videos/" + HttpCore.pathId(id)).method("DELETE"), RequestOptions.NONE, VideoDeleted.class);
+        public VideoDeleted delete(String id) { return delete(id, RequestOptions.NONE); }
+
+        public VideoDeleted delete(String id, RequestOptions o) {
+            return http.json(Call.get("/v1/videos/" + HttpCore.pathId(id)).method("DELETE"), o, VideoDeleted.class);
         }
 
         /** The MP4 (variant null) or "thumbnail"; the SDK follows the redirect without the API key. */
-        public BinaryResponse downloadContent(String id, String variant) {
+        public BinaryResponse downloadContent(String id, String variant) { return downloadContent(id, variant, RequestOptions.NONE); }
+
+        /** Same; the options apply to the API call, and only their timeout and maxRetries to the file host. */
+        public BinaryResponse downloadContent(String id, String variant, RequestOptions o) {
             Call c = Call.get("/v1/videos/" + HttpCore.pathId(id) + "/content").redirectOk();
             if (variant != null && !"video".equals(variant)) {
                 c.query("variant", variant);
             }
-            HttpCore.Result r = http.send(c, RequestOptions.NONE);
+            HttpCore.Result r = http.send(c, o);
             HttpCore.readAll(r.response.body());
             String location = r.response.headers().firstValue("location").orElse(null);
             if (location == null) {
                 throw new NotFoundException("expected a redirect to the video file", r.meta.status(), null, null, null, r.meta.requestId(), null, null, r.meta.headers(), null);
             }
-            return download(URI.create(http.baseUrl() + "/").resolve(location).toString(), RequestOptions.NONE);
+            return download(URI.create(http.baseUrl() + "/").resolve(location).toString(), o);
         }
     }
 
@@ -496,6 +532,10 @@ public final class Resources {
 
         /** Registers a file and returns its pre-signed upload instructions. */
         public FileObject create(String filename, String contentType, long size, String sha256) {
+            return create(filename, contentType, size, sha256, RequestOptions.NONE);
+        }
+
+        public FileObject create(String filename, String contentType, long size, String sha256, RequestOptions o) {
             Map<String, Object> b = new LinkedHashMap<>();
             b.put("filename", filename);
             b.put("content_type", contentType);
@@ -503,34 +543,42 @@ public final class Resources {
             if (sha256 != null) {
                 b.put("sha256", sha256);
             }
-            return http.json(Call.post("/v1/files", b), RequestOptions.NONE, FileObject.class);
+            return http.json(Call.post("/v1/files", b), o, FileObject.class);
         }
 
-        public FileObject retrieve(String id) {
-            return http.json(Call.get("/v1/files/" + HttpCore.pathId(id)), RequestOptions.NONE, FileObject.class);
+        public FileObject retrieve(String id) { return retrieve(id, RequestOptions.NONE); }
+
+        public FileObject retrieve(String id, RequestOptions o) {
+            return http.json(Call.get("/v1/files/" + HttpCore.pathId(id)), o, FileObject.class);
         }
 
         /**
          * Registers the bytes (with their SHA-256), PUTs them to the pre-signed URL without the API key
          * and waits until the file is ready (60 s). Pass {@code file.url()} to any URL parameter.
          */
-        public FileObject upload(FileInput file) {
+        public FileObject upload(FileInput file) { return upload(file, RequestOptions.NONE); }
+
+        /**
+         * Same; the options apply to the API calls (the idempotency key to the registration), and only
+         * their timeout and maxRetries to the upload to storage.
+         */
+        public FileObject upload(FileInput file, RequestOptions o) {
             String type = file.contentType();
             if (type == null) {
                 throw new VberException("upload needs a content type (FileInput contentType)");
             }
             byte[] bytes = file.bytes();
-            FileObject f = create(file.filename(), type, bytes.length, sha256(bytes));
+            FileObject f = create(file.filename(), type, bytes.length, sha256(bytes), o);
             if (f.upload() == null) {
                 throw new VberException("the file has no upload instructions");
             }
             Call put = Call.raw(f.upload().method(), f.upload().url(), bytes, null).external();
             f.upload().headers().forEach(put::header);
-            HttpCore.readAll(http.send(put, RequestOptions.NONE).response.body());
+            HttpCore.readAll(http.send(put, external(o)).response.body());
             Instant deadline = Instant.now().plusSeconds(60);
             long interval = 250;
             while (true) {
-                FileObject cur = retrieve(f.id());
+                FileObject cur = retrieve(f.id(), o);
                 if ("ready".equals(cur.status())) {
                     return cur;
                 }
@@ -572,25 +620,39 @@ public final class Resources {
     public static final class Messages extends Base {
         public Messages(HttpCore http) { super(http); }
 
-        public Message create(MessageParams p) {
-            return http.json(Call.post("/v1/messages", body(p)), RequestOptions.NONE, Message.class);
+        public Message create(MessageParams p) { return create(p, RequestOptions.NONE); }
+
+        public Message create(MessageParams p, RequestOptions o) {
+            return http.json(Call.post("/v1/messages", body(p)), o, Message.class);
         }
 
-        public Stream<StreamEvent> stream(MessageParams p) { return events("/v1/messages", p, RequestOptions.NONE, StreamEvent.class); }
+        /** Streams the events; close it (try-with-resources). */
+        public Stream<StreamEvent> stream(MessageParams p) { return stream(p, RequestOptions.NONE); }
+
+        public Stream<StreamEvent> stream(MessageParams p, RequestOptions o) { return events("/v1/messages", p, o, StreamEvent.class); }
 
         public Quote quote(MessageParams p) { return quote("/v1/messages", p, RequestOptions.NONE); }
+
+        public Quote quote(MessageParams p, RequestOptions o) { return quote("/v1/messages", p, o); }
     }
 
     /** OpenAI Responses-compatible endpoint (stateless). */
     public static final class Responses extends Base {
         public Responses(HttpCore http) { super(http); }
 
-        public Response create(ResponseParams p) {
-            return http.json(Call.post("/v1/responses", body(p)), RequestOptions.NONE, Response.class);
+        public Response create(ResponseParams p) { return create(p, RequestOptions.NONE); }
+
+        public Response create(ResponseParams p, RequestOptions o) {
+            return http.json(Call.post("/v1/responses", body(p)), o, Response.class);
         }
 
-        public Stream<StreamEvent> stream(ResponseParams p) { return events("/v1/responses", p, RequestOptions.NONE, StreamEvent.class); }
+        /** Streams the events; close it (try-with-resources). */
+        public Stream<StreamEvent> stream(ResponseParams p) { return stream(p, RequestOptions.NONE); }
+
+        public Stream<StreamEvent> stream(ResponseParams p, RequestOptions o) { return events("/v1/responses", p, o, StreamEvent.class); }
 
         public Quote quote(ResponseParams p) { return quote("/v1/responses", p, RequestOptions.NONE); }
+
+        public Quote quote(ResponseParams p, RequestOptions o) { return quote("/v1/responses", p, o); }
     }
 }

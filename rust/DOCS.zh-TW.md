@@ -3,7 +3,7 @@ title: Rust SDK
 description: 官方 Rust 用戶端：以 tokio 非同步執行、有型別的請求與回應，預設使用 rustls。
 sdk: rust
 package: vber
-version: 0.1.3
+version: 0.1.4
 install: cargo add vber
 order: 6
 ---
@@ -41,11 +41,20 @@ let client = Client::builder()
 | `api_key` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。`anonymous()` 不帶金鑰讀取公開的模型目錄。 |
 | `base_url` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
 | `timeout` | 10 分鐘 | 單次緩衝式嘗試的時間上限；串流與下載會持續到你 drop 它們為止。 |
-| `max_retries` | 2 | 連線錯誤、逾時、`409`、`429` 與 `503` 之後的重試次數。 |
+| `max_retries` | 2 | 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 之後的重試次數。 |
 | `max_retry_delay` | 60 秒 | 自動等待的 `Retry-After` 上限；更長的會立即回傳錯誤。 |
 | `header` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
-| `http_client` | `reqwest::ClientBuilder::new()` | 你自己的 reqwest 設定（代理伺服器、TLS 根憑證、連線池）。重新導向由 SDK 自行處理。 |
+| `http_client` | `vber::reqwest::ClientBuilder::new()` | 你自己的 reqwest 設定（代理伺服器、TLS 根憑證、連線池）。重新導向由 SDK 自行處理。 |
 | `webhook_secret(s)` | `VBER_WEBHOOK_SECRET` | `client.webhooks()` 使用的密鑰（可多組）。 |
+
+`vber::reqwest` 就是 SDK 所使用的 reqwest：`http_client` 與 `webhooks().verify_headers` 接受的都是它的型別，
+因此你不需要自行加入 `reqwest` 依賴。
+
+```rust
+let client = Client::builder()
+    .http_client(vber::reqwest::Client::builder().connect_timeout(Duration::from_secs(5)))
+    .build()?;
+```
 
 `Client::new()` 等同 `Client::builder().build()`。單次呼叫的選項透過任何資源的 `with_options` 設定：
 `RequestOptions::new()` 提供 `idempotency_key`、`timeout`、`max_retries`、`header`，以及建立任務與影片時的
@@ -98,6 +107,57 @@ if let Some(usage) = stream.usage() {
 ```
 
 drop 串流會關閉連線並取消請求，已產生的 token 照常扣費。
+
+### 工具
+
+在 `tools` 中傳入函式定義。模型呼叫它們時，`message.tool_calls` 帶有每次呼叫的 `id`、`function.name` 與
+`function.arguments`（JSON 文字）。把助理訊息原樣送回（以 `.into()` 轉成 `ChatMessage`），再為每次呼叫
+附上一則帶有你的結果的 `ChatMessage::tool`，然後再次提問：
+
+```rust
+use serde_json::json;
+use vber::{ChatCompletionParams, ChatMessage};
+
+let tools = vec![json!({
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "The current weather of a city",
+        "parameters": {
+            "type": "object",
+            "properties": {"city": {"type": "string"}},
+            "required": ["city"]
+        }
+    }
+})];
+let mut messages = vec![ChatMessage::user("What is the weather in Oslo?")];
+loop {
+    let out = client
+        .chat()
+        .completions()
+        .create(ChatCompletionParams {
+            model: "seed-2-1-turbo".into(),
+            messages: messages.clone(),
+            tools: tools.clone(),
+            ..Default::default()
+        })
+        .await?;
+    let reply = out.choices[0].message.clone();
+    if reply.tool_calls.is_empty() {
+        println!("{}", reply.text());
+        break;
+    }
+    let calls = reply.tool_calls.clone();
+    messages.push(reply.into()); // the assistant turn, its tool calls included
+    for call in calls {
+        let result = run_tool(&call.function.name, &call.function.arguments); // your code
+        messages.push(ChatMessage::tool(call.id, result));
+    }
+}
+```
+
+`tool_choice` 與 `parallel_tool_calls` 可引導工具呼叫。在串流中，工具呼叫會分段出現在
+`delta.tool_calls`；`final_completion()` 會把它們合併進 `message.tool_calls`。
 
 ## 報價
 
@@ -189,6 +249,10 @@ while let Some(bytes) = file.chunk().await? {
 ```
 
 結果檔案在 `task.expires_at` 到期（預設為 7 天）。
+
+下載失敗時回傳 `Error::Api`，並依 HTTP 狀態分類（`ErrorKind::NotFound`、`ErrorKind::PermissionDenied`
+……）。錯誤訊息只寫出主機名稱，絕不包含儲存服務的回應內容：
+`could not download the file: HTTP 403 from <host>`。
 
 ## 排隊與取消
 
@@ -321,6 +385,9 @@ let task = client
     .await?;
 ```
 
+上傳到儲存服務失敗時同樣依 HTTP 狀態分類，錯誤訊息只寫出主機名稱：
+`could not upload the file: HTTP 403 to <host>`。
+
 ## 帳戶與模型
 
 ```rust
@@ -430,7 +497,8 @@ match client.tasks().create(params).await {
 信任每次投遞之前，先以**原始**請求主體驗證它。以 axum 為例：
 
 ```rust
-use axum::{body::Bytes, extract::State, http::{HeaderMap, StatusCode}};
+use axum::{body::Bytes, extract::State, http::StatusCode};
+use vber::reqwest::header::HeaderMap; // the http crate's HeaderMap, the one axum uses
 
 async fn hook(State(client): State<vber::Client>, headers: HeaderMap, body: Bytes) -> StatusCode {
     let Ok(event) = client.webhooks().verify_headers(&body, &headers, Default::default()) else {

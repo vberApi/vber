@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -26,7 +25,7 @@ type specFile struct {
 
 func loadSpec(t *testing.T) specFile {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "spec", "openapi.json"))
+	b, err := os.ReadFile(sharedFile(t, "spec", "openapi.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,6 +37,7 @@ func loadSpec(t *testing.T) specFile {
 }
 
 func TestRecordedErrors(t *testing.T) {
+	needFixtures(t)
 	cases := []struct {
 		name   string
 		class  error

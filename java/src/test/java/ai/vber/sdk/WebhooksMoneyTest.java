@@ -41,6 +41,17 @@ class WebhooksMoneyTest {
     }
 
     @Test
+    void stringBody() {
+        Webhooks hooks = new Webhooks(List.of(s("secret")));
+        String header = Webhooks.sign(BODY, s("secret"), Instant.now());
+        assertEquals(s("event_id"), hooks.verify(s("body"), Map.of("X-Vber-Signature", header)).id());
+        String accented = "{\"id\":\"evt_1\",\"type\":\"task.succeeded\",\"note\":\"r\u00e9sum\u00e9\"}";
+        String signed = Webhooks.sign(accented.getBytes(StandardCharsets.UTF_8), s("secret"), Instant.now());
+        assertEquals("evt_1", hooks.verify(accented, Map.of("x-vber-signature", List.of(signed))).id());
+        assertThrows(WebhookVerificationException.class, () -> hooks.verify(s("body") + " ", Map.of("X-Vber-Signature", header)));
+    }
+
+    @Test
     void rejections() {
         byte[] changed = (s("body") + " ").getBytes(StandardCharsets.UTF_8);
         assertThrows(WebhookVerificationException.class, () -> Webhooks.verify(BODY, s("signature_tampered"), List.of(s("secret")), TOL, AT));

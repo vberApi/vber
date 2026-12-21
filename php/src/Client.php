@@ -67,8 +67,8 @@ final class Client
         if (!$http instanceof ClientInterface) {
             throw new VberException('http_client must implement Psr\Http\Client\ClientInterface');
         }
-        $requests = $options['request_factory'] ?? ($http instanceof RequestFactoryInterface ? $http : Psr17FactoryDiscovery::findRequestFactory());
-        $streams = $options['stream_factory'] ?? ($http instanceof StreamFactoryInterface ? $http : Psr17FactoryDiscovery::findStreamFactory());
+        $requests = $options['request_factory'] ?? ($http instanceof RequestFactoryInterface ? $http : self::discover(Psr17FactoryDiscovery::findRequestFactory(...)));
+        $streams = $options['stream_factory'] ?? ($http instanceof StreamFactoryInterface ? $http : self::discover(Psr17FactoryDiscovery::findStreamFactory(...)));
         $sleep = $options['sleep'] ?? static function (float $s): void {
             usleep((int) round($s * 1_000_000));
         };
@@ -108,6 +108,26 @@ final class Client
         if (class_exists(\GuzzleHttp\Client::class)) {
             return new \GuzzleHttp\Client(['timeout' => $timeout, 'allow_redirects' => false, 'http_errors' => false]);
         }
-        return Psr18ClientDiscovery::find();
+        return self::discover(Psr18ClientDiscovery::find(...));
+    }
+
+    /**
+     * Runs a php-http discovery lookup; finding nothing is a VberException that names the fix.
+     *
+     * @template T of object
+     * @param \Closure(): T $find
+     * @return T
+     */
+    private static function discover(\Closure $find): object
+    {
+        try {
+            return $find();
+        } catch (\Http\Discovery\Exception $e) {
+            throw new VberException(
+                'No PSR-18 HTTP client or PSR-17 factory was found: run `composer require symfony/http-client nyholm/psr7`, or pass http_client.',
+                0,
+                $e,
+            );
+        }
     }
 }

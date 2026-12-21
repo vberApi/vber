@@ -3,7 +3,7 @@ title: Go SDK
 description: The official Go client — standard library only, context-aware, iterators for pagination.
 sdk: go
 package: go.vber.ai/sdk
-version: 0.1.3
+version: 0.1.4
 install: go get go.vber.ai/sdk
 order: 3
 ---
@@ -85,7 +85,9 @@ if err := stream.Err(); err != nil { // a typed *APIError when the stream ended 
 fmt.Println(stream.Usage.Cost)
 ```
 
-Canceling the context (or `Close`) cancels the request; the tokens produced so far are charged.
+`Close` also ends a stream early, from any goroutine: `Next` then returns `false` and `Err` stays `nil`.
+Canceling the context cancels the request too, and `Err` returns a `*ConnectionError` that wraps the
+context's error. Either way the tokens produced so far are charged.
 
 ## Quotes
 
@@ -158,8 +160,12 @@ Download results without handing your key to the CDN:
 
 ```go
 n, err := client.Tasks.DownloadTo(ctx, task, "fox.mp4") // streams to disk
-file, err := client.Tasks.Download(ctx, task, 1)        // any result, as an io.ReadCloser; Close it
+file, err := client.Tasks.Download(ctx, task, 1)        // any result: a *BinaryResponse; read file.Body, or Bytes()/WriteTo(); Close it
 ```
+
+`Download`, `Videos.DownloadContent` and `Audio.Speech.New` return a `*vber.BinaryResponse`, not an
+`io.Reader`. A failed download from the CDN is an `*APIError` classified by its HTTP status, with the
+message `could not download the file: HTTP <status> from <host>`; the storage's error body is not kept.
 
 Result files expire at `task.ExpiresAt` (7 days by default).
 
@@ -317,11 +323,15 @@ API errors are `*vber.APIError` (`Status`, `Type`, `Code`, `Message`, `Param`, `
 | `ErrServiceUnavailable` | 503 | `service_unavailable` |
 | `ErrGatewayTimeout` | 504 | `timeout` |
 
-`ErrMaxCostExceeded` also matches `ErrBilling`, the 422 classes `ErrUnprocessable`, the 5xx classes
-`ErrServer`. Transport failures match
-`ErrConnection` (and `ErrTimeout` for timeouts).
+Some classes also match a broader one:
 
-`ErrTaskNotCancellable` also matches `ErrConflict` and `ErrQueueFull` also matches `ErrRateLimit`.
+- `ErrMaxCostExceeded` matches `ErrBilling`.
+- `ErrTaskNotCancellable` matches `ErrConflict`, and `ErrQueueFull` matches `ErrRateLimit`.
+- The three 422 classes (`ErrIdempotencyKeyReused`, `ErrContentRejected`, `ErrInputUnprocessable`)
+  match `ErrUnprocessable`.
+- The four 5xx classes match `ErrServer`.
+
+Transport failures are a `*ConnectionError` and match `ErrConnection` (and `ErrTimeout` for timeouts).
 `queue_timeout` is never returned by a call: it is the `Code()` of the `*TaskFailedError` of a task
 that waited longer than the maximum queue time (not charged).
 
@@ -333,7 +343,7 @@ case errors.Is(err, vber.ErrQueueFull) && errors.As(err, &apiErr):
 case errors.Is(err, vber.ErrBilling):
 	// top up
 case errors.As(err, &apiErr):
-	log.Print(apiErr.Code, apiErr.Message, apiErr.RequestID) // quote the request id to support
+	log.Printf("%s: %s (request %s)", apiErr.Code, apiErr.Message, apiErr.RequestID) // quote the request id to support
 }
 ```
 
@@ -350,6 +360,10 @@ case errors.As(err, &apiErr):
   first result instead of running and charging twice. `WithIdempotencyKey` makes a request safe to
   repeat across processes (keys are kept for 24 hours).
 - The context bounds everything; canceling it stops retries, waits and polling at once.
+- A canceled or expired context returns the context's own error (`context.Canceled` or
+  `context.DeadlineExceeded`, as `ctx.Err()` gives it), which matches neither `ErrConnection` nor
+  `ErrTimeout`. While a stream is being read, it ends the stream with a `*ConnectionError` that wraps
+  it: `errors.Is(stream.Err(), context.Canceled)` holds.
 
 ## Webhooks
 

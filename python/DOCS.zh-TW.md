@@ -3,7 +3,7 @@ title: Python SDK
 description: 官方 Python 用戶端：同步與 asyncio 兩種介面、完整型別標註，以 httpx 為基礎。
 sdk: python
 package: vber
-version: 0.1.3
+version: 0.1.4
 install: pip install vber
 order: 2
 ---
@@ -74,13 +74,18 @@ completion = client.chat.completions.stream(model=model, messages=messages).fina
 `stream.close()`（或 `with` 區塊結束）會取消請求，已產生的 token 照常扣費。輸出開始之後才發生的錯誤，
 會以有型別的例外從迴圈中引發。
 
-asyncio 的用法相同，改用 `await` 與 `async for`：
+asyncio 的用法相同，改用 `await` 與 `async for`，`text()`、`final_completion()` 與 `async with` 也一樣：
 
 ```python
 async with AsyncVber() as client:
     stream = await client.chat.completions.stream(model=model, messages=messages)
     async for chunk in stream:
         ...
+
+    async with await client.chat.completions.stream(model=model, messages=messages) as stream:
+        async for text in stream.text():
+            print(text, end="", flush=True)
+    print(stream.usage.cost)
 ```
 
 ## 報價
@@ -146,6 +151,10 @@ client.tasks.retrieve(created.id)
 client.tasks.download_to(task, "fox.mp4")      # streams to disk, returns the bytes written
 data = client.tasks.download(task).content     # or in memory; index= picks another result
 ```
+
+下載失敗時，會引發該 HTTP 狀態碼對應的錯誤類別（例如 403 為 `PermissionDeniedError`）。錯誤訊息只列出
+狀態碼與主機，例如 `could not download the file: HTTP 403 from cdn.vber.ai`；儲存服務自身的回應內容不
+會保留。
 
 結果檔案在 `task.expires_at` 到期（預設為 7 天）。
 

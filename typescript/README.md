@@ -44,9 +44,13 @@ Streaming, quotes, files, webhooks, errors and every option are in [DOCS.md](./D
 
 ## Requirements
 
-Node 18 or newer, Deno 2, Bun 1.x, or any runtime with `fetch` and Web Crypto. The SDK
-refuses to run in a web page unless you pass `dangerouslyAllowBrowser: true`: an API key in browser
-code is readable by every visitor.
+Node 18 or newer, Deno 2, Bun 1.x, or any runtime with `fetch` and Web Crypto. On Node 18 the
+first multipart upload prints a one-time `buffer.File` `ExperimentalWarning` from Node's own
+`FormData`; Node 20 and newer do not.
+
+The SDK refuses to run in a web page unless you pass `dangerouslyAllowBrowser: true`: an API key in
+browser code is readable by every visitor. The flag lifts only that guard: the API sends no CORS
+headers, so a browser cannot call it directly. Keep the key on a server.
 
 ## License
 

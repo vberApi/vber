@@ -38,6 +38,14 @@ public final class Webhooks {
         return verify(payload, headers, DEFAULT_TOLERANCE, Instant.now());
     }
 
+    /**
+     * Same, for a raw body read as a String (encoded as UTF-8 to check the signature). Pass the body
+     * exactly as received, never re-serialized JSON.
+     */
+    public WebhookEvent verify(String rawBody, Map<String, ?> headers) {
+        return verify(rawBody == null ? null : rawBody.getBytes(StandardCharsets.UTF_8), headers);
+    }
+
     /** Same, with an explicit tolerance and clock (tests). */
     public WebhookEvent verify(byte[] payload, Map<String, ?> headers, Duration tolerance, Instant now) {
         return verify(payload, header(headers), secrets, tolerance, now);

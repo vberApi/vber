@@ -125,6 +125,23 @@ public final class Errors {
                 err.get("details") instanceof Map ? (Map<String, Object>) err.get("details") : null, h, body);
     }
 
+    /**
+     * A failed transfer to or from a host other than the API (a result CDN, a pre-signed storage URL):
+     * the class of its status, and a message naming only the status and the host. The response body
+     * is left out: a storage error names buckets and object keys.
+     */
+    public static ApiException transfer(boolean upload, int status, String host, Map<String, String> headers) {
+        Ctor ctor = BY_STATUS.get(status);
+        if (ctor == null) {
+            ctor = ApiException::new;
+        }
+        Map<String, String> h = headers == null ? Collections.emptyMap() : headers;
+        String message = upload ? "could not upload the file: HTTP " + status + " to " + host
+                : "could not download the file: HTTP " + status + " from " + host;
+        return ctor.make(message, status, null, null, null, null,
+                retryAfter(h.get("retry-after")), null, h, null);
+    }
+
     private static String str(Object o) {
         return o instanceof String ? (String) o : null;
     }

@@ -1,5 +1,6 @@
 import { BinaryResponse } from '../binary.js';
 import { APIConnectionError, APITimeoutError, VberError, makeAPIError } from '../errors.js';
+import type { APIError } from '../errors.js';
 import type { HttpCore, RequestOptions } from './http.js';
 import { backoff, readMeta } from './http.js';
 import { sleep, userAgent } from './runtime.js';
@@ -32,16 +33,23 @@ export async function downloadURL(http: HttpCore, url: string, opts: RequestOpti
         signal: controller.signal,
       });
       if (res.ok) return new BinaryResponse(res, readMeta(res));
-      const text = await res.text().catch(() => '');
+      // The host that answered: fetch follows redirects, so it may not be the one asked.
+      const host = res.url ? new URL(res.url).host : parsed.host;
+      const fromAPI = host === apiHost(http);
+      // A CDN or storage error body (XML naming the bucket and the key) is never read into the error.
+      let text = '';
+      if (fromAPI) text = await res.text().catch(() => '');
+      else await res.body?.cancel().catch(() => undefined);
       if (res.status >= 500 && attempt < maxRetries) {
         await sleep(backoff(attempt), opts.signal);
         continue;
       }
+      if (!fromAPI) throw fileError(res.status, host, res.headers);
       let body: unknown = text;
       try {
         body = JSON.parse(text);
       } catch {
-        /* storage errors are XML or text */
+        /* not an API error envelope */
       }
       throw makeAPIError(res.status, body, res.headers);
     } catch (err) {
@@ -60,4 +68,34 @@ export async function downloadURL(http: HttpCore, url: string, opts: RequestOpti
       opts.signal?.removeEventListener('abort', onAbort);
     }
   }
+}
+
+function apiHost(http: HttpCore): string | undefined {
+  try {
+    return new URL(http.config.baseURL).host;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The error of a failed download from (or upload to) a CDN or storage host: the class follows the
+ * status (`NotFoundError` for 404, ...), the message is fixed and names only the host.
+ */
+export function fileError(
+  status: number,
+  host: string,
+  headers: Headers,
+  direction: 'download' | 'upload' = 'download',
+): APIError {
+  const err = makeAPIError(status, undefined, headers);
+  const first = `${err.name}: ${err.message}`;
+  err.message =
+    direction === 'upload'
+      ? `could not upload the file: HTTP ${status} to ${host}`
+      : `could not download the file: HTTP ${status} from ${host}`;
+  if (typeof err.stack === 'string' && err.stack.startsWith(first)) {
+    err.stack = `${err.name}: ${err.message}${err.stack.slice(first.length)}`;
+  }
+  return err;
 }

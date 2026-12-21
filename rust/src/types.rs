@@ -372,6 +372,23 @@ impl ChatMessage {
     }
 }
 
+/// Sends an assistant reply back as it came (with its tool calls) on the next turn of a tool round
+/// trip: `messages.push(reply.choices[0].message.clone().into())`.
+impl From<ChatCompletionMessage> for ChatMessage {
+    fn from(m: ChatCompletionMessage) -> ChatMessage {
+        ChatMessage {
+            role: if m.role.is_empty() {
+                "assistant".to_string()
+            } else {
+                m.role
+            },
+            content: m.content.map(Value::String),
+            tool_calls: m.tool_calls,
+            ..ChatMessage::default()
+        }
+    }
+}
+
 /// A function call requested by the model.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
