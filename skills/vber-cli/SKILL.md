@@ -5,7 +5,7 @@ description: Drive the vber command-line client (vber models, quote, run chat|im
 
 # The vber CLI
 
-Reference: `vber --help`, `vber <command> --help`, `docs/cli.md`.
+Reference: `vber --help`, `vber <command> --help` and the CLI guide, https://www.vber.ai/developers/cli (Markdown: https://www.vber.ai/developers/cli.md).
 
 ## Ground rules
 

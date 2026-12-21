@@ -11,7 +11,9 @@ Reference: `/llms-full.txt` on the vber.ai site (the whole API in plain text) an
 
 - **Base URL** `https://api.vber.ai/v1`; **auth** `Authorization: Bearer sk-vb-…` from an
   environment variable (`VBER_API_KEY`), never hard-coded or logged. Sandbox keys
-  (`sk-vb-test-…`) run everything for free — use them for tests.
+  (`sk-vb-test-…`) are never charged: they validate and quote like a live key, then return a fixed
+  sample instead of calling the model — use them for tests (what differs:
+  https://www.vber.ai/docs/sandbox).
 - **Money** is a decimal string in USD. Parse every one as a decimal, never a float. Amounts
   (`cost`, `cost_estimate`, `balance`, `available`, `min_charge`, spending limits) have exactly 4
   places (`"1.3955"`); catalogue unit prices (`pricing.items[].price`, `starting_price.price`) have
@@ -19,8 +21,12 @@ Reference: `/llms-full.txt` on the vber.ai site (the whole API in plain text) an
   and is rounded up once to $0.0001. Do not validate or quantize prices to 4 places.
   The charge of a call is `usage.cost` (chat, embeddings), top-level `cost` (images, audio), or
   `cost` on a finished task; every billed response also has the `X-Cost` header.
+- **Spend so far**: `GET /v1/account` → `key.day_spend` and `key.month_spend` (this key, UTC day
+  and month; against `key.daily_limit` / `key.monthly_limit`), `limits.month_spend` (the account,
+  against `limits.monthly_spend_limit`), `balance` and `available`. `/v1` has no usage endpoint: sum
+  the `cost` of your own calls for a run's total.
 - **Models**: `GET /v1/models` (filter `modality`, `task_type`) and `GET /v1/models/{id}` (input
-  JSON Schema, prices). Send only parameters the schema lists.
+  JSON Schema, prices). Send only parameters the schema lists: in a task's `input` and in MCP tool calls any other member is refused with `unsupported_parameter` (`param` names it).
 - **Async models** (video and long jobs) use `POST /v1/tasks` with `{"model", "input"}`; the model's
   `endpoint` field says which path to call.
 
@@ -41,7 +47,7 @@ Reference: `/llms-full.txt` on the vber.ai site (the whole API in plain text) an
    returns the first result instead of charging again (24 hours). A different body with a used key is
    `422 idempotency_key_reused`; a first request still running is `409 request_in_progress`.
 5. Retry only `429`, `503`, `409 request_in_progress` and network failures (connection error, timeout,
-   lost answer), always with the same `Idempotency-Key`, honouring `Retry-After` and backing off.
+   lost answer), always with the same `Idempotency-Key`, honoring `Retry-After` and backing off.
    Never retry `409 task_not_cancellable`, nor a `429 concurrency_limit_exceeded` whose
    `details.limit` is `0` (the model is not available to the account, or the API key's own
    concurrency limit is 0).

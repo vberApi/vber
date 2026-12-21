@@ -3,7 +3,7 @@ title: TypeScript SDK
 description: The official TypeScript and JavaScript client — Node 18+, Deno, Bun and edge runtimes.
 sdk: typescript
 package: '@vber.ai/sdk'
-version: 0.1.4
+version: 0.1.5
 install: npm install @vber.ai/sdk
 order: 1
 ---
@@ -40,7 +40,7 @@ const client = new Vber({
 | `apiKey` | `VBER_API_KEY` | Your key (`sk-vb-…`). Pass `null` to read the public catalogue anonymously. |
 | `baseURL` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
 | `timeout` | `600000` | Milliseconds to wait for one attempt. |
-| `maxRetries` | `2` | Retries after connection errors, timeouts, `409`, `429` and `503`. |
+| `maxRetries` | `2` | Retries after connection errors, timeouts, `409 request_in_progress`, `429` and `503`. |
 | `maxRetryDelay` | `60000` | Longest `Retry-After` waited out automatically; a longer one is thrown at once. |
 | `defaultHeaders` | — | Extra headers on every API request (never sent to result downloads). |
 | `fetch` | global `fetch` | A custom implementation (proxies, instrumentation, tests). |

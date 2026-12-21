@@ -1976,7 +1976,7 @@ export type components = {
              */
             dry_run?: boolean;
             /**
-             * @description Model input. Validated against, and defaulted from, the model `input_schema` (`GET /v1/models/{id}`).
+             * @description Model input. Validated against, and defaulted from, the model `input_schema` (`GET /v1/models/{id}`). Members the model's `input_schema` does not list are refused with `400 unsupported_parameter` (`param` names the member).
              * @example {
              *       "prompt": "A red fox running through snow",
              *       "duration": 5,
@@ -2534,6 +2534,8 @@ export type components = {
         "Cache-Control": string;
         /** @description Absolute URL of the file. */
         Location: string;
+        /** @description Present when `Prefer: wait=N` was honored: the wait applied in seconds (`wait=60` when N was larger). RFC 7240. */
+        "Preference-Applied": string;
         /** @description Seconds to wait before retrying. */
         "Retry-After": number;
         /** @description Concurrency limit of the pool this request counts in (its model's own pool, or else its category's). Sent on synchronous generation responses and with a pool's `concurrency_limit_exceeded`; absent when the pool is unlimited and when the API key's own concurrency limit refused the request. */
@@ -3844,6 +3846,7 @@ export interface operations {
             /** @description The task (status `queued`, or later when `Prefer: wait` was used), or a `Quote` when `dry_run` is `true`. */
             200: {
                 headers: {
+                    "Preference-Applied": components["headers"]["Preference-Applied"];
                     "X-RateLimit-Limit": components["headers"]["X-RateLimit-Limit"];
                     "X-RateLimit-Remaining": components["headers"]["X-RateLimit-Remaining"];
                     "X-RateLimit-Reset": components["headers"]["X-RateLimit-Reset"];
@@ -4105,6 +4108,7 @@ export interface operations {
             /** @description The video (status `queued`, or later with `Prefer: wait`), or a `Quote` when `dry_run` is `true`. */
             200: {
                 headers: {
+                    "Preference-Applied": components["headers"]["Preference-Applied"];
                     "X-RateLimit-Limit": components["headers"]["X-RateLimit-Limit"];
                     "X-RateLimit-Remaining": components["headers"]["X-RateLimit-Remaining"];
                     "X-RateLimit-Reset": components["headers"]["X-RateLimit-Reset"];
@@ -4292,6 +4296,7 @@ export interface operations {
             /** @description The task (status `queued`, or later when `Prefer: wait` was used), or a `Quote` when `dry_run` is `true`. */
             200: {
                 headers: {
+                    "Preference-Applied": components["headers"]["Preference-Applied"];
                     "X-RateLimit-Limit": components["headers"]["X-RateLimit-Limit"];
                     "X-RateLimit-Remaining": components["headers"]["X-RateLimit-Remaining"];
                     "X-RateLimit-Reset": components["headers"]["X-RateLimit-Reset"];

@@ -785,7 +785,7 @@ func TestExitCodesAndVersion(t *testing.T) {
 	if err := json.Unmarshal([]byte(r.stdout), &rows); err != nil || len(rows) != len(exitcode.Table) {
 		t.Fatalf("%v %s", err, r.stdout)
 	}
-	// The --json shape is a public contract (docs/cli.md): exactly these snake_case keys on every row.
+	// The --json shape is a public contract (vber.ai/developers/cli): exactly these snake_case keys on every row.
 	for i, row := range rows {
 		if len(row) != 3 || row["code"] == nil || row["name"] == nil || row["meaning"] == nil {
 			t.Fatalf("row %d: want exactly code/name/meaning, got %v", i, row)

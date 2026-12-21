@@ -33,9 +33,9 @@ export async function downloadURL(http: HttpCore, url: string, opts: RequestOpti
         signal: controller.signal,
       });
       if (res.ok) return new BinaryResponse(res, readMeta(res));
-      // The host that answered: fetch follows redirects, so it may not be the one asked.
-      const host = res.url ? new URL(res.url).host : parsed.host;
-      const fromAPI = host === apiHost(http);
+      // The URL that answered: fetch follows redirects, so it may not be the one asked.
+      const answered = answeredURL(res, parsed);
+      const fromAPI = isAPIOrigin(http, answered);
       // A CDN or storage error body (XML naming the bucket and the key) is never read into the error.
       let text = '';
       if (fromAPI) text = await res.text().catch(() => '');
@@ -44,14 +44,8 @@ export async function downloadURL(http: HttpCore, url: string, opts: RequestOpti
         await sleep(backoff(attempt), opts.signal);
         continue;
       }
-      if (!fromAPI) throw fileError(res.status, host, res.headers);
-      let body: unknown = text;
-      try {
-        body = JSON.parse(text);
-      } catch {
-        /* not an API error envelope */
-      }
-      throw makeAPIError(res.status, body, res.headers);
+      if (!fromAPI) throw fileError(res.status, answered.host, res.headers);
+      throw apiErrorOf(res.status, text, res.headers);
     } catch (err) {
       if (opts.signal?.aborted) throw opts.signal.reason;
       if (err instanceof VberError && !(err instanceof APIConnectionError)) throw err;
@@ -70,17 +64,42 @@ export async function downloadURL(http: HttpCore, url: string, opts: RequestOpti
   }
 }
 
-function apiHost(http: HttpCore): string | undefined {
+/** The URL that answered a fetch (`res.url`, after redirects), else the one requested. */
+export function answeredURL(res: Response, requested: URL): URL {
   try {
-    return new URL(http.config.baseURL).host;
+    return res.url ? new URL(res.url) : requested;
   } catch {
-    return undefined;
+    return requested;
   }
 }
 
 /**
+ * Whether a URL is on the API's own origin (the configured base URL): scheme, host
+ * (case-insensitive) and effective port. `URL.origin` normalises all three.
+ */
+export function isAPIOrigin(http: HttpCore, url: URL): boolean {
+  try {
+    return url.origin === new URL(http.config.baseURL).origin;
+  } catch {
+    return false;
+  }
+}
+
+/** The API error of an error body read as text (the platform envelope, or the raw text). */
+export function apiErrorOf(status: number, text: string, headers: Headers): APIError {
+  let body: unknown = text;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    /* not an API error envelope */
+  }
+  return makeAPIError(status, body, headers);
+}
+
+/**
  * The error of a failed download from (or upload to) a CDN or storage host: the class follows the
- * status (`NotFoundError` for 404, ...), the message is fixed and names only the host.
+ * status (`NotFoundError` for 404, ...), the message is fixed and names only the host (`URL.host`:
+ * the lowercased host name, plus `:port` only when it is not the scheme's default).
  */
 export function fileError(
   status: number,

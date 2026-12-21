@@ -1,6 +1,6 @@
 // Package exitcode maps failures to stable process exit codes, so scripts and agents can branch on
 // the kind of failure without parsing text. The table is part of the CLI's public contract
-// (docs/cli.md); never renumber an existing code.
+// (the CLI guide, vber.ai/developers/cli); never renumber an existing code.
 package exitcode
 
 // Exit codes.
@@ -50,7 +50,7 @@ func ForErrorType(t string) int {
 }
 
 // Entry is one row of the table. Its JSON form ({"code","name","meaning"}) is what
-// `vber exit-codes --json` prints: a public machine contract (docs/cli.md), so the keys never change.
+// `vber exit-codes --json` prints: a public machine contract (vber.ai/developers/cli), so the keys never change.
 type Entry struct {
 	Code    int    `json:"code"`
 	Name    string `json:"name"`

@@ -406,3 +406,38 @@ fn storage_error(status: u16, method: &Method, url: &Url, headers: HeaderMap) ->
 pub(crate) fn not_found(status: u16, message: &str) -> Error {
     ApiError::local(status, message, ErrorKind::NotFound).into()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The host named in a transfer error is the same in every SDK: the lowercased host name,
+    /// plus `:port` only when the port is not the scheme's default.
+    #[test]
+    fn transfer_errors_name_the_host_the_same_way_in_every_sdk() {
+        for (url, host) in [
+            ("HTTPS://CDN.Example:443/x", "cdn.example"),
+            ("https://cdn.example:8443/x", "cdn.example:8443"),
+            ("http://CDN.example:80/x", "cdn.example"),
+            ("http://cdn.example:443/x", "cdn.example:443"),
+            ("http://localhost:59100/x", "localhost:59100"),
+            ("https://[2001:DB8::1]:443/x", "[2001:db8::1]"),
+            ("http://[2001:db8::1]:8080/x", "[2001:db8::1]:8080"),
+            ("https://user:pw@Storage.Test/x", "storage.test"),
+        ] {
+            let u = Url::parse(url).unwrap();
+            let get = storage_error(404, &Method::GET, &u, HeaderMap::new());
+            assert_eq!(
+                get.message,
+                format!("could not download the file: HTTP 404 from {host}"),
+                "{url}"
+            );
+            let put = storage_error(403, &Method::PUT, &u, HeaderMap::new());
+            assert_eq!(
+                put.message,
+                format!("could not upload the file: HTTP 403 to {host}"),
+                "{url}"
+            );
+        }
+    }
+}

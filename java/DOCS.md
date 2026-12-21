@@ -3,8 +3,8 @@ title: Java SDK
 description: The official Java client — Java 11+, java.net.http, Maven.
 sdk: java
 package: ai.vber:vber-sdk
-version: 0.1.4
-install: Maven dependency ai.vber:vber-sdk:0.1.4
+version: 0.1.5
+install: Maven dependency ai.vber:vber-sdk:0.1.5
 order: 5
 ---
 
@@ -20,11 +20,11 @@ unchecked `VberException`. 繁體中文版：[`DOCS.zh-TW.md`](DOCS.zh-TW.md).
 <dependency>
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.1.4</version>
+  <version>0.1.5</version>
 </dependency>
 ```
 
-Gradle: `implementation("ai.vber:vber-sdk:0.1.4")`.
+Gradle: `implementation("ai.vber:vber-sdk:0.1.5")`.
 
 ## Configure
 
@@ -53,7 +53,7 @@ write one of them with its package.
 | `apiKey` | `VBER_API_KEY` | Your key (`sk-vb-…`). `anonymous()` reads the public catalogue without one. |
 | `baseUrl` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
 | `timeout` | 10 min | One attempt; streams and downloads until their headers arrive. |
-| `maxRetries` | 2 | Retries after connection errors, timeouts, `409`, `429` and `503`. |
+| `maxRetries` | 2 | Retries after connection errors, timeouts, `409 request_in_progress`, `429` and `503`. |
 | `maxRetryDelay` | 60 s | Longest `Retry-After` waited out automatically; a longer one is thrown at once. |
 | `header` | — | Extra header on every API request (never sent to result downloads). |
 | `httpClient` | redirects off | Your own `java.net.http.HttpClient` (keep `Redirect.NEVER`). |

@@ -502,3 +502,32 @@ def test_storage_on_the_api_host_name_but_another_port_is_still_storage(make_cli
         c.tasks.download(task)
     assert str(ei.value) == "could not download the file: HTTP 404 from api.test:59100"
     assert "bucket" not in repr(ei.value.body).lower()
+
+
+@pytest.mark.parametrize(
+    ("url", "host"),
+    [
+        ("HTTPS://CDN.Example:443/x", "cdn.example"),
+        ("https://cdn.example:8443/x", "cdn.example:8443"),
+        ("http://CDN.example:80/x", "cdn.example"),
+        ("http://cdn.example:443/x", "cdn.example:443"),
+        ("http://localhost:59100/x", "localhost:59100"),
+        ("https://[2001:DB8::1]:443/x", "[2001:db8::1]"),
+        ("http://[2001:db8::1]:8080/x", "[2001:db8::1]:8080"),
+        ("https://user:pw@Storage.Test/x", "storage.test"),
+    ],
+)
+def test_transfer_errors_name_the_host_the_same_way_in_every_sdk(url: str, host: str) -> None:
+    from vber._http import shown_host
+
+    assert shown_host(httpx.URL(url)) == host
+
+
+def test_the_api_origin_ignores_case_and_the_default_port(make_client) -> None:
+    body = {"error": {"type": "not_found_error", "code": "resource_not_found", "message": "No such file."}}
+    c, _ = make_client(lambda r, i: httpx.Response(404, json=body))
+    base = fixture("task_succeeded")["response"]["body"]
+    task = vber.Task.from_dict({**base, "output": {"video_url": "HTTP://API.TEST:80/v1/files/f/content"}})
+    with pytest.raises(vber.NotFoundError) as ei:
+        c.tasks.download(task)
+    assert ei.value.code == "resource_not_found"

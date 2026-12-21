@@ -117,11 +117,24 @@ public final class HttpCore {
 
     private static int portOf(URI u) {
         if (u.getPort() != -1) return u.getPort();
-        return "https".equalsIgnoreCase(u.getScheme()) ? 443 : "http".equalsIgnoreCase(u.getScheme()) ? 80 : -1;
+        return defaultPort(u.getScheme());
     }
 
-    private static String hostOf(URI u) {
-        return u.getPort() == -1 ? u.getHost() : u.getHost() + ":" + u.getPort();
+    private static int defaultPort(String scheme) {
+        return "https".equalsIgnoreCase(scheme) ? 443 : "http".equalsIgnoreCase(scheme) ? 80 : -1;
+    }
+
+    /**
+     * The host named in a transfer error, the same in every SDK: the lowercased host name, plus
+     * {@code :port} only when the port is not the scheme's default.
+     */
+    public static String shownHost(URI u) {
+        String host = String.valueOf(u.getHost()).toLowerCase(Locale.ROOT);
+        if (host.indexOf(':') >= 0 && !host.startsWith("[")) {
+            host = "[" + host + "]";
+        }
+        int port = u.getPort();
+        return port == -1 || port == defaultPort(u.getScheme()) ? host : host + ":" + port;
     }
 
     public Duration timeout() { return timeout; }
@@ -210,7 +223,7 @@ public final class HttpCore {
             String text = readAll(resp.body());
             URI answered = resp.uri() != null ? resp.uri() : uri;
             ApiException err = call.external && !sameOrigin(answered, URI.create(baseUrl))
-                    ? Errors.transfer(!"GET".equals(call.method), status, hostOf(answered), meta.headers())
+                    ? Errors.transfer(!"GET".equals(call.method), status, shownHost(answered), meta.headers())
                     : Errors.make(status, text, meta.headers());
             if (!last) {
                 Duration delay = null;

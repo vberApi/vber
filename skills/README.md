@@ -16,5 +16,5 @@ documentation for where skills live.
 
 Every skill makes the same money habits non-negotiable: quote before paying, say the amount, cap
 each paid call with `max_cost`, stop at an approval, never split a request to stay under a limit,
-retry only with the same idempotency key, and leave account changes to the human. See [`docs/agents.md`](../docs/agents.md) for the MCP server
-and the approval flow.
+retry only with the same idempotency key, and leave account changes to the human. The MCP server
+and the approval flow: https://www.vber.ai/developers/agents.

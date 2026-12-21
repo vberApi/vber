@@ -3,7 +3,7 @@ title: Python SDK
 description: 官方 Python 用戶端：同步與 asyncio 兩種介面、完整型別標註，以 httpx 為基礎。
 sdk: python
 package: vber
-version: 0.1.4
+version: 0.1.5
 install: pip install vber
 order: 2
 ---
@@ -34,7 +34,7 @@ async_client = AsyncVber()
 | `api_key` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。傳入 `None` 可匿名讀取公開的模型目錄。 |
 | `base_url` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
 | `timeout` | `600` | 單次嘗試的秒數。 |
-| `max_retries` | `2` | 連線錯誤、逾時、`409`、`429` 與 `503` 之後的重試次數。 |
+| `max_retries` | `2` | 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 之後的重試次數。 |
 | `max_retry_delay` | `60` | 自動等待的 `Retry-After` 上限；更長的會立即引發例外。 |
 | `default_headers` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
 | `webhook_secret` | `VBER_WEBHOOK_SECRET` | `client.webhooks.verify()` 使用的密鑰（可多組）。 |

@@ -4477,7 +4477,7 @@
     },
     "input": {
      "additionalProperties": true,
-     "description": "Model input. Validated against, and defaulted from, the model `input_schema` (`GET /v1/models/{id}`).",
+     "description": "Model input. Validated against, and defaulted from, the model `input_schema` (`GET /v1/models/{id}`). Members the model's `input_schema` does not list are refused with `400 unsupported_parameter` (`param` names the member).",
      "examples": [
       {
        "duration": 5,

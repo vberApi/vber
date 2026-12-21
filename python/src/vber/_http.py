@@ -199,12 +199,23 @@ def _origin(url: httpx.URL) -> Tuple[str, str, Optional[int]]:
     return scheme, url.host.lower(), url.port or _DEFAULT_PORTS.get(scheme)
 
 
+def shown_host(url: httpx.URL) -> str:
+    """The host named in a transfer error, the same in every SDK: the lowercased host name, plus
+    ``:port`` only when the port is not the scheme's default."""
+    host = url.host.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    port = url.port
+    if port is not None and port != _DEFAULT_PORTS.get(url.scheme.lower()):
+        host += f":{port}"
+    return host
+
+
 def _error(cfg: Config, req: Request, resp: httpx.Response) -> APIError:
     # The origin that answered, after any redirect: storage can share the API's host name on
     # another port (a local stack), so the port counts too.
     if req.external and _origin(resp.url) != _origin(httpx.URL(cfg.base_url)):
-        host = resp.url.netloc.decode("ascii") if resp.url.port else resp.url.host
-        return download_error(resp, host, upload=req.method != "GET")
+        return download_error(resp, shown_host(resp.url), upload=req.method != "GET")
     return error_of(resp)
 
 

@@ -463,3 +463,57 @@ test('a 400 on create carries the offending parameter', async () => {
   const f = mockFetch(() => respond(fixture('error_400')));
   await assert.rejects(client(f).tasks.create({ model: 'seedance-1-0-pro-fast', input: { duration: 99 } }), (e) => e instanceof BadRequestError && e.param === 'duration');
 });
+
+test('transfer errors name the host the same way in every SDK', async () => {
+  const table = {
+    'HTTPS://CDN.Example:443/x': 'cdn.example',
+    'https://cdn.example:8443/x': 'cdn.example:8443',
+    'http://CDN.example:80/x': 'cdn.example',
+    'http://cdn.example:443/x': 'cdn.example:443',
+    'http://localhost:59100/x': 'localhost:59100',
+    'https://[2001:DB8::1]:443/x': '[2001:db8::1]',
+    'http://[2001:db8::1]:8080/x': '[2001:db8::1]:8080',
+    'https://user:pw@Storage.Test/x': 'storage.test',
+  };
+  for (const [url, host] of Object.entries(table)) {
+    const f = mockFetch(() => new Response('<Error/>', { status: 404 }));
+    const err = await client(f).tasks.download({ id: 't', status: 'succeeded', output: { video_url: url } }).catch((e) => e);
+    assert.equal(err.message, `could not download the file: HTTP 404 from ${host}`, url);
+  }
+});
+
+test('the API origin is scheme, host and effective port of the URL that answered', async () => {
+  const envelope = JSON.stringify({ error: { type: 'not_found_error', code: 'resource_not_found', message: 'No such file.' } });
+  const c = (fetch) => new Vber({ apiKey: KEY, baseURL: 'https://api.vber.ai', fetch, maxRetries: 0 });
+  const download = async (url, answered) => {
+    const f = mockFetch(() => respond({ status: 404, headers: { 'content-type': 'application/json' }, body_text: envelope, url: answered }));
+    return c(f).tasks.download({ id: 't', status: 'succeeded', output: { video_url: url } }).catch((e) => e);
+  };
+  // Same origin, spelled differently: the API's error envelope is kept.
+  assert.equal((await download('https://API.VBER.AI:443/v1/files/f/content')).code, 'resource_not_found');
+  // Another port or scheme on the same host name is not the API.
+  assert.equal((await download('https://api.vber.ai:8443/f')).message, 'could not download the file: HTTP 404 from api.vber.ai:8443');
+  assert.equal((await download('http://api.vber.ai/f')).message, 'could not download the file: HTTP 404 from api.vber.ai');
+  // Judged on the URL that answered, after redirects.
+  assert.equal((await download('https://api.vber.ai/v1/files/f/content', 'https://cdn.vber.ai/o.mp4')).message, 'could not download the file: HTTP 404 from cdn.vber.ai');
+  assert.equal((await download('https://cdn.vber.ai/o.mp4', 'https://api.vber.ai/v1/files/f/content')).code, 'resource_not_found');
+});
+
+test('a failed upload checks the API origin and names the host that answered', async () => {
+  const created = fixture('file_create').response.body;
+  const envelope = JSON.stringify({ error: { type: 'invalid_request_error', code: 'upload_expired', message: 'The upload URL expired.' } });
+  const run = async (uploadURL, answered, res) => {
+    const f = mockFetch((req) => {
+      if (req.method === 'POST') return respond({ status: 200, headers: {}, body: { ...created, upload: { ...created.upload, url: uploadURL } } });
+      return respond({ ...res, url: answered });
+    });
+    return client(f).files.upload(new Uint8Array([1]), { filename: 'x.png', contentType: 'image/png' }).catch((e) => e);
+  };
+  const own = await run('http://API.test:80/v1/uploads/x', undefined, { status: 400, headers: { 'content-type': 'application/json' }, body_text: envelope });
+  assert.ok(own instanceof BadRequestError);
+  assert.equal(own.code, 'upload_expired');
+  const moved = await run('http://api.test/v1/uploads/x', 'https://Storage.Example:9000/b/k', { status: 403, headers: {}, body_text: '<Error><BucketName>b</BucketName></Error>' });
+  assert.ok(moved instanceof PermissionDeniedError);
+  assert.equal(moved.message, 'could not upload the file: HTTP 403 to storage.example:9000');
+  assert.equal(moved.body, undefined);
+});

@@ -3,7 +3,7 @@ title: PHP SDK
 description: The official PHP client — PSR-18 compatible, PHP 8.1+, Composer.
 sdk: php
 package: vber/sdk
-version: 0.1.4
+version: 0.1.5
 install: composer require vber/sdk
 order: 4
 ---
@@ -39,7 +39,7 @@ $client = new Vber\Client([
 | `api_key` | `VBER_API_KEY` | Your key (`sk-vb-…`). Pass `null` to read the public catalogue anonymously. |
 | `base_url` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
 | `timeout` | `600` | Seconds, applied to the Symfony or Guzzle client the SDK creates. Per client only: there is no per-call timeout. |
-| `max_retries` | `2` | Retries after connection errors, timeouts, `409`, `429` and `503`. |
+| `max_retries` | `2` | Retries after connection errors, timeouts, `409 request_in_progress`, `429` and `503`. |
 | `max_retry_delay` | `60` | Longest `Retry-After` waited out automatically; a longer one is thrown at once. |
 | `default_headers` | — | Extra headers on every API request (never sent to result downloads). |
 | `http_client` | auto | Any `Psr\Http\Client\ClientInterface`. Configure it **not** to follow redirects. |

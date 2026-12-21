@@ -3,7 +3,7 @@ title: Python SDK
 description: The official Python client — sync and asyncio, fully typed, built on httpx.
 sdk: python
 package: vber
-version: 0.1.4
+version: 0.1.5
 install: pip install vber
 order: 2
 ---
@@ -34,7 +34,7 @@ async_client = AsyncVber()
 | `api_key` | `VBER_API_KEY` | Your key (`sk-vb-…`). Pass `None` to read the public catalogue anonymously. |
 | `base_url` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
 | `timeout` | `600` | Seconds for one attempt. |
-| `max_retries` | `2` | Retries after connection errors, timeouts, `409`, `429` and `503`. |
+| `max_retries` | `2` | Retries after connection errors, timeouts, `409 request_in_progress`, `429` and `503`. |
 | `max_retry_delay` | `60` | Longest `Retry-After` waited out automatically; a longer one is raised at once. |
 | `default_headers` | — | Extra headers on every API request (never sent to result downloads). |
 | `webhook_secret` | `VBER_WEBHOOK_SECRET` | Secret(s) for `client.webhooks.verify()`. |

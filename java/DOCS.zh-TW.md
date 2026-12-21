@@ -3,8 +3,8 @@ title: Java SDK
 description: 官方 Java 用戶端：支援 Java 11+，以 java.net.http 實作，透過 Maven 發布。
 sdk: java
 package: ai.vber:vber-sdk
-version: 0.1.4
-install: Maven dependency ai.vber:vber-sdk:0.1.4
+version: 0.1.5
+install: Maven dependency ai.vber:vber-sdk:0.1.5
 order: 5
 ---
 
@@ -20,11 +20,11 @@ English: [`DOCS.md`](DOCS.md)。
 <dependency>
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.1.4</version>
+  <version>0.1.5</version>
 </dependency>
 ```
 
-Gradle：`implementation("ai.vber:vber-sdk:0.1.4")`。
+Gradle：`implementation("ai.vber:vber-sdk:0.1.5")`。
 
 ## 設定
 
@@ -52,7 +52,7 @@ import ai.vber.sdk.resources.Resources.WaitOptions; // polling options of tasks(
 | `apiKey` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。`anonymous()` 不帶金鑰讀取公開的模型目錄。 |
 | `baseUrl` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
 | `timeout` | 10 分鐘 | 單次嘗試；串流與下載則限制到收到標頭為止。 |
-| `maxRetries` | 2 | 連線錯誤、逾時、`409`、`429` 與 `503` 之後的重試次數。 |
+| `maxRetries` | 2 | 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 之後的重試次數。 |
 | `maxRetryDelay` | 60 秒 | 自動等待的 `Retry-After` 上限；更長的會立即拋出。 |
 | `header` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
 | `httpClient` | 不跟隨重新導向 | 你自己的 `java.net.http.HttpClient`（請維持 `Redirect.NEVER`）。 |

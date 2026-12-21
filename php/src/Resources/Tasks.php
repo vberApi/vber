@@ -172,16 +172,40 @@ final class Tasks extends Resource
         return $this->download($task, $index, $options)->saveTo($path);
     }
 
+    /** The most redirects a result download follows. */
+    public const MAX_REDIRECTS = 5;
+
     /**
+     * Fetches a result file without the API key or default headers, following its redirects (at
+     * most MAX_REDIRECTS, never from https to http); a failure is judged on the URL that answered.
+     *
      * @internal
      * @param array<string, mixed> $options
      */
     public static function fetch(\Vber\Core\Transport $t, string $url, array $options): BinaryResponse
     {
-        if (!in_array(parse_url($url, PHP_URL_SCHEME), ['http', 'https'], true)) {
-            throw new VberException("refusing to download $url");
+        for ($hop = 0; ; $hop++) {
+            $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+            if (!in_array($scheme, ['http', 'https'], true)) {
+                throw new VberException("refusing to download $url");
+            }
+            [$response, $meta] = $t->send('GET', $url, options: array_intersect_key($options, ['max_retries' => true]), external: true, redirectOk: true);
+            $status = $response->getStatusCode();
+            if ($status < 300 || $status >= 400) {
+                return new BinaryResponse($response->getBody(), $response->getHeaderLine('Content-Type') ?: null, $meta);
+            }
+            $location = $response->getHeaderLine('Location');
+            if ($location === '') {
+                throw \Vber\Core\Errors::download($response, \Vber\Core\Transport::shownHost($url));
+            }
+            if ($hop >= self::MAX_REDIRECTS) {
+                throw new VberException('too many redirects downloading the file from ' . \Vber\Core\Transport::shownHost($url));
+            }
+            $next = \Vber\Core\Transport::resolve($url, $location);
+            if ($scheme === 'https' && strtolower((string) parse_url($next, PHP_URL_SCHEME)) === 'http') {
+                throw new VberException('refusing a redirect from https to http downloading the file from ' . \Vber\Core\Transport::shownHost($url));
+            }
+            $url = $next;
         }
-        [$response, $meta] = $t->send('GET', $url, options: array_intersect_key($options, ['max_retries' => true]), external: true);
-        return new BinaryResponse($response->getBody(), $response->getHeaderLine('Content-Type') ?: null, $meta);
     }
 }

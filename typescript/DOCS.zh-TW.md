@@ -3,7 +3,7 @@ title: TypeScript SDK
 description: 官方 TypeScript 與 JavaScript 用戶端：支援 Node 18+、Deno、Bun 與 Edge 執行環境。
 sdk: typescript
 package: '@vber.ai/sdk'
-version: 0.1.4
+version: 0.1.5
 install: npm install @vber.ai/sdk
 order: 1
 ---
@@ -40,7 +40,7 @@ const client = new Vber({
 | `apiKey` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。傳入 `null` 可匿名讀取公開的模型目錄。 |
 | `baseURL` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
 | `timeout` | `600000` | 單次嘗試的等待時間（毫秒）。 |
-| `maxRetries` | `2` | 連線錯誤、逾時、`409`、`429` 與 `503` 之後的重試次數。 |
+| `maxRetries` | `2` | 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 之後的重試次數。 |
 | `maxRetryDelay` | `60000` | 自動等待的 `Retry-After` 上限；更長的會立即拋出。 |
 | `defaultHeaders` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
 | `fetch` | 全域 `fetch` | 自訂實作（代理伺服器、監測、測試）。 |

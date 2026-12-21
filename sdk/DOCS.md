@@ -3,7 +3,7 @@ title: Go SDK
 description: The official Go client — standard library only, context-aware, iterators for pagination.
 sdk: go
 package: go.vber.ai/sdk
-version: 0.1.4
+version: 0.1.5
 install: go get go.vber.ai/sdk
 order: 3
 ---
@@ -37,7 +37,7 @@ client, err := vber.NewClient(
 | `WithAPIKey` | `VBER_API_KEY` | Your key (`sk-vb-…`). `WithAnonymous()` reads the public catalogue without one. |
 | `WithBaseURL` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
 | `WithTimeout` | 10 min | Bound of one buffered attempt; streams and downloads are bounded by the context. |
-| `WithMaxRetries` | 2 | Retries after connection errors, timeouts, `409`, `429` and `503`. |
+| `WithMaxRetries` | 2 | Retries after connection errors, timeouts, `409 request_in_progress`, `429` and `503`. |
 | `WithMaxRetryDelay` | 60 s | Longest `Retry-After` waited out automatically; a longer one is returned at once. |
 | `WithHeader` | — | Extra header on every API request (never sent to result downloads). |
 | `WithHTTPClient` | `&http.Client{}` | Your own client (proxies, transports, tests). |

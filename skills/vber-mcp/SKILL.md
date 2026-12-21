@@ -27,24 +27,32 @@ floats. Treat each paid call as a purchase you make on the user's behalf.
 4. **Stop at an approval.** A spending tool may return `"status": "approval_required"`. Nothing ran
    and nothing was charged. Give the user `approve_url`, explain `reason` and `cost_estimate`, and
    wait. When they say it is approved (or `get_approval` says `approved`), repeat **exactly** the same
-   call with `"approval_id"`. Changing any argument voids the approval.
+   call with `"approval_id"` added. The approval covers that request — the tool and every argument it
+   sends to the API (`model`, `input`, `max_cost`, `webhook_url`, `metadata` …): a call that changes
+   any of them is refused. Only `wait_seconds` may differ; `idempotency_key` follows rule 6.
 5. **Never work around a limit.** Do not split a request, lower quality without asking, switch keys
-   or call again in a loop to get under `per_call_limit` or `daily_limit`. Ask the user.
+   or call again in a loop to get under `per_call_limit` or `daily_limit`. Ask the user, and offer
+   the link of rule 7 to change the limit.
 6. **Retry safely.** If a call timed out or the answer was lost, retry with the same
    `idempotency_key` you sent the first time (always send one for paid calls). A new key can charge
    twice. An approved call is retried with the same `approval_id` and the same `idempotency_key`
    (or none): it returns the first result. Another key is refused; `get_approval` shows the one it ran under.
 7. **Account changes are the user's.** Top-ups, new keys, higher limits: call
-   `request_account_action` and give the user the link. Never ask the user for card details,
+   `request_account_action` and give the user the link. When a limit or the balance blocks what the
+   user asked for, offer that link instead of just stopping: `top_up` (balance), `raise_key_limits`
+   (the key's daily or monthly limit), `change_agent_policy` (`per_call_limit`, `daily_limit`),
+   `review_approvals` (an approval they cannot find). Never ask the user for card details,
    passwords or API keys in the chat.
 
 ## Choosing a model
 
-- `list_models` (filter `modality`: `video`, `image`, `audio`, `text`) gives IDs, endpoints and the
-  account's prices. `get_model` gives the input JSON Schema: use only parameters it lists, with
-  values from its enums and ranges.
-- `generate_image` answers at once for fast models; slower ones return `task_created` — continue
-  with `wait_task`.
+- `list_models` (filter `modality`: `video`, `image`, `audio`, `text`, `embedding`) gives IDs,
+  endpoints and the account's prices. `get_model` gives the input JSON Schema: use only parameters
+  it lists, with values from its enums and ranges.
+- `generate_image` answers at once for fast models; slower ones start a task — continue with
+  `wait_task`. A result that carries a `task` says `status: task_created` while the task waits or
+  runs; with `wait_seconds` it may already say `succeeded` (or `failed`, `canceled`), with its
+  `result_urls`.
 - Video and other long jobs: `create_video_task` (video models) or `create_task` (any asynchronous
   model), then `wait_task` (waits at most 60 s per call; call again while `timed_out` is true) or
   `get_task`. Do not poll `get_task` in a tight loop.
@@ -59,15 +67,19 @@ floats. Treat each paid call as a purchase you make on the user's behalf.
 ## Reading results
 
 - Successful generation results carry `cost` (the final charge). Tasks carry `cost_estimate` while
-  running and `cost` when finished. A failed task is refunded. A task canceled while it was queued
-  costs nothing (`cost` `"0.0000"`); a task support stopped after it started can carry a charge.
-  Always report the task's `cost`, never assume a canceled task was free.
+  running and `cost` when finished. With an agent key a call is bound to the amount the policy or
+  the user accepted — its quote — so a task's `max_cost` shows that amount, even when you sent a
+  higher cap or none. A failed task is refunded. A task canceled while it was queued costs nothing
+  (`cost` `"0.0000"`); a task support stopped after it started can carry a charge. Always report
+  the task's `cost`, never assume a canceled task was free.
 - `result_urls` are temporary links on vber.ai's storage. Download what the user needs to keep.
 - Errors come back with `isError: true` and `structuredContent.error.code`. Act on the code:
   `insufficient_balance` → tell the user and offer `request_account_action` (`top_up`);
-  `spend_limit_exceeded` → the key's own limit, ask the user; `max_cost_exceeded` → nothing ran, the
-  estimate is above your `max_cost`: make the call smaller or ask the user about a higher cap; `invalid_parameter`,
-  `missing_parameter`, `unsupported_parameter` → fix the input from `get_model`;
+  `spend_limit_exceeded` → a spending limit (the key's, or the account's monthly one): tell the
+  user and offer `request_account_action` (`raise_key_limits` for the key's); `max_cost_exceeded` →
+  nothing ran, the estimate is above your `max_cost`: make the call smaller or ask the user about a
+  higher cap; `invalid_parameter`, `missing_parameter`, `unsupported_parameter` → fix what `param`
+  names: a tool argument, or the input against `get_model`;
   `rate_limit_exceeded` / `concurrency_limit_exceeded` / `queue_full` / `service_unavailable` /
   `request_in_progress` → wait (`retry_after` when given), then retry with the same idempotency key
   (`concurrency_limit_exceeded` with `details.limit` `0`: the model is not available to this

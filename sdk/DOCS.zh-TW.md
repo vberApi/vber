@@ -3,7 +3,7 @@ title: Go SDK
 description: 官方 Go 用戶端：只用標準函式庫、支援 context、以迭代器處理分頁。
 sdk: go
 package: go.vber.ai/sdk
-version: 0.1.4
+version: 0.1.5
 install: go get go.vber.ai/sdk
 order: 3
 ---
@@ -37,7 +37,7 @@ client, err := vber.NewClient(
 | `WithAPIKey` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。`WithAnonymous()` 不帶金鑰讀取公開的模型目錄。 |
 | `WithBaseURL` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
 | `WithTimeout` | 10 分鐘 | 單次緩衝式嘗試的時間上限；串流與下載由 context 控制。 |
-| `WithMaxRetries` | 2 | 連線錯誤、逾時、`409`、`429` 與 `503` 之後的重試次數。 |
+| `WithMaxRetries` | 2 | 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 之後的重試次數。 |
 | `WithMaxRetryDelay` | 60 秒 | 自動等待的 `Retry-After` 上限；更長的會立即回傳錯誤。 |
 | `WithHeader` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
 | `WithHTTPClient` | `&http.Client{}` | 你自己的用戶端（代理伺服器、transport、測試）。 |

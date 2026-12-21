@@ -3,7 +3,7 @@ title: PHP SDK
 description: 官方 PHP 用戶端：相容 PSR-18、支援 PHP 8.1+，以 Composer 安裝。
 sdk: php
 package: vber/sdk
-version: 0.1.4
+version: 0.1.5
 install: composer require vber/sdk
 order: 4
 ---
@@ -38,7 +38,7 @@ $client = new Vber\Client([
 | `api_key` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。傳入 `null` 可匿名讀取公開的模型目錄。 |
 | `base_url` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
 | `timeout` | `600` | 秒數，套用在 SDK 建立的 Symfony 或 Guzzle 用戶端上。只能針對整個用戶端設定，沒有單次呼叫的逾時。 |
-| `max_retries` | `2` | 連線錯誤、逾時、`409`、`429` 與 `503` 之後的重試次數。 |
+| `max_retries` | `2` | 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 之後的重試次數。 |
 | `max_retry_delay` | `60` | 自動等待的 `Retry-After` 上限；更長的會立即拋出。 |
 | `default_headers` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
 | `http_client` | 自動 | 任何 `Psr\Http\Client\ClientInterface`。請設定為**不**自動跟隨重新導向。 |

@@ -115,10 +115,8 @@ final class Transport
             if (($status >= 200 && $status < 300) || ($redirectOk && $status >= 300 && $status < 400)) {
                 return [$response, $meta];
             }
-            $port = parse_url($url, PHP_URL_PORT);
-            $host = (string) parse_url($url, PHP_URL_HOST) . (is_int($port) ? ":$port" : '');
             $error = $external && self::origin($url) !== self::origin($this->baseUrl)
-                ? Errors::download($response, $host, upload: $method !== 'GET')
+                ? Errors::download($response, self::shownHost($url), upload: $method !== 'GET')
                 : Errors::fromResponse($response);
             if (!$last) {
                 $delay = null;
@@ -206,8 +204,56 @@ final class Transport
     {
         $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
         $port = parse_url($url, PHP_URL_PORT);
-        $port = is_int($port) ? $port : ($scheme === 'https' ? 443 : ($scheme === 'http' ? 80 : 0));
+        $port = is_int($port) ? $port : self::defaultPort($scheme);
         return $scheme . '://' . strtolower((string) parse_url($url, PHP_URL_HOST)) . ':' . $port;
+    }
+
+    private static function defaultPort(string $scheme): int
+    {
+        return match (strtolower($scheme)) {
+            'https' => 443,
+            'http' => 80,
+            default => 0,
+        };
+    }
+
+    /**
+     * The host named in a transfer error, the same in every SDK: the lowercased host name, plus
+     * ":port" only when the port is not the scheme's default.
+     */
+    public static function shownHost(string $url): string
+    {
+        $host = strtolower((string) parse_url($url, PHP_URL_HOST));
+        if (str_contains($host, ':') && !str_starts_with($host, '[')) {
+            $host = "[$host]";
+        }
+        $port = parse_url($url, PHP_URL_PORT);
+        return is_int($port) && $port !== self::defaultPort((string) parse_url($url, PHP_URL_SCHEME)) ? "$host:$port" : $host;
+    }
+
+    /** Resolves a redirect's Location against the URL that answered with it. */
+    public static function resolve(string $base, string $location): string
+    {
+        $location = trim($location);
+        if (preg_match('~^[a-z][a-z0-9+.-]*:~i', $location) === 1) {
+            return $location;
+        }
+        $scheme = (string) parse_url($base, PHP_URL_SCHEME);
+        if (str_starts_with($location, '//')) {
+            return "$scheme:$location";
+        }
+        $authority = (string) parse_url($base, PHP_URL_HOST);
+        $port = parse_url($base, PHP_URL_PORT);
+        $origin = "$scheme://$authority" . (is_int($port) ? ":$port" : '');
+        if (str_starts_with($location, '/')) {
+            return $origin . $location;
+        }
+        $path = (string) parse_url($base, PHP_URL_PATH);
+        if ($location === '' || $location[0] === '?') {
+            return $origin . ($path === '' ? '/' : $path) . $location;
+        }
+        $dir = substr($path, 0, (int) strrpos($path, '/') + 1);
+        return $origin . ($dir === '' ? '/' : $dir) . $location;
     }
 
     public static function backoff(int $attempt): float

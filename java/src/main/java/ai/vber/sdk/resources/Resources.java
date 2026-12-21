@@ -11,6 +11,7 @@ import ai.vber.sdk.errors.NotFoundException;
 import ai.vber.sdk.errors.TaskFailedException;
 import ai.vber.sdk.errors.VberException;
 import ai.vber.sdk.errors.WaitTimeoutException;
+import ai.vber.sdk.internal.Errors;
 import ai.vber.sdk.internal.HttpCore;
 import ai.vber.sdk.internal.HttpCore.Call;
 import ai.vber.sdk.internal.Multipart;
@@ -54,6 +55,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /** The API resources. Obtain them from {@code VberClient}. */
@@ -89,13 +91,40 @@ public final class Resources {
             return b;
         }
 
+        /** The most redirects a result download follows. */
+        static final int MAX_REDIRECTS = 5;
+
+        /**
+         * Fetches a result file without the API key or default headers, following its redirects
+         * (at most {@link #MAX_REDIRECTS}, never from https to http); a failure is judged on the URL
+         * that answered.
+         */
         BinaryResponse download(String url, RequestOptions o) {
             URI u = URI.create(url);
-            if (!"https".equals(u.getScheme()) && !"http".equals(u.getScheme())) {
-                throw new VberException("refusing to download " + url);
+            for (int hop = 0; ; hop++) {
+                String scheme = String.valueOf(u.getScheme()).toLowerCase(Locale.ROOT);
+                if (!"https".equals(scheme) && !"http".equals(scheme)) {
+                    throw new VberException("refusing to download " + u);
+                }
+                HttpCore.Result r = http.send(Call.get(u.toString()).external().redirectOk(), external(o));
+                int status = r.meta.status();
+                if (status < 300 || status >= 400) {
+                    return new BinaryResponse(r.response.body(), r.response.headers().firstValue("content-type").orElse(null), r.meta);
+                }
+                HttpCore.readAll(r.response.body());
+                String location = r.response.headers().firstValue("location").orElse(null);
+                if (location == null) {
+                    throw Errors.transfer(false, status, HttpCore.shownHost(u), r.meta.headers());
+                }
+                if (hop >= MAX_REDIRECTS) {
+                    throw new VberException("too many redirects downloading the file from " + HttpCore.shownHost(u));
+                }
+                URI next = u.resolve(location.trim());
+                if ("https".equals(scheme) && "http".equalsIgnoreCase(next.getScheme())) {
+                    throw new VberException("refusing a redirect from https to http downloading the file from " + HttpCore.shownHost(u));
+                }
+                u = next;
             }
-            HttpCore.Result r = http.send(Call.get(url).external(), external(o));
-            return new BinaryResponse(r.response.body(), r.response.headers().firstValue("content-type").orElse(null), r.meta);
         }
 
         /** Only the timeout and retries of per-call options reach a CDN or storage host (no headers, no key). */

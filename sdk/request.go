@@ -210,6 +210,10 @@ func (c *Client) do(ctx context.Context, cl call, opts []RequestOption) (*http.R
 		}
 		req.Header = header.Clone()
 		resp, err := hc.Do(req)
+		if err == nil && resp.Request == nil {
+			// A custom RoundTripper (WithHTTPClient) may leave it unset.
+			resp.Request = req
+		}
 		if err != nil {
 			stopped := timer != nil && !timer.Stop()
 			cancel()
@@ -250,7 +254,7 @@ func (c *Client) do(ctx context.Context, cl call, opts []RequestOption) (*http.R
 		}
 		var apiErr *APIError
 		if cl.external && !c.isAPIHost(resp.Request.URL) {
-			apiErr = downloadError(resp)
+			apiErr = downloadError(resp, resp.Request)
 		} else {
 			apiErr = makeAPIError(resp.StatusCode, body, resp.Header)
 		}
@@ -302,19 +306,56 @@ func metaOf(resp *http.Response, key string) ResponseMeta {
 	return m
 }
 
-// isAPIHost reports whether u is on the API's own host (the configured base URL).
+// isAPIHost reports whether u is on the API's own origin (the configured base URL): the same
+// scheme, host (case-insensitive) and effective port.
 func (c *Client) isAPIHost(u *url.URL) bool {
 	base, err := url.Parse(c.cfg.baseURL)
-	return err == nil && u != nil && strings.EqualFold(u.Host, base.Host)
+	return err == nil && u != nil && originOf(u) == originOf(base)
+}
+
+// defaultPort is the port a scheme implies when the URL names none.
+func defaultPort(scheme string) string {
+	switch strings.ToLower(scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	}
+	return ""
+}
+
+// originOf is scheme://host:port with the scheme and host lowercased and the port made explicit.
+func originOf(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = defaultPort(u.Scheme)
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Hostname()) + ":" + port
+}
+
+// shownHost is the host named in a transfer error: the lowercased host name, plus :port only when
+// the port is not the scheme's default.
+func shownHost(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if p := u.Port(); p != "" && p != defaultPort(u.Scheme) {
+		host += ":" + p
+	}
+	return host
 }
 
 // downloadError is the error of a failed download from (or upload to) a CDN or storage host:
 // classified by status only, and neither the message nor the error carries the body (a storage
-// error names its bucket and object key).
-func downloadError(resp *http.Response) *APIError {
-	msg := fmt.Sprintf("could not download the file: HTTP %d from %s", resp.StatusCode, resp.Request.URL.Host)
-	if resp.Request.Method != http.MethodGet {
-		msg = fmt.Sprintf("could not upload the file: HTTP %d to %s", resp.StatusCode, resp.Request.URL.Host)
+// error names its bucket and object key). req is the request that answered (after redirects).
+func downloadError(resp *http.Response, req *http.Request) *APIError {
+	msg := fmt.Sprintf("could not download the file: HTTP %d from %s", resp.StatusCode, shownHost(req.URL))
+	if req.Method != http.MethodGet {
+		msg = fmt.Sprintf("could not upload the file: HTTP %d to %s", resp.StatusCode, shownHost(req.URL))
 	}
 	e := &APIError{
 		Status:  resp.StatusCode,

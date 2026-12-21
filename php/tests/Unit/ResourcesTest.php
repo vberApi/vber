@@ -442,9 +442,113 @@ final class ResourcesTest extends TestCase
             $c->tasks->download(Task::from($body));
             $this->fail('no exception');
         } catch (Exception\NotFoundException $e) {
-            $this->assertSame('404: could not download the file: HTTP 404 from API.test:59100', $e->getMessage());
+            $this->assertSame('404: could not download the file: HTTP 404 from api.test:59100', $e->getMessage());
             $this->assertNull($e->body);
         }
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function shownHosts(): iterable
+    {
+        yield 'upper case, default port' => ['HTTPS://CDN.Example:443/x', 'cdn.example'];
+        yield 'other port' => ['https://cdn.example:8443/x', 'cdn.example:8443'];
+        yield 'http default port' => ['http://CDN.example:80/x', 'cdn.example'];
+        yield 'https port on http' => ['http://cdn.example:443/x', 'cdn.example:443'];
+        yield 'local storage' => ['http://localhost:59100/x', 'localhost:59100'];
+        yield 'ipv6, default port' => ['https://[2001:DB8::1]:443/x', '[2001:db8::1]'];
+        yield 'ipv6, other port' => ['http://[2001:db8::1]:8080/x', '[2001:db8::1]:8080'];
+        yield 'userinfo' => ['https://user:pw@Storage.Test/x', 'storage.test'];
+    }
+
+    /** The host named in a transfer error is the same in every SDK. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('shownHosts')]
+    public function testTransferErrorsNameTheHostTheSameWayInEverySdk(string $url, string $host): void
+    {
+        $this->assertSame($host, \Vber\Core\Transport::shownHost($url));
+        $body = Support::fixture('task_succeeded')['response']['body'];
+        $body['output'] = ['video_url' => $url];
+        [$c] = Support::client(fn () => new Response(404, [], '<Error/>'));
+        try {
+            $c->tasks->download(Task::from($body));
+            $this->fail('no exception');
+        } catch (Exception\NotFoundException $e) {
+            $this->assertSame("404: could not download the file: HTTP 404 from $host", $e->getMessage());
+        }
+    }
+
+    public function testApiOriginIgnoresCaseAndTheDefaultPort(): void
+    {
+        $body = Support::fixture('task_succeeded')['response']['body'];
+        $body['output'] = ['video_url' => 'HTTP://API.TEST:80/v1/files/f/content'];
+        [$c] = Support::client(fn () => Support::json(404, ['error' => ['type' => 'not_found_error', 'code' => 'resource_not_found', 'message' => 'No such file.']]));
+        try {
+            $c->tasks->download(Task::from($body));
+            $this->fail('no exception');
+        } catch (Exception\NotFoundException $e) {
+            $this->assertSame('resource_not_found', $e->errorCode);
+        }
+    }
+
+    public function testResultDownloadsFollowRedirectsWithoutTheKey(): void
+    {
+        $body = Support::fixture('task_succeeded')['response']['body'];
+        $body['output'] = ['video_url' => 'https://cdn.test/a/v.mp4?sig=1'];
+        [$c, $m] = Support::client(fn (RequestInterface $r) => match ((string) $r->getUri()) {
+            'https://cdn.test/a/v.mp4?sig=1' => new Response(302, ['Location' => 'b.mp4']),
+            'https://cdn.test/a/b.mp4' => new Response(307, ['Location' => '//mirror.test:8443/c.mp4']),
+            'https://mirror.test:8443/c.mp4' => new Response(200, ['Content-Type' => 'video/mp4'], 'mp4'),
+            default => new Response(500),
+        }, ['default_headers' => ['X-Secret' => 's']]);
+        $this->assertSame('mp4', $c->tasks->download(Task::from($body))->contents());
+        $this->assertCount(3, $m->calls);
+        foreach ($m->calls as $call) {
+            $this->assertFalse($call->hasHeader('Authorization'));
+            $this->assertFalse($call->hasHeader('X-Secret'));
+        }
+        // The error names the host that answered, after the redirects.
+        [$c] = Support::client(fn (RequestInterface $r) => $r->getUri()->getHost() === 'cdn.test'
+            ? new Response(302, ['Location' => 'https://STORAGE.test:443/k'])
+            : new Response(403, ['Content-Type' => 'application/xml'], '<Error><BucketName>private-bucket</BucketName></Error>'));
+        try {
+            $c->tasks->download(Task::from($body));
+            $this->fail('no exception');
+        } catch (Exception\PermissionDeniedException $e) {
+            $this->assertSame('403: could not download the file: HTTP 403 from storage.test', $e->getMessage());
+            $this->assertNull($e->body);
+        }
+        // The video redirect from the API, then a CDN redirect.
+        [$c, $m] = Support::client(fn (RequestInterface $r) => match ($r->getUri()->getHost()) {
+            'api.test' => new Response(302, ['Location' => 'https://cdn.test/v.mp4']),
+            'cdn.test' => new Response(301, ['Location' => 'https://edge.test/v.mp4']),
+            default => new Response(200, [], 'mp4'),
+        });
+        $this->assertSame('mp4', $c->videos->downloadContent('task_1')->contents());
+        $this->assertCount(3, $m->calls);
+        $this->assertTrue($m->calls[0]->hasHeader('Authorization'));
+        $this->assertFalse($m->calls[1]->hasHeader('Authorization'));
+        $this->assertFalse($m->calls[2]->hasHeader('Authorization'));
+    }
+
+    public function testResultDownloadsStopAfterFiveRedirectsAndRefuseADowngrade(): void
+    {
+        $body = Support::fixture('task_succeeded')['response']['body'];
+        $body['output'] = ['video_url' => 'https://cdn.test/start'];
+        [$c, $m] = Support::client(fn (RequestInterface $r, int $i) => new Response(302, ['Location' => "/hop$i"]));
+        try {
+            $c->tasks->download(Task::from($body));
+            $this->fail('no exception');
+        } catch (Exception\VberException $e) {
+            $this->assertStringContainsString('too many redirects', $e->getMessage());
+        }
+        $this->assertCount(6, $m->calls);
+        [$c, $m] = Support::client(fn () => new Response(302, ['Location' => 'http://cdn.test/plain']));
+        try {
+            $c->tasks->download(Task::from($body));
+            $this->fail('no exception');
+        } catch (Exception\VberException $e) {
+            $this->assertStringContainsString('from https to http', $e->getMessage());
+        }
+        $this->assertCount(1, $m->calls);
     }
 
     public function testFilesUploadRejected(): void
