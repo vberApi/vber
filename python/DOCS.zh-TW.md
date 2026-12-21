@@ -3,7 +3,7 @@ title: Python SDK
 description: 官方 Python 用戶端：同步與 asyncio 兩種介面、完整型別標註，以 httpx 為基礎。
 sdk: python
 package: vber
-version: 0.1.0
+version: 0.1.1
 install: pip install vber
 order: 2
 ---

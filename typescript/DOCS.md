@@ -3,7 +3,7 @@ title: TypeScript SDK
 description: The official TypeScript and JavaScript client — Node 18+, Deno, Bun and edge runtimes.
 sdk: typescript
 package: '@vber.ai/sdk'
-version: 0.1.0
+version: 0.1.1
 install: npm install @vber.ai/sdk
 order: 1
 ---

@@ -1,13 +1,14 @@
-# Runs in the PUBLIC repository on GitHub when tools/release/release.py pushes v<version>.
-# No registry token is stored: npm and PyPI trust this workflow by name (trusted publishing),
-# which is set up once on each registry (docs/operations.zh-TW.md, "發布 SDK 與 CLI").
-# The npm job fails for the very first version, which npm wants published by a person
-# (release.py upload --only npm): it has nothing to trust before the package exists.
+# Publishes a release when its tag v<version> is pushed, or when run by hand on that tag
+# (Actions → release → Run workflow → the tag), which also retries a release whose push started nothing.
+# No registry token is stored: npm and PyPI trust this workflow by name (trusted publishing).
+# The npm job fails for the very first version, which npm wants published by a person: it has
+# nothing to trust before the package exists.
 name: release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -21,6 +22,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
+      - name: Run on a release tag only
+        run: |
+          case "$GITHUB_REF" in refs/tags/v[0-9]*) ;; *) echo "::error::run this workflow on a tag v<version>, not $GITHUB_REF"; exit 1 ;; esac
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with: { go-version: "1.27", cache-dependency-path: cli/go.sum }

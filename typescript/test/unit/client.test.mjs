@@ -54,7 +54,7 @@ test('sends the key, a user agent and default headers; exposes response meta', a
   const acct = await client(f, { defaultHeaders: { 'X-Trace': 'abc' } }).account.retrieve();
   const h = f.calls[0].headers;
   assert.equal(h.authorization, `Bearer ${KEY}`);
-  assert.match(h['user-agent'], /^vber-sdk-js\/0\.1\.0 \(node\//);
+  assert.match(h['user-agent'], /^vber-sdk-js\/0\.1\.1 \(node\//);
   assert.equal(h['x-trace'], 'abc');
   assert.equal(h['idempotency-key'], undefined, 'GET carries no Idempotency-Key');
   assert.equal(acct.object, 'account');

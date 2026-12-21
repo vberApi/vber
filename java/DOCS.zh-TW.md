@@ -3,8 +3,8 @@ title: Java SDK
 description: 官方 Java 用戶端：支援 Java 11+，以 java.net.http 實作，透過 Maven 發布。
 sdk: java
 package: ai.vber:vber-sdk
-version: 0.1.0
-install: Maven dependency ai.vber:vber-sdk:0.1.0
+version: 0.1.1
+install: Maven dependency ai.vber:vber-sdk:0.1.1
 order: 5
 ---
 
@@ -20,11 +20,11 @@ English: [`DOCS.md`](DOCS.md)。
 <dependency>
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.1.0</version>
+  <version>0.1.1</version>
 </dependency>
 ```
 
-Gradle：`implementation("ai.vber:vber-sdk:0.1.0")`。
+Gradle：`implementation("ai.vber:vber-sdk:0.1.1")`。
 
 ## 設定
 
