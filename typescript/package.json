@@ -1,6 +1,6 @@
 {
   "name": "@vber.ai/sdk",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Official TypeScript / JavaScript SDK for the vber.ai API: chat, embeddings, images, audio, video and async tasks behind one key.",
   "keywords": [
     "vber",
@@ -13,6 +13,11 @@
     "openai-compatible"
   ],
   "homepage": "https://www.vber.ai/developers/sdks?language=typescript",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vberApi/vber.git",
+    "directory": "typescript"
+  },
   "bugs": {
     "email": "support@vberai.com"
   },

@@ -3,7 +3,7 @@ title: Go SDK
 description: The official Go client — standard library only, context-aware, iterators for pagination.
 sdk: go
 package: go.vber.ai/sdk
-version: 0.1.1
+version: 0.1.2
 install: go get go.vber.ai/sdk
 order: 3
 ---

@@ -3,8 +3,8 @@ title: Java SDK
 description: The official Java client — Java 11+, java.net.http, Maven.
 sdk: java
 package: ai.vber:vber-sdk
-version: 0.1.1
-install: Maven dependency ai.vber:vber-sdk:0.1.1
+version: 0.1.2
+install: Maven dependency ai.vber:vber-sdk:0.1.2
 order: 5
 ---
 
@@ -20,11 +20,11 @@ unchecked `VberException`. 繁體中文版：[`DOCS.zh-TW.md`](DOCS.zh-TW.md).
 <dependency>
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.1.1</version>
+  <version>0.1.2</version>
 </dependency>
 ```
 
-Gradle: `implementation("ai.vber:vber-sdk:0.1.1")`.
+Gradle: `implementation("ai.vber:vber-sdk:0.1.2")`.
 
 ## Configure
 
