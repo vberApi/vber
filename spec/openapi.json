@@ -1,0 +1,5443 @@
+{
+ "info": {
+  "version": "1.0.0"
+ },
+ "paths": {
+  "/v1/account": [
+   "get"
+  ],
+  "/v1/audio/speech": [
+   "post"
+  ],
+  "/v1/audio/transcriptions": [
+   "post"
+  ],
+  "/v1/chat/completions": [
+   "post"
+  ],
+  "/v1/embeddings": [
+   "post"
+  ],
+  "/v1/files": [
+   "post"
+  ],
+  "/v1/files/{id}": [
+   "get"
+  ],
+  "/v1/images/edits": [
+   "post"
+  ],
+  "/v1/images/generations": [
+   "post"
+  ],
+  "/v1/messages": [
+   "post"
+  ],
+  "/v1/models": [
+   "get"
+  ],
+  "/v1/models/{id}": [
+   "get"
+  ],
+  "/v1/responses": [
+   "post"
+  ],
+  "/v1/tasks": [
+   "get",
+   "post"
+  ],
+  "/v1/tasks/{id}": [
+   "get"
+  ],
+  "/v1/tasks/{id}/cancel": [
+   "post"
+  ],
+  "/v1/videos": [
+   "get",
+   "post"
+  ],
+  "/v1/videos/generations": [
+   "post"
+  ],
+  "/v1/videos/tasks/{id}": [
+   "get"
+  ],
+  "/v1/videos/{id}": [
+   "delete",
+   "get"
+  ],
+  "/v1/videos/{id}/content": [
+   "get"
+  ]
+ },
+ "schemas": {
+  "Account": {
+   "properties": {
+    "available": {
+     "$ref": "#/components/schemas/Money",
+     "description": "Amount that can be authorized right now (balance plus any credit line, minus amounts held by in-flight requests)."
+    },
+    "balance": {
+     "$ref": "#/components/schemas/Money",
+     "description": "Current balance. Negative when the account is in debt."
+    },
+    "concurrency": {
+     "description": "Concurrency limits by pool. Every request to a model counts in exactly one pool, the model's own pool when it is listed in `models`, otherwise its category's pool.",
+     "properties": {
+      "categories": {
+       "description": "One pool per category, always all five.",
+       "items": {
+        "$ref": "#/components/schemas/ConcurrencyCategoryPool"
+       },
+       "type": "array"
+      },
+      "downgrade_at": {
+       "description": "When a pending tier downgrade takes effect (the pools concerned show `downgrade_to`); `null` when none is pending. Unix time in seconds.",
+       "examples": [
+        1797604800
+       ],
+       "format": "int64",
+       "type": [
+        "integer",
+        "null"
+       ]
+      },
+      "models": {
+       "description": "Models with a pool of their own, among the models this account can call. Requests to any other model count in its category's pool.",
+       "items": {
+        "$ref": "#/components/schemas/ConcurrencyModelPool"
+       },
+       "type": "array"
+      },
+      "spend_28d": {
+       "$ref": "#/components/schemas/Money",
+       "description": "Cash-paid usage over the concurrency spend window (the last 28 UTC days unless configured otherwise)."
+      },
+      "window_days": {
+       "description": "The spend window the concurrency tiers are measured over, in UTC days.",
+       "examples": [
+        28
+       ],
+       "type": "integer"
+      }
+     },
+     "required": [
+      "spend_28d",
+      "window_days",
+      "downgrade_at",
+      "categories",
+      "models"
+     ],
+     "type": "object"
+    },
+    "currency": {
+     "$ref": "#/components/schemas/Currency"
+    },
+    "id": {
+     "description": "Account ID (`acct_` + UUIDv7).",
+     "examples": [
+      "acct_0193f3a1c7e87b3e9d0a5c2f4b6d8e1a"
+     ],
+     "pattern": "^acct_[0-9A-Za-z]{22,36}$",
+     "type": "string"
+    },
+    "key": {
+     "$ref": "#/components/schemas/AccountKey",
+     "description": "The API key used for this request."
+    },
+    "limits": {
+     "properties": {
+      "month_spend": {
+       "$ref": "#/components/schemas/Money",
+       "description": "Spend counted against the monthly limit so far."
+      },
+      "monthly_spend_limit": {
+       "anyOf": [
+        {
+         "$ref": "#/components/schemas/Money"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "Account monthly spend limit (UTC month); `null` when not set."
+      },
+      "new_account_daily_limit": {
+       "anyOf": [
+        {
+         "$ref": "#/components/schemas/NewAccountDailyLimit"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "Daily spend limit of a new account, in force for the first days after its first payment; absent (or `null`) outside that window."
+      }
+     },
+     "required": [
+      "monthly_spend_limit",
+      "month_spend"
+     ],
+     "type": "object"
+    },
+    "object": {
+     "enum": [
+      "account"
+     ],
+     "type": "string"
+    },
+    "status": {
+     "description": "`restricted`: in debt or under dispute (generation returns 402). `suspended`: generation returns 403.",
+     "enum": [
+      "active",
+      "restricted",
+      "suspended"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "object",
+    "id",
+    "status",
+    "balance",
+    "available",
+    "currency",
+    "concurrency",
+    "limits",
+    "key"
+   ],
+   "type": "object"
+  },
+  "AccountKey": {
+   "description": "The API key used for this request.",
+   "properties": {
+    "concurrency_limit": {
+     "description": "The key's own cap on its requests and started tasks in progress, across all pools; it never raises a pool's limit. `null` when not set.",
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "daily_limit": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/Money"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "day_spend": {
+     "$ref": "#/components/schemas/Money"
+    },
+    "id": {
+     "description": "API key ID (`key_` + UUIDv7).",
+     "examples": [
+      "key_0193f3a1c7e87b3e9d0a5c2f4b6d8e1a"
+     ],
+     "pattern": "^key_[0-9A-Za-z]{22,36}$",
+     "type": "string"
+    },
+    "kind": {
+     "description": "`agent` keys are accepted only by the MCP endpoint (`/mcp`).",
+     "enum": [
+      "user",
+      "sandbox",
+      "agent"
+     ],
+     "type": "string"
+    },
+    "month_spend": {
+     "$ref": "#/components/schemas/Money"
+    },
+    "monthly_limit": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/Money"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "name": {
+     "type": "string"
+    },
+    "scopes": {
+     "items": {
+      "enum": [
+       "all",
+       "read_only"
+      ],
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "id",
+    "name",
+    "kind",
+    "scopes",
+    "daily_limit",
+    "monthly_limit",
+    "day_spend",
+    "month_spend",
+    "concurrency_limit"
+   ],
+   "type": "object"
+  },
+  "BalanceLowEvent": {
+   "description": "Sent once when the available amount drops below the configured threshold; re-armed after it rises above it again.",
+   "properties": {
+    "created_at": {
+     "description": "Event creation time. Unix time in seconds.",
+     "examples": [
+      1797000000
+     ],
+     "format": "int64",
+     "type": "integer"
+    },
+    "data": {
+     "properties": {
+      "available": {
+       "$ref": "#/components/schemas/Money"
+      },
+      "balance": {
+       "$ref": "#/components/schemas/Money"
+      },
+      "currency": {
+       "$ref": "#/components/schemas/Currency"
+      },
+      "threshold": {
+       "$ref": "#/components/schemas/Money"
+      }
+     },
+     "required": [
+      "available",
+      "balance",
+      "threshold",
+      "currency"
+     ],
+     "type": "object"
+    },
+    "id": {
+     "description": "Event ID (`evt_` + UUIDv7).",
+     "examples": [
+      "evt_0193f3a1c7e87b3e9d0a5c2f4b6d8e1a"
+     ],
+     "pattern": "^evt_[0-9A-Za-z]{22,36}$",
+     "type": "string"
+    },
+    "object": {
+     "enum": [
+      "event"
+     ],
+     "type": "string"
+    },
+    "type": {
+     "enum": [
+      "balance.low"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "object",
+    "type",
+    "created_at",
+    "data"
+   ],
+   "type": "object"
+  },
+  "ChatCompletion": {
+   "properties": {
+    "choices": {
+     "items": {
+      "properties": {
+       "finish_reason": {
+        "$ref": "#/components/schemas/FinishReason"
+       },
+       "index": {
+        "type": "integer"
+       },
+       "message": {
+        "properties": {
+         "content": {
+          "type": [
+           "string",
+           "null"
+          ]
+         },
+         "reasoning_content": {
+          "description": "Reasoning text, for models that expose it.",
+          "type": [
+           "string",
+           "null"
+          ]
+         },
+         "refusal": {
+          "type": [
+           "string",
+           "null"
+          ]
+         },
+         "role": {
+          "enum": [
+           "assistant"
+          ],
+          "type": "string"
+         },
+         "tool_calls": {
+          "items": {
+           "$ref": "#/components/schemas/ChatToolCall"
+          },
+          "type": "array"
+         }
+        },
+        "required": [
+         "role",
+         "content"
+        ],
+        "type": "object"
+       }
+      },
+      "required": [
+       "index",
+       "message",
+       "finish_reason"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "created": {
+     "description": "Creation time. Unix time in seconds.",
+     "examples": [
+      1797000000
+     ],
+     "format": "int64",
+     "type": "integer"
+    },
+    "id": {
+     "description": "Platform request ID (`req_…`).",
+     "type": "string"
+    },
+    "model": {
+     "description": "Model ID as listed by `GET /v1/models`.",
+     "examples": [
+      "seed-2-1-turbo"
+     ],
+     "type": "string"
+    },
+    "object": {
+     "enum": [
+      "chat.completion"
+     ],
+     "type": "string"
+    },
+    "system_fingerprint": {
+     "description": "Platform-generated value.",
+     "type": "string"
+    },
+    "usage": {
+     "$ref": "#/components/schemas/ChatUsage"
+    }
+   },
+   "required": [
+    "id",
+    "object",
+    "created",
+    "model",
+    "choices",
+    "usage"
+   ],
+   "type": "object"
+  },
+  "ChatCompletionChunk": {
+   "description": "One SSE `data:` payload. The stream ends with `data: [DONE]`. If the stream fails after output has started, a final `data: {\"error\": {...}}` event (an `ErrorResponse`) is sent before `[DONE]` and the tokens produced so far are charged.",
+   "properties": {
+    "choices": {
+     "items": {
+      "properties": {
+       "delta": {
+        "properties": {
+         "content": {
+          "type": [
+           "string",
+           "null"
+          ]
+         },
+         "reasoning_content": {
+          "type": [
+           "string",
+           "null"
+          ]
+         },
+         "refusal": {
+          "type": [
+           "string",
+           "null"
+          ]
+         },
+         "role": {
+          "enum": [
+           "assistant"
+          ],
+          "type": "string"
+         },
+         "tool_calls": {
+          "items": {
+           "properties": {
+            "function": {
+             "properties": {
+              "arguments": {
+               "type": "string"
+              },
+              "name": {
+               "type": "string"
+              }
+             },
+             "type": "object"
+            },
+            "id": {
+             "type": "string"
+            },
+            "index": {
+             "type": "integer"
+            },
+            "type": {
+             "enum": [
+              "function"
+             ],
+             "type": "string"
+            }
+           },
+           "required": [
+            "index"
+           ],
+           "type": "object"
+          },
+          "type": "array"
+         }
+        },
+        "type": "object"
+       },
+       "finish_reason": {
+        "anyOf": [
+         {
+          "$ref": "#/components/schemas/FinishReason"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "index": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "index",
+       "delta",
+       "finish_reason"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "created": {
+     "description": "Creation time. Unix time in seconds.",
+     "examples": [
+      1797000000
+     ],
+     "format": "int64",
+     "type": "integer"
+    },
+    "id": {
+     "description": "Platform request ID (`req_…`), identical on every chunk.",
+     "type": "string"
+    },
+    "model": {
+     "description": "Model ID as listed by `GET /v1/models`.",
+     "examples": [
+      "seed-2-1-turbo"
+     ],
+     "type": "string"
+    },
+    "object": {
+     "enum": [
+      "chat.completion.chunk"
+     ],
+     "type": "string"
+    },
+    "usage": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/ChatUsage"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "Present on the final chunk only (with an empty `choices` array)."
+    }
+   },
+   "required": [
+    "id",
+    "object",
+    "created",
+    "model",
+    "choices"
+   ],
+   "type": "object"
+  },
+  "ChatCompletionRequest": {
+   "additionalProperties": true,
+   "description": "OpenAI-compatible chat request. Unknown top-level fields are ignored; parameters a model does not support yield `400 unsupported_parameter`.",
+   "properties": {
+    "dry_run": {
+     "default": false,
+     "description": "When `true`, validate and price the request without executing or charging it. The response is a `Quote` object.",
+     "type": "boolean"
+    },
+    "frequency_penalty": {
+     "maximum": 2,
+     "minimum": -2,
+     "type": "number"
+    },
+    "max_completion_tokens": {
+     "description": "Alias of `max_tokens`; takes precedence when both are sent.",
+     "minimum": 1,
+     "type": "integer"
+    },
+    "max_cost": {
+     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+     "examples": [
+      "0.5000"
+     ],
+     "pattern": "^\\d{1,7}(\\.\\d{1,4})?$",
+     "type": "string"
+    },
+    "max_tokens": {
+     "description": "Maximum output tokens. When omitted the gateway injects the smallest of the model output limit, the platform default and what the available balance can afford; the authorization is sized on that cap.",
+     "minimum": 1,
+     "type": "integer"
+    },
+    "messages": {
+     "items": {
+      "$ref": "#/components/schemas/ChatMessage"
+     },
+     "minItems": 1,
+     "type": "array"
+    },
+    "model": {
+     "description": "Model ID as listed by `GET /v1/models`.",
+     "examples": [
+      "seed-2-1-turbo"
+     ],
+     "type": "string"
+    },
+    "parallel_tool_calls": {
+     "type": "boolean"
+    },
+    "presence_penalty": {
+     "maximum": 2,
+     "minimum": -2,
+     "type": "number"
+    },
+    "reasoning_effort": {
+     "enum": [
+      "minimal",
+      "low",
+      "medium",
+      "high"
+     ],
+     "type": "string"
+    },
+    "response_format": {
+     "oneOf": [
+      {
+       "properties": {
+        "type": {
+         "enum": [
+          "text"
+         ],
+         "type": "string"
+        }
+       },
+       "required": [
+        "type"
+       ],
+       "title": "ResponseFormatText",
+       "type": "object"
+      },
+      {
+       "properties": {
+        "type": {
+         "enum": [
+          "json_object"
+         ],
+         "type": "string"
+        }
+       },
+       "required": [
+        "type"
+       ],
+       "title": "ResponseFormatJsonObject",
+       "type": "object"
+      },
+      {
+       "properties": {
+        "json_schema": {
+         "properties": {
+          "description": {
+           "type": "string"
+          },
+          "name": {
+           "type": "string"
+          },
+          "schema": {
+           "additionalProperties": true,
+           "type": "object"
+          },
+          "strict": {
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "name"
+         ],
+         "type": "object"
+        },
+        "type": {
+         "enum": [
+          "json_schema"
+         ],
+         "type": "string"
+        }
+       },
+       "required": [
+        "type",
+        "json_schema"
+       ],
+       "title": "ResponseFormatJsonSchema",
+       "type": "object"
+      }
+     ]
+    },
+    "seed": {
+     "type": "integer"
+    },
+    "stop": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "items": {
+        "type": "string"
+       },
+       "maxItems": 4,
+       "type": "array"
+      }
+     ]
+    },
+    "stream": {
+     "default": false,
+     "description": "Stream the response as server-sent events.",
+     "type": "boolean"
+    },
+    "stream_options": {
+     "properties": {
+      "include_usage": {
+       "description": "Accepted for compatibility. The final chunk always carries `usage` (including `cost`).",
+       "type": "boolean"
+      }
+     },
+     "type": "object"
+    },
+    "temperature": {
+     "maximum": 2,
+     "minimum": 0,
+     "type": "number"
+    },
+    "tool_choice": {
+     "oneOf": [
+      {
+       "enum": [
+        "none",
+        "auto",
+        "required"
+       ],
+       "type": "string"
+      },
+      {
+       "properties": {
+        "function": {
+         "properties": {
+          "name": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "name"
+         ],
+         "type": "object"
+        },
+        "type": {
+         "enum": [
+          "function"
+         ],
+         "type": "string"
+        }
+       },
+       "required": [
+        "type",
+        "function"
+       ],
+       "type": "object"
+      }
+     ]
+    },
+    "tools": {
+     "items": {
+      "$ref": "#/components/schemas/ChatTool"
+     },
+     "type": "array"
+    },
+    "top_p": {
+     "maximum": 1,
+     "minimum": 0,
+     "type": "number"
+    },
+    "user": {
+     "description": "Stable identifier of your end user. Used for per-end-user abuse limiting and accountability.",
+     "maxLength": 256,
+     "type": "string"
+    }
+   },
+   "required": [
+    "model",
+    "messages"
+   ],
+   "type": "object"
+  },
+  "ChatContentPart": {
+   "description": "One part of a multi-modal message.",
+   "oneOf": [
+    {
+     "properties": {
+      "text": {
+       "type": "string"
+      },
+      "type": {
+       "enum": [
+        "text"
+       ],
+       "type": "string"
+      }
+     },
+     "required": [
+      "type",
+      "text"
+     ],
+     "title": "TextPart",
+     "type": "object"
+    },
+    {
+     "properties": {
+      "image_url": {
+       "properties": {
+        "detail": {
+         "enum": [
+          "auto",
+          "low",
+          "high"
+         ],
+         "type": "string"
+        },
+        "url": {
+         "description": "HTTPS URL, `data:` URI or a file URL from `POST /v1/files`.",
+         "type": "string"
+        }
+       },
+       "required": [
+        "url"
+       ],
+       "type": "object"
+      },
+      "type": {
+       "enum": [
+        "image_url"
+       ],
+       "type": "string"
+      }
+     },
+     "required": [
+      "type",
+      "image_url"
+     ],
+     "title": "ImageUrlPart",
+     "type": "object"
+    },
+    {
+     "properties": {
+      "input_audio": {
+       "properties": {
+        "data": {
+         "description": "Base64 audio.",
+         "type": "string"
+        },
+        "format": {
+         "enum": [
+          "wav",
+          "mp3"
+         ],
+         "type": "string"
+        }
+       },
+       "required": [
+        "data",
+        "format"
+       ],
+       "type": "object"
+      },
+      "type": {
+       "enum": [
+        "input_audio"
+       ],
+       "type": "string"
+      }
+     },
+     "required": [
+      "type",
+      "input_audio"
+     ],
+     "title": "InputAudioPart",
+     "type": "object"
+    }
+   ]
+  },
+  "ChatMessage": {
+   "properties": {
+    "content": {
+     "anyOf": [
+      {
+       "oneOf": [
+        {
+         "type": "string"
+        },
+        {
+         "items": {
+          "$ref": "#/components/schemas/ChatContentPart"
+         },
+         "type": "array"
+        }
+       ]
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "Text or content parts. May be `null` for assistant messages that only carry `tool_calls`."
+    },
+    "name": {
+     "type": "string"
+    },
+    "role": {
+     "enum": [
+      "system",
+      "developer",
+      "user",
+      "assistant",
+      "tool"
+     ],
+     "type": "string"
+    },
+    "tool_call_id": {
+     "description": "Required when `role` is `tool`.",
+     "type": "string"
+    },
+    "tool_calls": {
+     "items": {
+      "$ref": "#/components/schemas/ChatToolCall"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "role"
+   ],
+   "type": "object"
+  },
+  "ChatTool": {
+   "properties": {
+    "function": {
+     "properties": {
+      "description": {
+       "type": "string"
+      },
+      "name": {
+       "maxLength": 64,
+       "type": "string"
+      },
+      "parameters": {
+       "additionalProperties": true,
+       "description": "JSON Schema of the function arguments.",
+       "type": "object"
+      },
+      "strict": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "name"
+     ],
+     "type": "object"
+    },
+    "type": {
+     "enum": [
+      "function"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "function"
+   ],
+   "type": "object"
+  },
+  "ChatToolCall": {
+   "properties": {
+    "function": {
+     "properties": {
+      "arguments": {
+       "description": "JSON-encoded arguments.",
+       "type": "string"
+      },
+      "name": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "arguments"
+     ],
+     "type": "object"
+    },
+    "id": {
+     "description": "Tool call ID in platform format. Send it back unchanged in the matching `tool` message.",
+     "type": "string"
+    },
+    "type": {
+     "enum": [
+      "function"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "type",
+    "function"
+   ],
+   "type": "object"
+  },
+  "ChatUsage": {
+   "description": "Token usage as reported for billing, plus the final charge.",
+   "properties": {
+    "completion_tokens": {
+     "type": "integer"
+    },
+    "completion_tokens_details": {
+     "properties": {
+      "reasoning_tokens": {
+       "type": "integer"
+      }
+     },
+     "type": "object"
+    },
+    "cost": {
+     "$ref": "#/components/schemas/Money",
+     "description": "Final charge for this request."
+    },
+    "currency": {
+     "$ref": "#/components/schemas/Currency"
+    },
+    "prompt_tokens": {
+     "type": "integer"
+    },
+    "prompt_tokens_details": {
+     "properties": {
+      "cache_write_tokens": {
+       "type": "integer"
+      },
+      "cached_tokens": {
+       "type": "integer"
+      }
+     },
+     "type": "object"
+    },
+    "total_tokens": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+    "cost",
+    "currency"
+   ],
+   "type": "object"
+  },
+  "ConcurrencyCategoryPool": {
+   "description": "The pool shared by the models of one category that have no pool of their own; `in_use` and `queued` count only those models.",
+   "properties": {
+    "category": {
+     "$ref": "#/components/schemas/Modality"
+    },
+    "downgrade_to": {
+     "description": "The limit once the pending downgrade (`downgrade_at`) takes effect; `null` when it does not change this pool.",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "in_use": {
+     "description": "Synchronous requests in progress plus started, unfinished tasks. While tasks wait to start, the pool may read as full.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "limit": {
+     "description": "Most synchronous requests and started tasks the pool runs at once. `null` means unlimited; `0` means the pool's models are not available.",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "next_tier": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/ConcurrencyNextTier"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "`null` when the limit does not depend on spend or is already at its top tier."
+    },
+    "queued": {
+     "description": "Tasks waiting for a free slot.",
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "category",
+    "limit",
+    "in_use",
+    "queued",
+    "next_tier",
+    "downgrade_to"
+   ],
+   "type": "object"
+  },
+  "ConcurrencyModelPool": {
+   "description": "A model with a concurrency pool of its own; its requests do not count in the category's pool.",
+   "properties": {
+    "category": {
+     "$ref": "#/components/schemas/Modality"
+    },
+    "downgrade_to": {
+     "description": "The limit once the pending downgrade (`downgrade_at`) takes effect; `null` when it does not change this pool.",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "in_use": {
+     "description": "Synchronous requests in progress plus started, unfinished tasks of this model. While tasks wait to start, the pool may read as full.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "limit": {
+     "description": "Most synchronous requests and started tasks of this model at once. `null` means unlimited; `0` means the model is not available.",
+     "minimum": 0,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "model": {
+     "description": "Model ID as listed by `GET /v1/models`.",
+     "examples": [
+      "seedance-2-5"
+     ],
+     "type": "string"
+    },
+    "next_tier": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/ConcurrencyNextTier"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "`null` when the limit does not depend on spend or is already at its top tier."
+    },
+    "queued": {
+     "description": "Tasks of this model waiting for a free slot.",
+     "minimum": 0,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "model",
+    "category",
+    "limit",
+    "in_use",
+    "queued",
+    "next_tier",
+    "downgrade_to"
+   ],
+   "type": "object"
+  },
+  "ConcurrencyNextTier": {
+   "description": "The next tier of a pool's concurrency limit.",
+   "properties": {
+    "concurrency": {
+     "description": "The pool's limit in that tier.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "min_spend": {
+     "$ref": "#/components/schemas/Money",
+     "description": "28-day spend at which the next tier starts."
+    },
+    "remaining": {
+     "$ref": "#/components/schemas/Money",
+     "description": "Additional 28-day spend needed to reach it."
+    }
+   },
+   "required": [
+    "min_spend",
+    "concurrency",
+    "remaining"
+   ],
+   "type": "object"
+  },
+  "Currency": {
+   "description": "All amounts are in US dollars.",
+   "enum": [
+    "USD"
+   ],
+   "type": "string"
+  },
+  "EmbeddingsRequest": {
+   "additionalProperties": true,
+   "properties": {
+    "dimensions": {
+     "minimum": 1,
+     "type": "integer"
+    },
+    "dry_run": {
+     "default": false,
+     "description": "When `true`, validate and price the request without executing or charging it. The response is a `Quote` object.",
+     "type": "boolean"
+    },
+    "encoding_format": {
+     "default": "float",
+     "enum": [
+      "float",
+      "base64"
+     ],
+     "type": "string"
+    },
+    "input": {
+     "description": "Text or list of texts to embed.",
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "items": {
+        "type": "string"
+       },
+       "minItems": 1,
+       "type": "array"
+      }
+     ]
+    },
+    "max_cost": {
+     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+     "examples": [
+      "0.5000"
+     ],
+     "pattern": "^\\d{1,7}(\\.\\d{1,4})?$",
+     "type": "string"
+    },
+    "model": {
+     "description": "Model ID as listed by `GET /v1/models`.",
+     "examples": [
+      "<embedding-model-id>"
+     ],
+     "type": "string"
+    },
+    "user": {
+     "description": "Stable identifier of your end user. Used for per-end-user abuse limiting and accountability.",
+     "maxLength": 256,
+     "type": "string"
+    }
+   },
+   "required": [
+    "model",
+    "input"
+   ],
+   "type": "object"
+  },
+  "EmbeddingsResponse": {
+   "properties": {
+    "data": {
+     "items": {
+      "properties": {
+       "embedding": {
+        "oneOf": [
+         {
+          "items": {
+           "type": "number"
+          },
+          "type": "array"
+         },
+         {
+          "description": "Base64-encoded little-endian float32 array.",
+          "type": "string"
+         }
+        ]
+       },
+       "index": {
+        "type": "integer"
+       },
+       "object": {
+        "enum": [
+         "embedding"
+        ],
+        "type": "string"
+       }
+      },
+      "required": [
+       "object",
+       "index",
+       "embedding"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "model": {
+     "description": "Model ID as listed by `GET /v1/models`.",
+     "examples": [
+      "<embedding-model-id>"
+     ],
+     "type": "string"
+    },
+    "object": {
+     "enum": [
+      "list"
+     ],
+     "type": "string"
+    },
+    "usage": {
+     "properties": {
+      "cost": {
+       "$ref": "#/components/schemas/Money",
+       "description": "Final charge for this request."
+      },
+      "currency": {
+       "$ref": "#/components/schemas/Currency"
+      },
+      "prompt_tokens": {
+       "type": "integer"
+      },
+      "total_tokens": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "prompt_tokens",
+      "total_tokens",
+      "cost",
+      "currency"
+     ],
+     "type": "object"
+    }
+   },
+   "required": [
+    "object",
+    "data",
+    "model",
+    "usage"
+   ],
+   "type": "object"
+  },
+  "Error": {
+   "properties": {
+    "code": {
+     "$ref": "#/components/schemas/ErrorCode"
+    },
+    "details": {
+     "description": "Present for `concurrency_limit_exceeded` (`limit`, `in_use`, and `category`, `model` unless the API key's own limit refused), `queue_full` (`category`, `model`, `limit`, `in_use`, `queued`, `queue_limit`) and `spend_limit_exceeded` (`scope`, `spend_limit`, `remaining`, `resets_at`).",
+     "properties": {
+      "category": {
+       "$ref": "#/components/schemas/Modality",
+       "description": "Category of the pool that refused (`concurrency_limit_exceeded`, `queue_full`); absent when the API key's own limit refused."
+      },
+      "in_use": {
+       "description": "Slots of that pool (or key) in use (`concurrency_limit_exceeded`, `queue_full`).",
+       "type": "integer"
+      },
+      "limit": {
+       "description": "Concurrency limit of the pool that refused (`concurrency_limit_exceeded`, `queue_full`); the API key's own limit when that refused.",
+       "type": "integer"
+      },
+      "model": {
+       "description": "The model whose own pool refused, or `null` when the category's pool did (`concurrency_limit_exceeded`, `queue_full`); absent when the API key's own limit refused.",
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "queue_limit": {
+       "description": "Most tasks a pool may hold in its queue (`queue_full`).",
+       "type": "integer"
+      },
+      "queued": {
+       "description": "Tasks waiting in that pool (`queue_full`).",
+       "type": "integer"
+      },
+      "remaining": {
+       "$ref": "#/components/schemas/Money",
+       "description": "What is left of it in the current period (`spend_limit_exceeded`)."
+      },
+      "resets_at": {
+       "description": "When its period starts again, 00:00 UTC of the next day or month (`spend_limit_exceeded`). Unix time in seconds.",
+       "examples": [
+        1797033600
+       ],
+       "format": "int64",
+       "type": "integer"
+      },
+      "scope": {
+       "description": "The spend limit that refused the request (`spend_limit_exceeded`): the account's monthly limit, the daily limit of a new account (the first days after its first payment), or the API key's daily or monthly limit.",
+       "enum": [
+        "account_monthly",
+        "new_account_daily",
+        "key_daily",
+        "key_monthly"
+       ],
+       "type": "string"
+      },
+      "spend_limit": {
+       "$ref": "#/components/schemas/Money",
+       "description": "Amount of that limit (`spend_limit_exceeded`)."
+      }
+     },
+     "type": "object"
+    },
+    "message": {
+     "description": "English fixed text, or a sanitised explanation from the model backend (language may vary). Treat as untrusted plain text.",
+     "maxLength": 500,
+     "type": "string"
+    },
+    "param": {
+     "description": "Name of the offending request parameter, when it can be determined.",
+     "type": "string"
+    },
+    "request_id": {
+     "description": "Request ID (`req_` + UUIDv7).",
+     "examples": [
+      "req_0193f3a1c7e87b3e9d0a5c2f4b6d8e1a"
+     ],
+     "pattern": "^req_[0-9A-Za-z]{22,36}$",
+     "type": "string"
+    },
+    "type": {
+     "$ref": "#/components/schemas/ErrorType"
+    }
+   },
+   "required": [
+    "type",
+    "code",
+    "message",
+    "request_id"
+   ],
+   "type": "object"
+  },
+  "ErrorCode": {
+   "description": "Fixed error code vocabulary.",
+   "enum": [
+    "invalid_parameter",
+    "missing_parameter",
+    "unsupported_parameter",
+    "invalid_json",
+    "invalid_api_key",
+    "revoked_api_key",
+    "insufficient_balance",
+    "spend_limit_exceeded",
+    "max_cost_exceeded",
+    "account_restricted",
+    "account_suspended",
+    "ip_not_allowed",
+    "scope_not_allowed",
+    "model_not_found",
+    "resource_not_found",
+    "request_in_progress",
+    "task_not_cancellable",
+    "idempotency_key_reused",
+    "content_rejected",
+    "input_unprocessable",
+    "concurrency_limit_exceeded",
+    "rate_limit_exceeded",
+    "rejection_rate_exceeded",
+    "queue_full",
+    "queue_timeout",
+    "internal_error",
+    "generation_failed",
+    "service_unavailable",
+    "timeout"
+   ],
+   "type": "string"
+  },
+  "ErrorResponse": {
+   "description": "Error envelope returned with every non-2xx response.",
+   "properties": {
+    "error": {
+     "$ref": "#/components/schemas/Error"
+    }
+   },
+   "required": [
+    "error"
+   ],
+   "type": "object"
+  },
+  "ErrorType": {
+   "description": "Fixed error type vocabulary.",
+   "enum": [
+    "invalid_request_error",
+    "authentication_error",
+    "billing_error",
+    "permission_error",
+    "not_found_error",
+    "conflict_error",
+    "content_error",
+    "rate_limit_error",
+    "api_error"
+   ],
+   "type": "string"
+  },
+  "File": {
+   "properties": {
+    "content_type": {
+     "type": "string"
+    },
+    "created_at": {
+     "description": "Creation time. Unix time in seconds.",
+     "examples": [
+      1797000000
+     ],
+     "format": "int64",
+     "type": "integer"
+    },
+    "expires_at": {
+     "description": "Time the file is deleted (default 1 day after creation). Unix time in seconds.",
+     "examples": [
+      1797000000
+     ],
+     "format": "int64",
+     "type": "integer"
+    },
+    "filename": {
+     "type": "string"
+    },
+    "id": {
+     "description": "File ID (`file_` + UUIDv7).",
+     "examples": [
+      "file_0193f3a1c7e87b3e9d0a5c2f4b6d8e1a"
+     ],
+     "pattern": "^file_[0-9A-Za-z]{22,36}$",
+     "type": "string"
+    },
+    "object": {
+     "enum": [
+      "file"
+     ],
+     "type": "string"
+    },
+    "size": {
+     "format": "int64",
+     "type": "integer"
+    },
+    "status": {
+     "description": "`pending` until the bytes have been uploaded and checked; `rejected` when the content failed validation.",
+     "enum": [
+      "pending",
+      "ready",
+      "rejected"
+     ],
+     "type": "string"
+    },
+    "upload": {
+     "description": "Direct-upload instructions. Present only in the `POST /v1/files` response.",
+     "properties": {
+      "expires_at": {
+       "description": "Time the upload URL expires. Unix time in seconds.",
+       "examples": [
+        1797000000
+       ],
+       "format": "int64",
+       "type": "integer"
+      },
+      "headers": {
+       "additionalProperties": {
+        "type": "string"
+       },
+       "description": "Headers that must be sent with the upload.",
+       "type": "object"
+      },
+      "method": {
+       "enum": [
+        "PUT"
+       ],
+       "type": "string"
+      },
+      "url": {
+       "description": "Pre-signed upload URL.",
+       "format": "uri",
+       "type": "string"
+      }
+     },
+     "required": [
+      "url",
+      "method",
+      "headers",
+      "expires_at"
+     ],
+     "type": "object"
+    },
+    "url": {
+     "description": "Reference URL accepted by any URL input parameter of this account. `null` until `ready`.",
+     "format": "uri",
+     "type": [
+      "string",
+      "null"
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "object",
+    "filename",
+    "content_type",
+    "size",
+    "status",
+    "url",
+    "created_at",
+    "expires_at"
+   ],
+   "type": "object"
+  },
+  "FileCreateRequest": {
+   "properties": {
+    "content_type": {
+     "description": "MIME type, e.g. `image/png`.",
+     "type": "string"
+    },
+    "filename": {
+     "maxLength": 255,
+     "type": "string"
+    },
+    "sha256": {
+     "description": "Hex SHA-256 of the content; verified after upload when provided.",
+     "pattern": "^[0-9a-f]{64}$",
+     "type": "string"
+    },
+    "size": {
+     "description": "Size in bytes. Limits depend on media type (image 20 MB, video 200 MB, audio 50 MB by default).",
+     "format": "int64",
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "filename",
+    "content_type",
+    "size"
+   ],
+   "type": "object"
+  },
+  "FinishReason": {
+   "description": "Normalized finish reason. `length` is also used when the output was cut at the authorized token cap.",
+   "enum": [
+    "stop",
+    "length",
+    "tool_calls",
+    "content_filter"
+   ],
+   "type": "string"
+  },
+  "ImageEditMultipartRequest": {
+   "additionalProperties": true,
+   "description": "Multipart form of an image edit (OpenAI-compatible).",
+   "properties": {
+    "dry_run": {
+     "default": false,
+     "description": "When `true`, validate and price the request without executing or charging it. The response is a `Quote` object.",
+     "type": "boolean"
+    },
+    "image": {
+     "description": "Source image file(s). Repeat the field for several images.",
+     "oneOf": [
+      {
+       "format": "binary",
+       "type": "string"
+      },
+      {
+       "items": {
+        "format": "binary",
+        "type": "string"
+       },
+       "type": "array"
+      }
+     ]
+    },
+    "mask": {
+     "description": "Mask image file.",
+     "format": "binary",
+     "type": "string"
+    },
+    "max_cost": {
+     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+     "examples": [
+      "0.5000"
+     ],
+     "pattern": "^\\d{1,7}(\\.\\d{1,4})?$",
+     "type": "string"
+    },
+    "model": {
+     "description": "Model ID as listed by `GET /v1/models`.",
+     "examples": [
+      "<image-edit-model-id>"
+     ],
+     "type": "string"
+    },
+    "n": {
+     "default": 1,
+     "maximum": 10,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "prompt": {
+     "description": "Text prompt.",
+     "type": "string"
+    },
+    "response_format": {
+     "enum": [
+      "url",
+      "b64_json"
+     ],
+     "type": "string"
+    },
+    "size": {
+     "type": "string"
+    },
+    "user": {
+     "description": "Stable identifier of your end user. Used for per-end-user abuse limiting and accountability.",
+     "maxLength": 256,
+     "type": "string"
+    }
+   },
+   "required": [
+    "model",
+    "prompt",
+    "image"
+   ],
+   "type": "object"
+  },
+  "ImageEditRequest": {
+   "additionalProperties": true,
+   "description": "JSON form of an image edit. Model-specific parameters from the model `input_schema` may be sent as additional top-level fields. Models whose generation time exceeds the synchronous limit are only available through `POST /v1/tasks`.",
+   "properties": {
+    "dry_run": {
+     "default": false,
+     "description": "When `true`, validate and price the request without executing or charging it. The response is a `Quote` object.",
+     "type": "boolean"
+    },
+    "image": {
+     "description": "Source image(s).",
+     "oneOf": [
+      {
+       "description": "HTTPS URL, `data:` URI or a file URL from `POST /v1/files`.",
+       "type": "string"
+      },
+      {
+       "items": {
+        "description": "HTTPS URL, `data:` URI or a file URL from `POST /v1/files`.",
+        "type": "string"
+       },
+       "minItems": 1,
+       "type": "array"
+      }
+     ]
+    },
+    "mask": {
+     "description": "Mask image. HTTPS URL, `data:` URI or a file URL from `POST /v1/files`.",
+     "type": "string"
+    },
+    "max_cost": {
+     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+     "examples": [
+      "0.5000"
+     ],
+     "pattern": "^\\d{1,7}(\\.\\d{1,4})?$",
+     "type": "string"
+    },
+    "model": {
+     "description": "Model ID as listed by `GET /v1/models`.",
+     "examples": [
+      "<image-edit-model-id>"
+     ],
+     "type": "string"
+    },
+    "n": {
+     "default": 1,
+     "description": "Number of images.",
+     "maximum": 10,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "prompt": {
+     "description": "Text prompt.",
+     "maxLength": 32000,
+     "type": "string"
+    },
+    "response_format": {
+     "default": "url",
+     "description": "URLs point to the platform CDN and expire with the result retention period.",
+     "enum": [
+      "url",
+      "b64_json"
+     ],
+     "type": "string"
+    },
+    "size": {
+     "description": "Output size: a value of the model `input_schema` `size`, or `WIDTHxHEIGHT` (e.g. `1024x1024`). For a model whose sizes are resolution tiers (`1K`, `2K`…), `WIDTHxHEIGHT` selects the tier nearest in pixel area (within a factor of two) and the closest `aspect_ratio` (within 2 %); `auto` is the model default. Anything else returns `400 invalid_parameter`.",
+     "type": "string"
+    },
+    "user": {
+     "description": "Stable identifier of your end user. Used for per-end-user abuse limiting and accountability.",
+     "maxLength": 256,
+     "type": "string"
+    }
+   },
+   "required": [
+    "model",
+    "prompt",
+    "image"
+   ],
+   "type": "object"
+  },
+  "ImageGenerationRequest": {
+   "additionalProperties": true,
+   "description": "Model-specific parameters from the model `input_schema` may be sent as additional top-level fields. Models whose generation time exceeds the synchronous limit are only available through `POST /v1/tasks`.",
+   "properties": {
+    "dry_run": {
+     "default": false,
+     "description": "When `true`, validate and price the request without executing or charging it. The response is a `Quote` object.",
+     "type": "boolean"
+    },
+    "max_cost": {
+     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+     "examples": [
+      "0.5000"
+     ],
+     "pattern": "^\\d{1,7}(\\.\\d{1,4})?$",
+     "type": "string"
+    },
+    "model": {
+     "description": "Model ID as listed by `GET /v1/models`.",
+     "examples": [
+      "seedream-5-5"
+     ],
+     "type": "string"
+    },
+    "n": {
+     "default": 1,
+     "description": "Number of images.",
+     "maximum": 10,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "prompt": {
+     "description": "Text prompt.",
+     "maxLength": 32000,
+     "type": "string"
+    },
+    "response_format": {
+     "default": "url",
+     "description": "URLs point to the platform CDN and expire with the result retention period.",
+     "enum": [
+      "url",
+      "b64_json"
+     ],
+     "type": "string"
+    },
+    "size": {
+     "description": "Output size: a value of the model `input_schema` `size`, or `WIDTHxHEIGHT` (e.g. `1024x1024`). For a model whose sizes are resolution tiers (`1K`, `2K`…), `WIDTHxHEIGHT` selects the tier nearest in pixel area (within a factor of two) and the closest `aspect_ratio` (within 2 %); `auto` is the model default. Anything else returns `400 invalid_parameter`.",
+     "type": "string"
+    },
+    "user": {
+     "description": "Stable identifier of your end user. Used for per-end-user abuse limiting and accountability.",
+     "maxLength": 256,
+     "type": "string"
+    }
+   },
+   "required": [
+    "model",
+    "prompt"
+   ],
+   "type": "object"
+  },
+  "ImagesResponse": {
+   "description": "Always the OpenAI image shape; never a task object.",
+   "properties": {
+    "cost": {
+     "$ref": "#/components/schemas/Money",
+     "description": "Final charge for this request."
+    },
+    "created": {
+     "description": "Creation time. Unix time in seconds.",
+     "examples": [
+      1797000000
+     ],
+     "format": "int64",
+     "type": "integer"
+    },
+    "currency": {
+     "$ref": "#/components/schemas/Currency"
+    },
+    "data": {
+     "items": {
+      "properties": {
+       "b64_json": {
+        "type": "string"
+       },
+       "revised_prompt": {
+        "type": "string"
+       },
+       "url": {
+        "description": "Platform CDN URL.",
+        "format": "uri",
+        "type": "string"
+       }
+      },
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "usage": {
+     "$ref": "#/components/schemas/Usage"
+    }
+   },
+   "required": [
+    "created",
+    "data",
+    "cost",
+    "currency"
+   ],
+   "type": "object"
+  },
+  "Message": {
+   "properties": {
+    "content": {
+     "items": {
+      "$ref": "#/components/schemas/MessageContentBlock"
+     },
+     "type": "array"
+    },
+    "id": {
+     "description": "Platform request ID (`req_…`).",
+     "type": "string"
+    },
+    "model": {
+     "description": "Model ID as listed by `GET /v1/models`.",
+     "examples": [
+      "seed-2-1-turbo"
+     ],
+     "type": "string"
+    },
+    "role": {
+     "enum": [
+      "assistant"
+     ],
+     "type": "string"
+    },
+    "stop_reason": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/MessageStopReason"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "stop_sequence": {
+     "description": "Always `null`: generation that stops at a stop sequence reports `end_turn`.",
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "type": {
+     "enum": [
+      "message"
+     ],
+     "type": "string"
+    },
+    "usage": {
+     "$ref": "#/components/schemas/MessageUsage"
+    }
+   },
+   "required": [
+    "id",
+    "type",
+    "role",
+    "model",
+    "content",
+    "stop_reason",
+    "stop_sequence",
+    "usage"
+   ],
+   "type": "object"
+  },
+  "MessageContentBlock": {
+   "oneOf": [
+    {
+     "$ref": "#/components/schemas/MessageTextBlock"
+    },
+    {
+     "$ref": "#/components/schemas/MessageToolUseBlock"
+    }
+   ]
+  },
+  "MessageContentBlockDeltaEvent": {
+   "properties": {
+    "delta": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/MessageTextDelta"
+      },
+      {
+       "$ref": "#/components/schemas/MessageInputJSONDelta"
+      }
+     ]
+    },
+    "index": {
+     "type": "integer"
+    },
+    "type": {
+     "enum": [
+      "content_block_delta"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "index",
+    "delta"
+   ],
+   "type": "object"
+  },
+  "MessageContentBlockParam": {
+   "description": "`text` and `image` blocks; `tool_use` blocks in assistant turns and `tool_result` blocks in user turns. `thinking` blocks sent back are skipped; `cache_control` is accepted and ignored.",
+   "oneOf": [
+    {
+     "$ref": "#/components/schemas/MessageTextBlockParam"
+    },
+    {
+     "$ref": "#/components/schemas/MessageImageBlockParam"
+    },
+    {
+     "$ref": "#/components/schemas/MessageToolUseBlock"
+    },
+    {
+     "$ref": "#/components/schemas/MessageToolResultBlockParam"
+    }
+   ]
+  },
+  "MessageContentBlockStartEvent": {
+   "properties": {
+    "content_block": {
+     "$ref": "#/components/schemas/MessageContentBlock"
+    },
+    "index": {
+     "type": "integer"
+    },
+    "type": {
+     "enum": [
+      "content_block_start"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "index",
+    "content_block"
+   ],
+   "type": "object"
+  },
+  "MessageContentBlockStopEvent": {
+   "properties": {
+    "index": {
+     "type": "integer"
+    },
+    "type": {
+     "enum": [
+      "content_block_stop"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "index"
+   ],
+   "type": "object"
+  },
+  "MessageCreateRequest": {
+   "additionalProperties": true,
+   "description": "Anthropic-compatible request. `thinking` sets the reasoning effort of models that support it (the reasoning text is not returned). Typed server tools, `container` and `mcp_servers` return `400 unsupported_parameter`; other unknown top-level fields are ignored.",
+   "properties": {
+    "dry_run": {
+     "default": false,
+     "description": "When `true`, validate and price the request without executing or charging it. The response is a `Quote` object.",
+     "type": "boolean"
+    },
+    "max_cost": {
+     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+     "examples": [
+      "0.5000"
+     ],
+     "pattern": "^\\d{1,7}(\\.\\d{1,4})?$",
+     "type": "string"
+    },
+    "max_tokens": {
+     "description": "Maximum output tokens. The authorization is sized on it.",
+     "minimum": 1,
+     "type": "integer"
+    },
+    "messages": {
+     "items": {
+      "$ref": "#/components/schemas/MessageParam"
+     },
+     "maxItems": 2000,
+     "minItems": 1,
+     "type": "array"
+    },
+    "metadata": {
+     "properties": {
+      "user_id": {
+       "description": "Stable identifier of your end user, used like `user` on the other endpoints.",
+       "maxLength": 256,
+       "type": "string"
+      }
+     },
+     "type": "object"
+    },
+    "model": {
+     "description": "Model ID of a chat model as listed by `GET /v1/models`.",
+     "examples": [
+      "seed-2-1-turbo"
+     ],
+     "type": "string"
+    },
+    "stop_sequences": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 4,
+     "type": "array"
+    },
+    "stream": {
+     "default": false,
+     "description": "Stream the response as server-sent events.",
+     "type": "boolean"
+    },
+    "system": {
+     "description": "System prompt, as text or text blocks.",
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "items": {
+        "$ref": "#/components/schemas/MessageTextBlockParam"
+       },
+       "type": "array"
+      }
+     ]
+    },
+    "temperature": {
+     "maximum": 1,
+     "minimum": 0,
+     "type": "number"
+    },
+    "thinking": {
+     "properties": {
+      "budget_tokens": {
+       "description": "Below 2048 maps to `low`, from 8192 to `high`, otherwise `medium` reasoning effort.",
+       "minimum": 1,
+       "type": "integer"
+      },
+      "type": {
+       "enum": [
+        "enabled",
+        "adaptive",
+        "disabled"
+       ],
+       "type": "string"
+      }
+     },
+     "required": [
+      "type"
+     ],
+     "type": "object"
+    },
+    "tool_choice": {
+     "$ref": "#/components/schemas/MessageToolChoice"
+    },
+    "tools": {
+     "items": {
+      "$ref": "#/components/schemas/MessageTool"
+     },
+     "type": "array"
+    },
+    "top_k": {
+     "description": "Only for models that support it; otherwise `400 unsupported_parameter`.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "top_p": {
+     "maximum": 1,
+     "minimum": 0,
+     "type": "number"
+    }
+   },
+   "required": [
+    "model",
+    "max_tokens",
+    "messages"
+   ],
+   "type": "object"
+  },
+  "MessageDeltaEvent": {
+   "properties": {
+    "delta": {
+     "properties": {
+      "stop_reason": {
+       "anyOf": [
+        {
+         "$ref": "#/components/schemas/MessageStopReason"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "stop_sequence": {
+       "type": [
+        "string",
+        "null"
+       ]
+      }
+     },
+     "required": [
+      "stop_reason",
+      "stop_sequence"
+     ],
+     "type": "object"
+    },
+    "type": {
+     "enum": [
+      "message_delta"
+     ],
+     "type": "string"
+    },
+    "usage": {
+     "$ref": "#/components/schemas/MessageUsage"
+    }
+   },
+   "required": [
+    "type",
+    "delta",
+    "usage"
+   ],
+   "type": "object"
+  },
+  "MessageErrorResponse": {
+   "description": "Error envelope of `/v1/messages`, also sent as the `error` event of a failed stream.",
+   "properties": {
+    "error": {
+     "properties": {
+      "code": {
+       "$ref": "#/components/schemas/ErrorCode"
+      },
+      "message": {
+       "description": "Same text as `message` of the platform error object.",
+       "maxLength": 500,
+       "type": "string"
+      },
+      "param": {
+       "description": "Name of the offending request parameter, when it can be determined.",
+       "type": "string"
+      },
+      "type": {
+       "$ref": "#/components/schemas/MessageErrorType"
+      }
+     },
+     "required": [
+      "type",
+      "code",
+      "message"
+     ],
+     "type": "object"
+    },
+    "request_id": {
+     "description": "Request ID (`req_` + UUIDv7).",
+     "examples": [
+      "req_0193f3a1c7e87b3e9d0a5c2f4b6d8e1a"
+     ],
+     "pattern": "^req_[0-9A-Za-z]{22,36}$",
+     "type": "string"
+    },
+    "type": {
+     "enum": [
+      "error"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "error",
+    "request_id"
+   ],
+   "type": "object"
+  },
+  "MessageErrorType": {
+   "description": "Anthropic error class of a platform error.",
+   "enum": [
+    "invalid_request_error",
+    "authentication_error",
+    "billing_error",
+    "permission_error",
+    "not_found_error",
+    "rate_limit_error",
+    "api_error",
+    "overloaded_error",
+    "timeout_error"
+   ],
+   "type": "string"
+  },
+  "MessageImageBlockParam": {
+   "properties": {
+    "source": {
+     "properties": {
+      "data": {
+       "description": "Base64 image bytes, with `type` `base64`.",
+       "type": "string"
+      },
+      "media_type": {
+       "enum": [
+        "image/jpeg",
+        "image/png",
+        "image/gif",
+        "image/webp"
+       ],
+       "type": "string"
+      },
+      "type": {
+       "enum": [
+        "base64",
+        "url"
+       ],
+       "type": "string"
+      },
+      "url": {
+       "description": "Image URL, with `type` `url`. The platform fetches it.",
+       "format": "uri",
+       "type": "string"
+      }
+     },
+     "required": [
+      "type"
+     ],
+     "type": "object"
+    },
+    "type": {
+     "enum": [
+      "image"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "source"
+   ],
+   "type": "object"
+  },
+  "MessageInputJSONDelta": {
+   "properties": {
+    "partial_json": {
+     "type": "string"
+    },
+    "type": {
+     "enum": [
+      "input_json_delta"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "partial_json"
+   ],
+   "type": "object"
+  },
+  "MessageParam": {
+   "properties": {
+    "content": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "items": {
+        "$ref": "#/components/schemas/MessageContentBlockParam"
+       },
+       "maxItems": 100,
+       "type": "array"
+      }
+     ]
+    },
+    "role": {
+     "enum": [
+      "user",
+      "assistant"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "role",
+    "content"
+   ],
+   "type": "object"
+  },
+  "MessagePingEvent": {
+   "properties": {
+    "type": {
+     "enum": [
+      "ping"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object"
+  },
+  "MessageStartEvent": {
+   "properties": {
+    "message": {
+     "$ref": "#/components/schemas/Message"
+    },
+    "type": {
+     "enum": [
+      "message_start"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "message"
+   ],
+   "type": "object"
+  },
+  "MessageStopEvent": {
+   "properties": {
+    "type": {
+     "enum": [
+      "message_stop"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object"
+  },
+  "MessageStopReason": {
+   "description": "`max_tokens` is also used when the output was cut at the authorized token cap.",
+   "enum": [
+    "end_turn",
+    "max_tokens",
+    "tool_use",
+    "refusal"
+   ],
+   "type": "string"
+  },
+  "MessageStreamEvent": {
+   "description": "One SSE event of a streamed message; the SSE `event:` name equals `type`.",
+   "oneOf": [
+    {
+     "$ref": "#/components/schemas/MessageStartEvent"
+    },
+    {
+     "$ref": "#/components/schemas/MessageContentBlockStartEvent"
+    },
+    {
+     "$ref": "#/components/schemas/MessageContentBlockDeltaEvent"
+    },
+    {
+     "$ref": "#/components/schemas/MessageContentBlockStopEvent"
+    },
+    {
+     "$ref": "#/components/schemas/MessageDeltaEvent"
+    },
+    {
+     "$ref": "#/components/schemas/MessageStopEvent"
+    },
+    {
+     "$ref": "#/components/schemas/MessagePingEvent"
+    },
+    {
+     "$ref": "#/components/schemas/MessageErrorResponse"
+    }
+   ]
+  },
+  "MessageTextBlock": {
+   "properties": {
+    "text": {
+     "type": "string"
+    },
+    "type": {
+     "enum": [
+      "text"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "text"
+   ],
+   "type": "object"
+  },
+  "MessageTextBlockParam": {
+   "properties": {
+    "text": {
+     "type": "string"
+    },
+    "type": {
+     "enum": [
+      "text"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "text"
+   ],
+   "type": "object"
+  },
+  "MessageTextDelta": {
+   "properties": {
+    "text": {
+     "type": "string"
+    },
+    "type": {
+     "enum": [
+      "text_delta"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "text"
+   ],
+   "type": "object"
+  },
+  "MessageTool": {
+   "description": "A client tool. Typed server tools are not supported.",
+   "properties": {
+    "description": {
+     "type": "string"
+    },
+    "input_schema": {
+     "additionalProperties": true,
+     "description": "JSON Schema of the tool input.",
+     "type": "object"
+    },
+    "name": {
+     "maxLength": 128,
+     "type": "string"
+    }
+   },
+   "required": [
+    "name",
+    "input_schema"
+   ],
+   "type": "object"
+  },
+  "MessageToolChoice": {
+   "properties": {
+    "disable_parallel_tool_use": {
+     "type": "boolean"
+    },
+    "name": {
+     "description": "Tool to call, with `type` `tool`.",
+     "type": "string"
+    },
+    "type": {
+     "enum": [
+      "auto",
+      "any",
+      "tool",
+      "none"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object"
+  },
+  "MessageToolResultBlockParam": {
+   "properties": {
+    "content": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "items": {
+        "$ref": "#/components/schemas/MessageTextBlockParam"
+       },
+       "type": "array"
+      }
+     ]
+    },
+    "is_error": {
+     "type": "boolean"
+    },
+    "tool_use_id": {
+     "description": "`id` of the `tool_use` block this result answers.",
+     "type": "string"
+    },
+    "type": {
+     "enum": [
+      "tool_result"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "tool_use_id"
+   ],
+   "type": "object"
+  },
+  "MessageToolUseBlock": {
+   "properties": {
+    "id": {
+     "description": "Tool call ID issued by the platform; send it back as `tool_use_id`.",
+     "type": "string"
+    },
+    "input": {
+     "additionalProperties": true,
+     "type": "object"
+    },
+    "name": {
+     "type": "string"
+    },
+    "type": {
+     "enum": [
+      "tool_use"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "id",
+    "name",
+    "input"
+   ],
+   "type": "object"
+  },
+  "MessageUsage": {
+   "description": "Token usage as billed, plus the charge (`cost` and `currency`, always present except in `message_start`, which carries the estimated `input_tokens` and `0` output tokens). The final figures of a stream arrive in `message_delta`.",
+   "properties": {
+    "cache_creation_input_tokens": {
+     "type": "integer"
+    },
+    "cache_read_input_tokens": {
+     "type": "integer"
+    },
+    "cost": {
+     "$ref": "#/components/schemas/Money",
+     "description": "Final charge for this request."
+    },
+    "currency": {
+     "$ref": "#/components/schemas/Currency"
+    },
+    "input_tokens": {
+     "description": "Input tokens that were neither read from nor written to the prompt cache.",
+     "type": "integer"
+    },
+    "output_tokens": {
+     "description": "Output tokens, reasoning included.",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "input_tokens",
+    "output_tokens"
+   ],
+   "type": "object"
+  },
+  "Metadata": {
+   "additionalProperties": {
+    "maxLength": 512,
+    "type": "string"
+   },
+   "description": "Up to 16 string key-value pairs, returned unchanged.",
+   "maxProperties": 16,
+   "propertyNames": {
+    "maxLength": 64
+   },
+   "type": "object"
+  },
+  "Meter": {
+   "description": "Billing unit.",
+   "enum": [
+    "token_in",
+    "token_out",
+    "token_cached_read",
+    "token_cached_write",
+    "token_reasoning",
+    "image",
+    "megapixel",
+    "step",
+    "output_second",
+    "input_second",
+    "char",
+    "audio_minute",
+    "request"
+   ],
+   "type": "string"
+  },
+  "Modality": {
+   "enum": [
+    "text",
+    "image",
+    "video",
+    "audio",
+    "embedding"
+   ],
+   "type": "string"
+  },
+  "Model": {
+   "properties": {
+    "created_at": {
+     "description": "Time the model was listed. Unix time in seconds.",
+     "examples": [
+      1797000000
+     ],
+     "format": "int64",
+     "type": "integer"
+    },
+    "description": {
+     "description": "Localised description (see the `locale` parameter).",
+     "type": "string"
+    },
+    "display_name": {
+     "type": "string"
+    },
+    "endpoint": {
+     "description": "API path used to call this model.",
+     "examples": [
+      "/v1/tasks"
+     ],
+     "type": "string"
+    },
+    "id": {
+     "description": "Model ID as listed by `GET /v1/models`.",
+     "examples": [
+      "seedance-2-5"
+     ],
+     "type": "string"
+    },
+    "modality": {
+     "$ref": "#/components/schemas/Modality"
+    },
+    "mode": {
+     "description": "`async` models are called through `POST /v1/tasks`.",
+     "enum": [
+      "sync",
+      "async"
+     ],
+     "type": "string"
+    },
+    "object": {
+     "enum": [
+      "model"
+     ],
+     "type": "string"
+    },
+    "pricing": {
+     "$ref": "#/components/schemas/ModelPricing"
+    },
+    "status": {
+     "enum": [
+      "active",
+      "deprecated"
+     ],
+     "type": "string"
+    },
+    "tags": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "task_types": {
+     "examples": [
+      [
+       "text-to-video",
+       "image-to-video"
+      ]
+     ],
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "vendor": {
+     "description": "Organization that developed the model. Omitted when not shown for this model.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "object",
+    "display_name",
+    "modality",
+    "task_types",
+    "mode",
+    "endpoint",
+    "status",
+    "tags",
+    "description",
+    "pricing",
+    "created_at"
+   ],
+   "type": "object"
+  },
+  "ModelDetail": {
+   "description": "Model with its parameter schema and examples.",
+   "properties": {
+    "created_at": {
+     "description": "Time the model was listed. Unix time in seconds.",
+     "examples": [
+      1797000000
+     ],
+     "format": "int64",
+     "type": "integer"
+    },
+    "description": {
+     "description": "Localised description (see the `locale` parameter).",
+     "type": "string"
+    },
+    "display_name": {
+     "type": "string"
+    },
+    "endpoint": {
+     "description": "API path used to call this model.",
+     "examples": [
+      "/v1/tasks"
+     ],
+     "type": "string"
+    },
+    "examples": {
+     "items": {
+      "$ref": "#/components/schemas/ModelExample"
+     },
+     "type": "array"
+    },
+    "id": {
+     "description": "Model ID as listed by `GET /v1/models`.",
+     "examples": [
+      "seedance-2-5"
+     ],
+     "type": "string"
+    },
+    "input_schema": {
+     "additionalProperties": true,
+     "description": "JSON Schema (2020-12) of the request input, with `x-ui` hints. For `/v1/tasks` models it describes `input`; for OpenAI-shaped endpoints it describes the request body.",
+     "type": "object"
+    },
+    "modality": {
+     "$ref": "#/components/schemas/Modality"
+    },
+    "mode": {
+     "description": "`async` models are called through `POST /v1/tasks`.",
+     "enum": [
+      "sync",
+      "async"
+     ],
+     "type": "string"
+    },
+    "object": {
+     "enum": [
+      "model"
+     ],
+     "type": "string"
+    },
+    "output_schema": {
+     "additionalProperties": true,
+     "description": "JSON Schema (2020-12) of the result.",
+     "type": "object"
+    },
+    "pricing": {
+     "$ref": "#/components/schemas/ModelPricing"
+    },
+    "status": {
+     "enum": [
+      "active",
+      "deprecated"
+     ],
+     "type": "string"
+    },
+    "tags": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "task_types": {
+     "examples": [
+      [
+       "text-to-video",
+       "image-to-video"
+      ]
+     ],
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "vendor": {
+     "description": "Organization that developed the model. Omitted when not shown for this model.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "object",
+    "display_name",
+    "modality",
+    "task_types",
+    "mode",
+    "endpoint",
+    "status",
+    "tags",
+    "description",
+    "pricing",
+    "created_at",
+    "input_schema",
+    "output_schema",
+    "examples"
+   ],
+   "type": "object"
+  },
+  "ModelExample": {
+   "properties": {
+    "input": {
+     "additionalProperties": true,
+     "type": "object"
+    },
+    "output_preview": {
+     "additionalProperties": true,
+     "type": "object"
+    },
+    "title": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "title",
+    "input"
+   ],
+   "type": "object"
+  },
+  "ModelList": {
+   "properties": {
+    "data": {
+     "items": {
+      "$ref": "#/components/schemas/Model"
+     },
+     "type": "array"
+    },
+    "object": {
+     "enum": [
+      "list"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "object",
+    "data"
+   ],
+   "type": "object"
+  },
+  "ModelPricing": {
+   "description": "Anonymous requests see public prices; authenticated requests see the prices that apply to the calling account.",
+   "properties": {
+    "currency": {
+     "$ref": "#/components/schemas/Currency"
+    },
+    "items": {
+     "items": {
+      "$ref": "#/components/schemas/PriceItem"
+     },
+     "type": "array"
+    },
+    "min_charge": {
+     "$ref": "#/components/schemas/Money",
+     "description": "Minimum charge per request, when set."
+    },
+    "starting_price": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/PriceItem"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "The price a catalogue leads with (\"from\"), one of `items`. The cheapest line of what the model produces, on the first such meter (output seconds, images, input tokens); never a surcharge that no request pays alone (`input_second`, cached-token lines, labeled lines such as a per-input-image fee) nor a line only some requests take (a condition reading `\"true\"` or a range), unless the model has no other line. Lines with a `reference` are compared by it. `null` for `quote` pricing."
+    },
+    "type": {
+     "description": "`rates`: deterministic prices listed in `items`. `quote`: the charge depends on actual consumption; use `dry_run` to obtain a conservative estimate.",
+     "enum": [
+      "rates",
+      "quote"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "currency",
+    "type",
+    "starting_price",
+    "items"
+   ],
+   "type": "object"
+  },
+  "Money": {
+   "description": "US dollar amount (a cost, balance or limit) as a decimal string with exactly 4 decimal places. Never a float. Charges are rounded up once to $0.0001. Catalogue unit prices are not `Money`; they have 4 to 9 decimal places.",
+   "examples": [
+    "0.6000"
+   ],
+   "pattern": "^-?\\d+\\.\\d{4}$",
+   "type": "string"
+  },
+  "NewAccountDailyLimit": {
+   "description": "The daily spend limit of a new account (requests above it return 402 `spend_limit_exceeded`).",
+   "properties": {
+    "limit": {
+     "$ref": "#/components/schemas/Money",
+     "description": "Most the account may spend per UTC day while the limit applies."
+    },
+    "remaining": {
+     "$ref": "#/components/schemas/Money",
+     "description": "What can still be spent today."
+    },
+    "resets_at": {
+     "description": "Next 00:00 UTC, when the day's spend starts again from zero. Unix time in seconds.",
+     "examples": [
+      1797033600
+     ],
+     "format": "int64",
+     "type": "integer"
+    },
+    "spent_today": {
+     "$ref": "#/components/schemas/Money",
+     "description": "Spend counted against it today (UTC), requests in flight included."
+    },
+    "window_ends_at": {
+     "description": "When the limit stops applying. Unix time in seconds.",
+     "examples": [
+      1797465600
+     ],
+     "format": "int64",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "limit",
+    "spent_today",
+    "remaining",
+    "resets_at",
+    "window_ends_at"
+   ],
+   "type": "object"
+  },
+  "PriceItem": {
+   "properties": {
+    "conditions": {
+     "additionalProperties": true,
+     "description": "What this price applies to, e.g. `{\"resolution\": \"720p\"}`: every pair must hold. A value `a|b` lists alternatives. `true` / `false` on a list parameter means the request sends at least one item / none: a Seedance output second costs less with a reference video (`{\"reference_videos\": \"true\"}`). Comparisons such as `>30,<=60` (all must hold) are a range of a property the gateway measures on the uploaded media rather than a parameter: `video_fps`, the frame rate of the source video, which doubles a video upscale above 30 fps. Lines come in pricing order: of the lines of one `meter` and `label`, the first whose conditions all hold is the price, so a client that does not know a key gets the line without it. Absent when the price applies to all inputs.",
+     "type": "object"
+    },
+    "label": {
+     "description": "Stable machine identifier that tells two lines of the same `meter` apart, never prose; clients show their own localised wording for it. `input_image` is charged per input image (not per generated image). Absent on ordinary lines.",
+     "examples": [
+      "input_image"
+     ],
+     "type": "string"
+    },
+    "meter": {
+     "$ref": "#/components/schemas/Meter"
+    },
+    "per": {
+     "description": "Quantity of `meter` units the price is quoted for (e.g. `1000000` for tokens, `1` for images or seconds).",
+     "minimum": 1,
+     "type": "integer"
+    },
+    "price": {
+     "description": "Price in USD for `per` units, as an exact decimal string (at least 4 and up to 9 decimal places, never rounded per line). The per-request charge sums the lines and is rounded up once to $0.0001.",
+     "pattern": "^\\d+(\\.\\d{1,9})?$",
+     "type": "string"
+    },
+    "reference": {
+     "description": "The same price restated in a unit people know, for display only. A video model billed by output tokens shows here what one second of video costs at the line's conditions (tokens of a second × the token price). The charge is always the `meter` quantity × `price`; the reference is approximate, since the actual tokens depend on the output's frame size and frame count. Absent on most lines.",
+     "properties": {
+      "meter": {
+       "$ref": "#/components/schemas/Meter"
+      },
+      "price": {
+       "description": "Price in USD for one `meter` unit, exact decimal string like `price`.",
+       "pattern": "^\\d+(\\.\\d{1,9})?$",
+       "type": "string"
+      }
+     },
+     "required": [
+      "meter",
+      "price"
+     ],
+     "type": "object"
+    }
+   },
+   "required": [
+    "meter",
+    "per",
+    "price"
+   ],
+   "type": "object"
+  },
+  "Quote": {
+   "description": "Returned instead of the normal response when `dry_run` is `true`. Nothing is executed or charged.",
+   "properties": {
+    "charge_basis": {
+     "description": "How the final charge is computed: always `actual_usage` — the price of what the model actually consumed and produced, not this estimate.",
+     "enum": [
+      "actual_usage"
+     ],
+     "type": "string"
+    },
+    "cost_estimate": {
+     "$ref": "#/components/schemas/Money",
+     "description": "The conservative estimate of this request, sized from the request; not a cap. The final charge follows the actual usage (tokens, images, output seconds … the model really produced) and is usually lower; it can be higher when the model used more than estimated, unless `max_cost` is set, which the charge never exceeds."
+    },
+    "currency": {
+     "$ref": "#/components/schemas/Currency"
+    },
+    "max_cost": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/Money"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "The `max_cost` of the request (body member or `X-Max-Cost` header); `null` when none was set."
+    },
+    "object": {
+     "enum": [
+      "quote"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "object",
+    "cost_estimate",
+    "currency",
+    "charge_basis",
+    "max_cost"
+   ],
+   "type": "object"
+  },
+  "Response": {
+   "properties": {
+    "created_at": {
+     "description": "Creation time. Unix time in seconds.",
+     "examples": [
+      1797000000
+     ],
+     "format": "int64",
+     "type": "integer"
+    },
+    "error": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/ResponseError"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "id": {
+     "description": "Platform request ID (`req_…`).",
+     "type": "string"
+    },
+    "incomplete_details": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/ResponseIncompleteDetails"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "instructions": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "max_output_tokens": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "metadata": {
+     "$ref": "#/components/schemas/Metadata"
+    },
+    "model": {
+     "description": "Model ID as listed by `GET /v1/models`.",
+     "examples": [
+      "seed-2-1-turbo"
+     ],
+     "type": "string"
+    },
+    "object": {
+     "enum": [
+      "response"
+     ],
+     "type": "string"
+    },
+    "output": {
+     "items": {
+      "$ref": "#/components/schemas/ResponseOutputItem"
+     },
+     "type": "array"
+    },
+    "parallel_tool_calls": {
+     "type": "boolean"
+    },
+    "status": {
+     "$ref": "#/components/schemas/ResponseStatus"
+    },
+    "store": {
+     "description": "Always `false`.",
+     "type": "boolean"
+    },
+    "temperature": {
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "tool_choice": {
+     "oneOf": [
+      {
+       "enum": [
+        "none",
+        "auto",
+        "required"
+       ],
+       "type": "string"
+      },
+      {
+       "properties": {
+        "name": {
+         "type": "string"
+        },
+        "type": {
+         "enum": [
+          "function"
+         ],
+         "type": "string"
+        }
+       },
+       "required": [
+        "type",
+        "name"
+       ],
+       "type": "object"
+      }
+     ]
+    },
+    "tools": {
+     "items": {
+      "$ref": "#/components/schemas/ResponseFunctionTool"
+     },
+     "type": "array"
+    },
+    "top_p": {
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "usage": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/ResponseUsage"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "`null` until the response is finished."
+    }
+   },
+   "required": [
+    "id",
+    "object",
+    "created_at",
+    "status",
+    "error",
+    "incomplete_details",
+    "instructions",
+    "max_output_tokens",
+    "model",
+    "output",
+    "parallel_tool_calls",
+    "temperature",
+    "top_p",
+    "tool_choice",
+    "tools",
+    "metadata",
+    "store",
+    "usage"
+   ],
+   "type": "object"
+  },
+  "ResponseContentPartEvent": {
+   "properties": {
+    "content_index": {
+     "type": "integer"
+    },
+    "item_id": {
+     "type": "string"
+    },
+    "output_index": {
+     "type": "integer"
+    },
+    "part": {
+     "$ref": "#/components/schemas/ResponseOutputText"
+    },
+    "sequence_number": {
+     "type": "integer"
+    },
+    "type": {
+     "enum": [
+      "response.content_part.added",
+      "response.content_part.done"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "sequence_number",
+    "item_id",
+    "output_index",
+    "content_index",
+    "part"
+   ],
+   "type": "object"
+  },
+  "ResponseCreateRequest": {
+   "additionalProperties": true,
+   "description": "OpenAI Responses-compatible request. Built-in tools, `previous_response_id`, `conversation`, `background`, `prompt` and `store: true` return `400 unsupported_parameter`; other unknown top-level fields are ignored.",
+   "properties": {
+    "dry_run": {
+     "default": false,
+     "description": "When `true`, validate and price the request without executing or charging it. The response is a `Quote` object.",
+     "type": "boolean"
+    },
+    "include": {
+     "description": "Accepted for compatibility and ignored.",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "input": {
+     "description": "A user message as text, or the conversation as items.",
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "items": {
+        "$ref": "#/components/schemas/ResponseInputItem"
+       },
+       "maxItems": 2000,
+       "minItems": 1,
+       "type": "array"
+      }
+     ]
+    },
+    "instructions": {
+     "description": "System instructions, placed before `input`.",
+     "type": "string"
+    },
+    "max_cost": {
+     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+     "examples": [
+      "0.5000"
+     ],
+     "pattern": "^\\d{1,7}(\\.\\d{1,4})?$",
+     "type": "string"
+    },
+    "max_output_tokens": {
+     "description": "Maximum output tokens. When omitted the cap is chosen as for `max_tokens` of chat completions.",
+     "minimum": 1,
+     "type": "integer"
+    },
+    "metadata": {
+     "$ref": "#/components/schemas/Metadata"
+    },
+    "model": {
+     "description": "Model ID of a chat model as listed by `GET /v1/models`.",
+     "examples": [
+      "seed-2-1-turbo"
+     ],
+     "type": "string"
+    },
+    "parallel_tool_calls": {
+     "type": "boolean"
+    },
+    "reasoning": {
+     "properties": {
+      "effort": {
+       "enum": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+       ],
+       "type": "string"
+      }
+     },
+     "type": "object"
+    },
+    "store": {
+     "description": "Only `false` is accepted: responses are never stored. Omitted means `false`.",
+     "type": "boolean"
+    },
+    "stream": {
+     "default": false,
+     "description": "Stream the response as server-sent events.",
+     "type": "boolean"
+    },
+    "temperature": {
+     "maximum": 2,
+     "minimum": 0,
+     "type": "number"
+    },
+    "text": {
+     "properties": {
+      "format": {
+       "$ref": "#/components/schemas/ResponseTextFormat"
+      }
+     },
+     "type": "object"
+    },
+    "tool_choice": {
+     "oneOf": [
+      {
+       "enum": [
+        "none",
+        "auto",
+        "required"
+       ],
+       "type": "string"
+      },
+      {
+       "properties": {
+        "name": {
+         "type": "string"
+        },
+        "type": {
+         "enum": [
+          "function"
+         ],
+         "type": "string"
+        }
+       },
+       "required": [
+        "type",
+        "name"
+       ],
+       "type": "object"
+      }
+     ]
+    },
+    "tools": {
+     "items": {
+      "$ref": "#/components/schemas/ResponseFunctionTool"
+     },
+     "type": "array"
+    },
+    "top_p": {
+     "maximum": 1,
+     "minimum": 0,
+     "type": "number"
+    },
+    "user": {
+     "description": "Stable identifier of your end user. Used for per-end-user abuse limiting and accountability.",
+     "maxLength": 256,
+     "type": "string"
+    }
+   },
+   "required": [
+    "model",
+    "input"
+   ],
+   "type": "object"
+  },
+  "ResponseError": {
+   "description": "Why a streamed response failed after output had started; the tokens produced so far are charged.",
+   "properties": {
+    "code": {
+     "$ref": "#/components/schemas/ErrorCode"
+    },
+    "message": {
+     "maxLength": 500,
+     "type": "string"
+    }
+   },
+   "required": [
+    "code",
+    "message"
+   ],
+   "type": "object"
+  },
+  "ResponseFunctionCall": {
+   "properties": {
+    "arguments": {
+     "description": "Arguments as a JSON text.",
+     "type": "string"
+    },
+    "call_id": {
+     "description": "Tool call ID issued by the platform; send it back as `call_id` of a `function_call_output`.",
+     "type": "string"
+    },
+    "id": {
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    },
+    "status": {
+     "$ref": "#/components/schemas/ResponseItemStatus"
+    },
+    "type": {
+     "enum": [
+      "function_call"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "id",
+    "call_id",
+    "name",
+    "arguments",
+    "status"
+   ],
+   "type": "object"
+  },
+  "ResponseFunctionCallArgumentsDeltaEvent": {
+   "properties": {
+    "delta": {
+     "type": "string"
+    },
+    "item_id": {
+     "type": "string"
+    },
+    "output_index": {
+     "type": "integer"
+    },
+    "sequence_number": {
+     "type": "integer"
+    },
+    "type": {
+     "enum": [
+      "response.function_call_arguments.delta"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "sequence_number",
+    "item_id",
+    "output_index",
+    "delta"
+   ],
+   "type": "object"
+  },
+  "ResponseFunctionCallArgumentsDoneEvent": {
+   "properties": {
+    "arguments": {
+     "type": "string"
+    },
+    "item_id": {
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    },
+    "output_index": {
+     "type": "integer"
+    },
+    "sequence_number": {
+     "type": "integer"
+    },
+    "type": {
+     "enum": [
+      "response.function_call_arguments.done"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "sequence_number",
+    "item_id",
+    "output_index",
+    "name",
+    "arguments"
+   ],
+   "type": "object"
+  },
+  "ResponseFunctionCallInput": {
+   "properties": {
+    "arguments": {
+     "type": "string"
+    },
+    "call_id": {
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    },
+    "type": {
+     "enum": [
+      "function_call"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "call_id",
+    "name",
+    "arguments"
+   ],
+   "type": "object"
+  },
+  "ResponseFunctionCallOutput": {
+   "properties": {
+    "call_id": {
+     "description": "`call_id` of the function call this output answers.",
+     "type": "string"
+    },
+    "output": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "items": {
+        "$ref": "#/components/schemas/ResponseInputContent"
+       },
+       "type": "array"
+      }
+     ]
+    },
+    "type": {
+     "enum": [
+      "function_call_output"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "call_id",
+    "output"
+   ],
+   "type": "object"
+  },
+  "ResponseFunctionTool": {
+   "properties": {
+    "description": {
+     "type": "string"
+    },
+    "name": {
+     "maxLength": 128,
+     "type": "string"
+    },
+    "parameters": {
+     "additionalProperties": true,
+     "description": "JSON Schema of the arguments.",
+     "type": "object"
+    },
+    "strict": {
+     "type": "boolean"
+    },
+    "type": {
+     "enum": [
+      "function"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "name"
+   ],
+   "type": "object"
+  },
+  "ResponseIncompleteDetails": {
+   "properties": {
+    "reason": {
+     "enum": [
+      "max_output_tokens",
+      "content_filter"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "reason"
+   ],
+   "type": "object"
+  },
+  "ResponseInputContent": {
+   "properties": {
+    "detail": {
+     "enum": [
+      "low",
+      "high",
+      "auto"
+     ],
+     "type": "string"
+    },
+    "image_url": {
+     "description": "Image URL or `data:` URL, with `type` `input_image`.",
+     "type": "string"
+    },
+    "text": {
+     "type": "string"
+    },
+    "type": {
+     "enum": [
+      "input_text",
+      "input_image",
+      "output_text"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object"
+  },
+  "ResponseInputItem": {
+   "description": "Messages, function calls and function call outputs. `reasoning` items are accepted and skipped; `item_reference` items are not supported.",
+   "oneOf": [
+    {
+     "$ref": "#/components/schemas/ResponseInputMessage"
+    },
+    {
+     "$ref": "#/components/schemas/ResponseFunctionCallInput"
+    },
+    {
+     "$ref": "#/components/schemas/ResponseFunctionCallOutput"
+    }
+   ]
+  },
+  "ResponseInputMessage": {
+   "properties": {
+    "content": {
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "items": {
+        "$ref": "#/components/schemas/ResponseInputContent"
+       },
+       "maxItems": 100,
+       "type": "array"
+      }
+     ]
+    },
+    "role": {
+     "enum": [
+      "user",
+      "assistant",
+      "system",
+      "developer"
+     ],
+     "type": "string"
+    },
+    "type": {
+     "enum": [
+      "message"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "role",
+    "content"
+   ],
+   "type": "object"
+  },
+  "ResponseItemStatus": {
+   "enum": [
+    "in_progress",
+    "completed",
+    "incomplete"
+   ],
+   "type": "string"
+  },
+  "ResponseLifecycleEvent": {
+   "properties": {
+    "response": {
+     "$ref": "#/components/schemas/Response"
+    },
+    "sequence_number": {
+     "type": "integer"
+    },
+    "type": {
+     "enum": [
+      "response.created",
+      "response.in_progress",
+      "response.completed",
+      "response.incomplete",
+      "response.failed"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "sequence_number",
+    "response"
+   ],
+   "type": "object"
+  },
+  "ResponseOutputItem": {
+   "oneOf": [
+    {
+     "$ref": "#/components/schemas/ResponseOutputMessage"
+    },
+    {
+     "$ref": "#/components/schemas/ResponseFunctionCall"
+    }
+   ]
+  },
+  "ResponseOutputItemEvent": {
+   "properties": {
+    "item": {
+     "$ref": "#/components/schemas/ResponseOutputItem"
+    },
+    "output_index": {
+     "type": "integer"
+    },
+    "sequence_number": {
+     "type": "integer"
+    },
+    "type": {
+     "enum": [
+      "response.output_item.added",
+      "response.output_item.done"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "sequence_number",
+    "output_index",
+    "item"
+   ],
+   "type": "object"
+  },
+  "ResponseOutputMessage": {
+   "properties": {
+    "content": {
+     "items": {
+      "$ref": "#/components/schemas/ResponseOutputText"
+     },
+     "type": "array"
+    },
+    "id": {
+     "type": "string"
+    },
+    "role": {
+     "enum": [
+      "assistant"
+     ],
+     "type": "string"
+    },
+    "status": {
+     "$ref": "#/components/schemas/ResponseItemStatus"
+    },
+    "type": {
+     "enum": [
+      "message"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "id",
+    "status",
+    "role",
+    "content"
+   ],
+   "type": "object"
+  },
+  "ResponseOutputText": {
+   "properties": {
+    "annotations": {
+     "description": "Always empty.",
+     "items": {
+      "type": "object"
+     },
+     "maxItems": 0,
+     "type": "array"
+    },
+    "text": {
+     "type": "string"
+    },
+    "type": {
+     "enum": [
+      "output_text"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "text",
+    "annotations"
+   ],
+   "type": "object"
+  },
+  "ResponseStatus": {
+   "description": "`incomplete` when the output hit `max_output_tokens` (or the authorized token cap) or was filtered.",
+   "enum": [
+    "in_progress",
+    "completed",
+    "incomplete",
+    "failed"
+   ],
+   "type": "string"
+  },
+  "ResponseStreamEvent": {
+   "description": "One SSE event of a streamed response; the SSE `event:` name equals `type`.",
+   "oneOf": [
+    {
+     "$ref": "#/components/schemas/ResponseLifecycleEvent"
+    },
+    {
+     "$ref": "#/components/schemas/ResponseOutputItemEvent"
+    },
+    {
+     "$ref": "#/components/schemas/ResponseContentPartEvent"
+    },
+    {
+     "$ref": "#/components/schemas/ResponseTextDeltaEvent"
+    },
+    {
+     "$ref": "#/components/schemas/ResponseTextDoneEvent"
+    },
+    {
+     "$ref": "#/components/schemas/ResponseFunctionCallArgumentsDeltaEvent"
+    },
+    {
+     "$ref": "#/components/schemas/ResponseFunctionCallArgumentsDoneEvent"
+    }
+   ]
+  },
+  "ResponseTextDeltaEvent": {
+   "properties": {
+    "content_index": {
+     "type": "integer"
+    },
+    "delta": {
+     "type": "string"
+    },
+    "item_id": {
+     "type": "string"
+    },
+    "logprobs": {
+     "items": {
+      "type": "object"
+     },
+     "maxItems": 0,
+     "type": "array"
+    },
+    "output_index": {
+     "type": "integer"
+    },
+    "sequence_number": {
+     "type": "integer"
+    },
+    "type": {
+     "enum": [
+      "response.output_text.delta"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "sequence_number",
+    "item_id",
+    "output_index",
+    "content_index",
+    "delta",
+    "logprobs"
+   ],
+   "type": "object"
+  },
+  "ResponseTextDoneEvent": {
+   "properties": {
+    "content_index": {
+     "type": "integer"
+    },
+    "item_id": {
+     "type": "string"
+    },
+    "logprobs": {
+     "items": {
+      "type": "object"
+     },
+     "maxItems": 0,
+     "type": "array"
+    },
+    "output_index": {
+     "type": "integer"
+    },
+    "sequence_number": {
+     "type": "integer"
+    },
+    "text": {
+     "type": "string"
+    },
+    "type": {
+     "enum": [
+      "response.output_text.done"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type",
+    "sequence_number",
+    "item_id",
+    "output_index",
+    "content_index",
+    "text",
+    "logprobs"
+   ],
+   "type": "object"
+  },
+  "ResponseTextFormat": {
+   "properties": {
+    "description": {
+     "type": "string"
+    },
+    "name": {
+     "description": "Schema name, with `type` `json_schema`.",
+     "type": "string"
+    },
+    "schema": {
+     "additionalProperties": true,
+     "description": "JSON Schema, with `type` `json_schema`.",
+     "type": "object"
+    },
+    "strict": {
+     "type": "boolean"
+    },
+    "type": {
+     "enum": [
+      "text",
+      "json_object",
+      "json_schema"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "type"
+   ],
+   "type": "object"
+  },
+  "ResponseUsage": {
+   "description": "Token usage as billed, plus the charge.",
+   "properties": {
+    "cost": {
+     "$ref": "#/components/schemas/Money",
+     "description": "Final charge for this request."
+    },
+    "currency": {
+     "$ref": "#/components/schemas/Currency"
+    },
+    "input_tokens": {
+     "type": "integer"
+    },
+    "input_tokens_details": {
+     "properties": {
+      "cached_tokens": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "cached_tokens"
+     ],
+     "type": "object"
+    },
+    "output_tokens": {
+     "type": "integer"
+    },
+    "output_tokens_details": {
+     "properties": {
+      "reasoning_tokens": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "reasoning_tokens"
+     ],
+     "type": "object"
+    },
+    "total_tokens": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "input_tokens",
+    "input_tokens_details",
+    "output_tokens",
+    "output_tokens_details",
+    "total_tokens",
+    "cost",
+    "currency"
+   ],
+   "type": "object"
+  },
+  "SpeechRequest": {
+   "additionalProperties": true,
+   "properties": {
+    "dry_run": {
+     "default": false,
+     "description": "When `true`, validate and price the request without executing or charging it. The response is a `Quote` object.",
+     "type": "boolean"
+    },
+    "input": {
+     "description": "Text to synthesise.",
+     "maxLength": 100000,
+     "type": "string"
+    },
+    "max_cost": {
+     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+     "examples": [
+      "0.5000"
+     ],
+     "pattern": "^\\d{1,7}(\\.\\d{1,4})?$",
+     "type": "string"
+    },
+    "model": {
+     "description": "Model ID as listed by `GET /v1/models`.",
+     "examples": [
+      "<speech-model-id>"
+     ],
+     "type": "string"
+    },
+    "response_format": {
+     "default": "mp3",
+     "enum": [
+      "mp3",
+      "opus",
+      "aac",
+      "flac",
+      "wav",
+      "pcm"
+     ],
+     "type": "string"
+    },
+    "speed": {
+     "default": 1,
+     "maximum": 4,
+     "minimum": 0.25,
+     "type": "number"
+    },
+    "user": {
+     "description": "Stable identifier of your end user. Used for per-end-user abuse limiting and accountability.",
+     "maxLength": 256,
+     "type": "string"
+    },
+    "voice": {
+     "description": "Voice name. Allowed values are listed in the model `input_schema`.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "model",
+    "input",
+    "voice"
+   ],
+   "type": "object"
+  },
+  "Task": {
+   "properties": {
+    "completed_at": {
+     "description": "Time the task reached a terminal status. Unix time in seconds.",
+     "examples": [
+      1797000000
+     ],
+     "format": "int64",
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "cost": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/Money"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "Final charge. `null` until the task is terminal; `\"0.0000\"` when the task failed and was refunded."
+    },
+    "cost_estimate": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/Money"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "The conservative estimate the task was quoted (`dry_run`'s `cost_estimate`), sized from its input; not a cap, since `cost` follows the actual usage. Kept once the task is terminal, so the charge can be compared with it; `null` once a sandbox task ends (it holds nothing) and on tasks that ended before the estimate was kept."
+    },
+    "created_at": {
+     "description": "Creation time. Unix time in seconds.",
+     "examples": [
+      1797000000
+     ],
+     "format": "int64",
+     "type": "integer"
+    },
+    "currency": {
+     "$ref": "#/components/schemas/Currency"
+    },
+    "error": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/TaskError"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "expires_at": {
+     "description": "Time the result files expire, the retention period (7 days by default) after the results are stored. Before they are stored it reads as the earliest they can expire, now plus that period. Unix time in seconds.",
+     "examples": [
+      1797000000
+     ],
+     "format": "int64",
+     "type": "integer"
+    },
+    "id": {
+     "description": "Task ID (`task_` + UUIDv7).",
+     "examples": [
+      "task_0193f3a1c7e87b3e9d0a5c2f4b6d8e1a"
+     ],
+     "pattern": "^task_[0-9A-Za-z]{22,36}$",
+     "type": "string"
+    },
+    "max_cost": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/Money"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "The charge limit the task runs under, the `max_cost` it was created with (for an agent key, the lower amount its spend policy or approval accepted); `cost` never exceeds it. `null` when none was set."
+    },
+    "metadata": {
+     "$ref": "#/components/schemas/Metadata"
+    },
+    "model": {
+     "description": "Model ID as listed by `GET /v1/models`.",
+     "examples": [
+      "seedance-2-5"
+     ],
+     "type": "string"
+    },
+    "object": {
+     "enum": [
+      "task"
+     ],
+     "type": "string"
+    },
+    "output": {
+     "additionalProperties": true,
+     "description": "Result once `status` is `succeeded`, shaped by the model `output_schema`. Typical fields: `video_url`, `thumbnail_url`, `image_urls`, `audio_url`. All URLs point to the platform CDN. Once the result files are gone (`output_expired`), the URL fields are left out (`null` when nothing else remains); text fields stay.",
+     "examples": [
+      {
+       "thumbnail_url": "https://cdn.vber.ai/r/2f6c…/thumb.jpg",
+       "video_url": "https://cdn.vber.ai/r/2f6c…/out.mp4"
+      }
+     ],
+     "type": [
+      "object",
+      "null"
+     ]
+    },
+    "output_expired": {
+     "description": "`true` once the result files of a succeeded task are gone: their retention period ended (`expires_at`), or the files were deleted (`DELETE /v1/videos/{id}`). `output` then carries no URLs: download what you need before `expires_at`. `false` otherwise, also while the task is not succeeded.",
+     "type": "boolean"
+    },
+    "progress": {
+     "description": "Best-effort progress percentage.",
+     "maximum": 100,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "queue_position": {
+     "description": "While `queued`, the task's place in the queue of its concurrency pool (1 = next to start); a place, not a time estimate. `null` in every other status.",
+     "examples": [
+      3
+     ],
+     "minimum": 1,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "queued_at": {
+     "description": "Time the task began waiting in the queue; `null` when it started as soon as it was created and never went back to the queue. Unix time in seconds.",
+     "examples": [
+      1797000000
+     ],
+     "format": "int64",
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "started_at": {
+     "description": "Time the task left the queue and started; `null` while queued (also after it went back to the queue) and for a task canceled or failed before it started. Unix time in seconds.",
+     "examples": [
+      1797000000
+     ],
+     "format": "int64",
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "status": {
+     "$ref": "#/components/schemas/TaskStatus"
+    },
+    "usage": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/Usage"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "object",
+    "model",
+    "status",
+    "queue_position",
+    "progress",
+    "output",
+    "output_expired",
+    "error",
+    "cost",
+    "cost_estimate",
+    "max_cost",
+    "currency",
+    "usage",
+    "created_at",
+    "queued_at",
+    "started_at",
+    "completed_at",
+    "expires_at",
+    "metadata"
+   ],
+   "type": "object"
+  },
+  "TaskCreateRequest": {
+   "additionalProperties": true,
+   "description": "Unknown top-level fields are ignored.",
+   "properties": {
+    "dry_run": {
+     "default": false,
+     "description": "When `true`, validate and price the request without executing or charging it. The response is a `Quote` object.",
+     "type": "boolean"
+    },
+    "input": {
+     "additionalProperties": true,
+     "description": "Model input. Validated against, and defaulted from, the model `input_schema` (`GET /v1/models/{id}`).",
+     "examples": [
+      {
+       "duration": 5,
+       "prompt": "A red fox running through snow",
+       "resolution": "720p"
+      }
+     ],
+     "type": "object"
+    },
+    "max_cost": {
+     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+     "examples": [
+      "0.5000"
+     ],
+     "pattern": "^\\d{1,7}(\\.\\d{1,4})?$",
+     "type": "string"
+    },
+    "metadata": {
+     "$ref": "#/components/schemas/Metadata"
+    },
+    "model": {
+     "description": "Model ID as listed by `GET /v1/models`.",
+     "examples": [
+      "seedance-2-5"
+     ],
+     "type": "string"
+    },
+    "user": {
+     "description": "Stable identifier of your end user. Used for per-end-user abuse limiting and accountability.",
+     "maxLength": 256,
+     "type": "string"
+    },
+    "webhook_url": {
+     "description": "HTTPS endpoint that receives this task's events; overrides the account-level endpoints. Checked against SSRF rules at submission and at delivery.",
+     "format": "uri",
+     "maxLength": 2048,
+     "type": "string"
+    }
+   },
+   "required": [
+    "model",
+    "input"
+   ],
+   "type": "object"
+  },
+  "TaskError": {
+   "description": "Error stored on a failed task. Same structure as `Error` without `request_id`.",
+   "properties": {
+    "code": {
+     "$ref": "#/components/schemas/ErrorCode"
+    },
+    "message": {
+     "description": "Same sanitised text as the synchronous error message.",
+     "maxLength": 500,
+     "type": "string"
+    },
+    "param": {
+     "description": "Name of the offending input parameter, when it can be determined.",
+     "type": "string"
+    },
+    "type": {
+     "$ref": "#/components/schemas/ErrorType"
+    }
+   },
+   "required": [
+    "type",
+    "code",
+    "message"
+   ],
+   "type": "object"
+  },
+  "TaskEvent": {
+   "description": "Sent when a task reaches a terminal status. Delivery is at-least-once and unordered: de-duplicate on `X-Event-Id` and treat the terminal status idempotently.",
+   "properties": {
+    "created_at": {
+     "description": "Event creation time. Unix time in seconds.",
+     "examples": [
+      1797000000
+     ],
+     "format": "int64",
+     "type": "integer"
+    },
+    "data": {
+     "$ref": "#/components/schemas/Task",
+     "description": "Full snapshot of the task at delivery time."
+    },
+    "id": {
+     "description": "Event ID (`evt_` + UUIDv7).",
+     "examples": [
+      "evt_0193f3a1c7e87b3e9d0a5c2f4b6d8e1a"
+     ],
+     "pattern": "^evt_[0-9A-Za-z]{22,36}$",
+     "type": "string"
+    },
+    "object": {
+     "enum": [
+      "event"
+     ],
+     "type": "string"
+    },
+    "type": {
+     "enum": [
+      "task.succeeded",
+      "task.failed",
+      "task.canceled"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "object",
+    "type",
+    "created_at",
+    "data"
+   ],
+   "type": "object"
+  },
+  "TaskList": {
+   "properties": {
+    "data": {
+     "items": {
+      "$ref": "#/components/schemas/Task"
+     },
+     "type": "array"
+    },
+    "next_cursor": {
+     "description": "Opaque cursor for the next page; `null` when there are no more results.",
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "object": {
+     "enum": [
+      "list"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "object",
+    "data",
+    "next_cursor"
+   ],
+   "type": "object"
+  },
+  "TaskStatus": {
+   "description": "Task lifecycle. `queued`: waiting to start, can be canceled free of charge. `processing`: started, can no longer be canceled. A `processing` task that cannot be started after all goes back to `queued`: it keeps its place in the queue, `started_at` is `null` again, and it can be canceled free of charge again. It waits at most the maximum queue time, counted from its creation. `succeeded`, `failed` and `canceled` are terminal.",
+   "enum": [
+    "queued",
+    "processing",
+    "succeeded",
+    "failed",
+    "canceled"
+   ],
+   "type": "string"
+  },
+  "TranscriptionRequest": {
+   "additionalProperties": true,
+   "properties": {
+    "dry_run": {
+     "default": false,
+     "description": "When `true`, validate and price the request without executing or charging it. The response is a `Quote` object.",
+     "type": "boolean"
+    },
+    "file": {
+     "description": "Audio file.",
+     "format": "binary",
+     "type": "string"
+    },
+    "language": {
+     "description": "ISO-639-1 language hint.",
+     "type": "string"
+    },
+    "max_cost": {
+     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+     "examples": [
+      "0.5000"
+     ],
+     "pattern": "^\\d{1,7}(\\.\\d{1,4})?$",
+     "type": "string"
+    },
+    "model": {
+     "description": "Model ID as listed by `GET /v1/models`.",
+     "examples": [
+      "<transcription-model-id>"
+     ],
+     "type": "string"
+    },
+    "prompt": {
+     "type": "string"
+    },
+    "response_format": {
+     "default": "json",
+     "enum": [
+      "json",
+      "verbose_json",
+      "text",
+      "srt",
+      "vtt"
+     ],
+     "type": "string"
+    },
+    "temperature": {
+     "maximum": 1,
+     "minimum": 0,
+     "type": "number"
+    },
+    "user": {
+     "description": "Stable identifier of your end user. Used for per-end-user abuse limiting and accountability.",
+     "maxLength": 256,
+     "type": "string"
+    }
+   },
+   "required": [
+    "file",
+    "model"
+   ],
+   "type": "object"
+  },
+  "TranscriptionResponse": {
+   "properties": {
+    "cost": {
+     "$ref": "#/components/schemas/Money",
+     "description": "Final charge for this request."
+    },
+    "currency": {
+     "$ref": "#/components/schemas/Currency"
+    },
+    "duration": {
+     "description": "Audio duration in seconds.",
+     "type": "number"
+    },
+    "language": {
+     "type": "string"
+    },
+    "segments": {
+     "items": {
+      "properties": {
+       "end": {
+        "type": "number"
+       },
+       "id": {
+        "type": "integer"
+       },
+       "start": {
+        "type": "number"
+       },
+       "text": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "id",
+       "start",
+       "end",
+       "text"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "text": {
+     "type": "string"
+    },
+    "usage": {
+     "$ref": "#/components/schemas/Usage"
+    }
+   },
+   "required": [
+    "text",
+    "usage",
+    "cost",
+    "currency"
+   ],
+   "type": "object"
+  },
+  "Usage": {
+   "additionalProperties": {
+    "type": "number"
+   },
+   "description": "Metered quantities for this call. Only the meters that apply to the model are present. Never contains unit prices.",
+   "properties": {
+    "audio_minutes": {
+     "type": "number"
+    },
+    "characters": {
+     "type": "integer"
+    },
+    "images": {
+     "type": "integer"
+    },
+    "input_seconds": {
+     "type": "number"
+    },
+    "input_tokens": {
+     "type": "integer"
+    },
+    "megapixels": {
+     "type": "number"
+    },
+    "output_seconds": {
+     "type": "number"
+    },
+    "output_tokens": {
+     "type": "integer"
+    },
+    "requests": {
+     "type": "integer"
+    },
+    "steps": {
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "Video": {
+   "properties": {
+    "completed_at": {
+     "description": "Time the task reached a terminal status. Unix time in seconds.",
+     "examples": [
+      1797000000
+     ],
+     "format": "int64",
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "cost": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/Money"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "Final charge. `null` until the task is terminal; `\"0.0000\"` when the task failed and was refunded."
+    },
+    "cost_estimate": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/Money"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "The conservative estimate the task was quoted (`dry_run`'s `cost_estimate`), sized from its input; not a cap, since `cost` follows the actual usage. Kept once the task is terminal, so the charge can be compared with it; `null` once a sandbox task ends (it holds nothing) and on tasks that ended before the estimate was kept."
+    },
+    "created_at": {
+     "description": "Creation time. Unix time in seconds.",
+     "examples": [
+      1797000000
+     ],
+     "format": "int64",
+     "type": "integer"
+    },
+    "currency": {
+     "$ref": "#/components/schemas/Currency"
+    },
+    "error": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/TaskError"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "expires_at": {
+     "description": "Time the result files expire, the retention period (7 days by default) after the results are stored. Before they are stored it reads as the earliest they can expire, now plus that period. Unix time in seconds.",
+     "examples": [
+      1797000000
+     ],
+     "format": "int64",
+     "type": "integer"
+    },
+    "id": {
+     "description": "Task ID (`task_…`), also valid on `/v1/tasks/{id}`.",
+     "examples": [
+      "task_0193f3a1c7e87b3e9d0a5c2f4b6d8e1a"
+     ],
+     "pattern": "^task_[0-9A-Za-z]{22,36}$",
+     "type": "string"
+    },
+    "model": {
+     "description": "Model ID as listed by `GET /v1/models`.",
+     "examples": [
+      "seedance-2-5"
+     ],
+     "type": "string"
+    },
+    "object": {
+     "enum": [
+      "video"
+     ],
+     "type": "string"
+    },
+    "progress": {
+     "description": "Best-effort progress percentage.",
+     "maximum": 100,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "prompt": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "seconds": {
+     "description": "Duration in seconds, from the model duration parameter.",
+     "examples": [
+      "8"
+     ],
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "size": {
+     "description": "`WIDTHxHEIGHT` when the model parameters determine it.",
+     "examples": [
+      "1280x720"
+     ],
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "status": {
+     "$ref": "#/components/schemas/VideoStatus"
+    }
+   },
+   "required": [
+    "id",
+    "object",
+    "model",
+    "status",
+    "progress",
+    "created_at",
+    "completed_at",
+    "expires_at",
+    "prompt",
+    "seconds",
+    "size",
+    "error",
+    "cost",
+    "cost_estimate",
+    "currency"
+   ],
+   "type": "object"
+  },
+  "VideoCreateMultipartRequest": {
+   "additionalProperties": true,
+   "description": "Multipart form of the OpenAI Videos request (how the OpenAI SDKs send a file `input_reference`). Other text fields that are parameters of the model input schema are passed to the model under their own name.",
+   "properties": {
+    "dry_run": {
+     "default": false,
+     "description": "When `true`, validate and price the request without executing or charging it. The response is a `Quote` object.",
+     "type": "boolean"
+    },
+    "input_reference": {
+     "anyOf": [
+      {
+       "format": "binary",
+       "type": "string"
+      },
+      {
+       "format": "uri",
+       "type": "string"
+      }
+     ],
+     "description": "Reference image: the image file (PNG, JPEG, WebP or GIF, one part, within the image upload limit), stored in your account like an upload from `POST /v1/files`; or its URL as in the JSON form. The reference object is sent as the fields `input_reference[image_url]` or `input_reference[file_id]`. Goes to the model image input."
+    },
+    "max_cost": {
+     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+     "examples": [
+      "0.5000"
+     ],
+     "pattern": "^\\d{1,7}(\\.\\d{1,4})?$",
+     "type": "string"
+    },
+    "metadata": {
+     "description": "The `metadata` object as JSON text.",
+     "type": "string"
+    },
+    "model": {
+     "description": "Model ID of a video model as listed by `GET /v1/models`.",
+     "examples": [
+      "seedance-2-5"
+     ],
+     "type": "string"
+    },
+    "prompt": {
+     "type": "string"
+    },
+    "seconds": {
+     "description": "Duration in seconds; goes to the model duration parameter.",
+     "examples": [
+      "8"
+     ],
+     "type": "string"
+    },
+    "size": {
+     "description": "`WIDTHxHEIGHT`. Goes to the model `size`, or to `resolution` (short side, e.g. `720p`) and `aspect_ratio` (e.g. `16:9`); a size the model cannot produce returns `400 invalid_parameter`.",
+     "examples": [
+      "1280x720"
+     ],
+     "pattern": "^[1-9][0-9]{1,4}x[1-9][0-9]{1,4}$",
+     "type": "string"
+    },
+    "user": {
+     "description": "Stable identifier of your end user. Used for per-end-user abuse limiting and accountability.",
+     "maxLength": 256,
+     "type": "string"
+    },
+    "webhook_url": {
+     "description": "HTTPS endpoint that receives this task's events; overrides the account-level endpoints. Checked against SSRF rules at submission and at delivery.",
+     "format": "uri",
+     "maxLength": 2048,
+     "type": "string"
+    }
+   },
+   "required": [
+    "model"
+   ],
+   "type": "object"
+  },
+  "VideoCreateRequest": {
+   "additionalProperties": true,
+   "description": "Members that are parameters of the model input schema (`GET /v1/models/{id}`) are passed to the model under their own name; other unknown members are ignored.",
+   "properties": {
+    "dry_run": {
+     "default": false,
+     "description": "When `true`, validate and price the request without executing or charging it. The response is a `Quote` object.",
+     "type": "boolean"
+    },
+    "input_reference": {
+     "description": "Reference image: its URL (an HTTPS URL or the `url` of a file from `POST /v1/files`), or the OpenAI reference object. Goes to the model image input.",
+     "oneOf": [
+      {
+       "format": "uri",
+       "type": "string"
+      },
+      {
+       "$ref": "#/components/schemas/VideoReference"
+      }
+     ]
+    },
+    "max_cost": {
+     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+     "examples": [
+      "0.5000"
+     ],
+     "pattern": "^\\d{1,7}(\\.\\d{1,4})?$",
+     "type": "string"
+    },
+    "metadata": {
+     "$ref": "#/components/schemas/Metadata"
+    },
+    "model": {
+     "description": "Model ID of a video model as listed by `GET /v1/models`.",
+     "examples": [
+      "seedance-2-5"
+     ],
+     "type": "string"
+    },
+    "prompt": {
+     "type": "string"
+    },
+    "seconds": {
+     "description": "Duration in seconds; goes to the model duration parameter.",
+     "examples": [
+      "8"
+     ],
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "integer"
+      }
+     ]
+    },
+    "size": {
+     "description": "`WIDTHxHEIGHT`. Goes to the model `size`, or to `resolution` (short side, e.g. `720p`) and `aspect_ratio` (e.g. `16:9`); a size the model cannot produce returns `400 invalid_parameter`.",
+     "examples": [
+      "1280x720"
+     ],
+     "pattern": "^[1-9][0-9]{1,4}x[1-9][0-9]{1,4}$",
+     "type": "string"
+    },
+    "user": {
+     "description": "Stable identifier of your end user. Used for per-end-user abuse limiting and accountability.",
+     "maxLength": 256,
+     "type": "string"
+    },
+    "webhook_url": {
+     "description": "HTTPS endpoint that receives this task's events; overrides the account-level endpoints. Checked against SSRF rules at submission and at delivery.",
+     "format": "uri",
+     "maxLength": 2048,
+     "type": "string"
+    }
+   },
+   "required": [
+    "model"
+   ],
+   "type": "object"
+  },
+  "VideoDeleted": {
+   "properties": {
+    "deleted": {
+     "type": "boolean"
+    },
+    "id": {
+     "type": "string"
+    },
+    "object": {
+     "enum": [
+      "video.deleted"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "object",
+    "deleted"
+   ],
+   "type": "object"
+  },
+  "VideoGenerationRequest": {
+   "additionalProperties": true,
+   "description": "A `TaskCreateRequest`, or a flat body whose members other than `model`, `webhook_url`, `metadata`, `user` and `dry_run` are the model input.",
+   "examples": [
+    {
+     "duration": 5,
+     "model": "seedance-2-5",
+     "prompt": "A red fox running through snow",
+     "resolution": "720p"
+    }
+   ],
+   "properties": {
+    "dry_run": {
+     "default": false,
+     "description": "When `true`, validate and price the request without executing or charging it. The response is a `Quote` object.",
+     "type": "boolean"
+    },
+    "input": {
+     "additionalProperties": true,
+     "description": "Model input. When present, the body is read as a `TaskCreateRequest`.",
+     "type": "object"
+    },
+    "max_cost": {
+     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+     "examples": [
+      "0.5000"
+     ],
+     "pattern": "^\\d{1,7}(\\.\\d{1,4})?$",
+     "type": "string"
+    },
+    "metadata": {
+     "$ref": "#/components/schemas/Metadata"
+    },
+    "model": {
+     "description": "Model ID of a video model as listed by `GET /v1/models`.",
+     "examples": [
+      "seedance-2-5"
+     ],
+     "type": "string"
+    },
+    "user": {
+     "description": "Stable identifier of your end user. Used for per-end-user abuse limiting and accountability.",
+     "maxLength": 256,
+     "type": "string"
+    },
+    "webhook_url": {
+     "description": "HTTPS endpoint that receives this task's events; overrides the account-level endpoints. Checked against SSRF rules at submission and at delivery.",
+     "format": "uri",
+     "maxLength": 2048,
+     "type": "string"
+    }
+   },
+   "required": [
+    "model"
+   ],
+   "type": "object"
+  },
+  "VideoList": {
+   "properties": {
+    "data": {
+     "items": {
+      "$ref": "#/components/schemas/Video"
+     },
+     "type": "array"
+    },
+    "first_id": {
+     "description": "ID of the first video of the page; `null` when the page is empty.",
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "has_more": {
+     "description": "Whether more videos follow in the chosen order.",
+     "type": "boolean"
+    },
+    "last_id": {
+     "description": "ID of the last video of the page (the next page's `after`); `null` when the page is empty.",
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "object": {
+     "enum": [
+      "list"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "object",
+    "data",
+    "first_id",
+    "last_id",
+    "has_more"
+   ],
+   "type": "object"
+  },
+  "VideoReference": {
+   "additionalProperties": false,
+   "description": "The OpenAI reference object: exactly one of `image_url` and `file_id`.",
+   "maxProperties": 1,
+   "minProperties": 1,
+   "properties": {
+    "file_id": {
+     "description": "ID of a file from `POST /v1/files`.",
+     "examples": [
+      "file_01JF8ZQ3M2B7C4D9E6F1G5H8JK"
+     ],
+     "type": "string"
+    },
+    "image_url": {
+     "description": "An HTTPS URL or the `url` of a file from `POST /v1/files`.",
+     "format": "uri",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "VideoStatus": {
+   "description": "Task status in the OpenAI vocabulary: `queued`, `in_progress` (`processing`), `completed` (`succeeded`) and `failed` (`failed` or `canceled`; the exact status is on `GET /v1/tasks/{id}`).",
+   "enum": [
+    "queued",
+    "in_progress",
+    "completed",
+    "failed"
+   ],
+   "type": "string"
+  },
+  "WebhookTestEvent": {
+   "description": "Sent from the console to verify an endpoint.",
+   "properties": {
+    "created_at": {
+     "description": "Event creation time. Unix time in seconds.",
+     "examples": [
+      1797000000
+     ],
+     "format": "int64",
+     "type": "integer"
+    },
+    "data": {
+     "properties": {
+      "message": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "message"
+     ],
+     "type": "object"
+    },
+    "id": {
+     "description": "Event ID (`evt_` + UUIDv7).",
+     "examples": [
+      "evt_0193f3a1c7e87b3e9d0a5c2f4b6d8e1a"
+     ],
+     "pattern": "^evt_[0-9A-Za-z]{22,36}$",
+     "type": "string"
+    },
+    "object": {
+     "enum": [
+      "event"
+     ],
+     "type": "string"
+    },
+    "type": {
+     "enum": [
+      "webhook.test"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "object",
+    "type",
+    "created_at",
+    "data"
+   ],
+   "type": "object"
+  }
+ },
+ "x-error-catalog": [
+  {
+   "codes": [
+    "invalid_parameter",
+    "missing_parameter",
+    "unsupported_parameter",
+    "invalid_json"
+   ],
+   "meaning": "The request itself is invalid (also used when the model rejects a parameter).",
+   "status": 400,
+   "type": "invalid_request_error"
+  },
+  {
+   "codes": [
+    "invalid_api_key",
+    "revoked_api_key"
+   ],
+   "meaning": "The API key is invalid or has been revoked.",
+   "status": 401,
+   "type": "authentication_error"
+  },
+  {
+   "codes": [
+    "insufficient_balance",
+    "spend_limit_exceeded",
+    "max_cost_exceeded",
+    "account_restricted"
+   ],
+   "meaning": "Insufficient balance; key or account spend limit reached; the request's conservative estimate is above its max_cost; account in debt or under dispute.",
+   "status": 402,
+   "type": "billing_error"
+  },
+  {
+   "codes": [
+    "account_suspended",
+    "ip_not_allowed",
+    "scope_not_allowed"
+   ],
+   "meaning": "Account suspended; caller IP not in the key allowlist; key scope insufficient.",
+   "status": 403,
+   "type": "permission_error"
+  },
+  {
+   "codes": [
+    "model_not_found",
+    "resource_not_found"
+   ],
+   "meaning": "Model or resource does not exist (including resources of other accounts and retired model names).",
+   "status": 404,
+   "type": "not_found_error"
+  },
+  {
+   "codes": [
+    "request_in_progress"
+   ],
+   "meaning": "The first request using this Idempotency-Key is still being processed.",
+   "status": 409,
+   "type": "conflict_error"
+  },
+  {
+   "codes": [
+    "task_not_cancellable"
+   ],
+   "meaning": "The task has started or finished and can no longer be canceled.",
+   "status": 409,
+   "type": "conflict_error"
+  },
+  {
+   "codes": [
+    "idempotency_key_reused"
+   ],
+   "meaning": "The Idempotency-Key was reused with a different request body.",
+   "status": 422,
+   "type": "invalid_request_error"
+  },
+  {
+   "codes": [
+    "content_rejected"
+   ],
+   "meaning": "Rejected by platform rules or the model safety policy.",
+   "status": 422,
+   "type": "content_error"
+  },
+  {
+   "codes": [
+    "input_unprocessable"
+   ],
+   "meaning": "Input media cannot be used (unreadable, too long, required content not detected).",
+   "status": 422,
+   "type": "invalid_request_error"
+  },
+  {
+   "codes": [
+    "concurrency_limit_exceeded",
+    "rate_limit_exceeded",
+    "rejection_rate_exceeded"
+   ],
+   "meaning": "Concurrency slots exhausted (synchronous requests, or a pool whose limit is 0); abuse-protection rate limit; too many rejected requests.",
+   "status": 429,
+   "type": "rate_limit_error"
+  },
+  {
+   "codes": [
+    "queue_full",
+    "queue_timeout"
+   ],
+   "meaning": "The pool's task queue is full, nothing was created or charged; queue_timeout is only the error of a failed task that waited longer than the maximum queue time without starting (not charged).",
+   "status": 429,
+   "type": "rate_limit_error"
+  },
+  {
+   "codes": [
+    "internal_error"
+   ],
+   "meaning": "Internal platform error.",
+   "status": 500,
+   "type": "api_error"
+  },
+  {
+   "codes": [
+    "generation_failed"
+   ],
+   "meaning": "Generation failed.",
+   "status": 502,
+   "type": "api_error"
+  },
+  {
+   "codes": [
+    "service_unavailable"
+   ],
+   "meaning": "No capacity available, overload protection or dependency failure.",
+   "status": 503,
+   "type": "api_error"
+  },
+  {
+   "codes": [
+    "timeout"
+   ],
+   "meaning": "Synchronous request timed out (already refunded).",
+   "status": 504,
+   "type": "api_error"
+  }
+ ]
+}

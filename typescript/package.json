@@ -1,0 +1,70 @@
+{
+  "name": "@vber.ai/sdk",
+  "version": "0.1.0",
+  "description": "Official TypeScript / JavaScript SDK for the vber.ai API: chat, embeddings, images, audio, video and async tasks behind one key.",
+  "keywords": [
+    "vber",
+    "ai",
+    "api",
+    "sdk",
+    "llm",
+    "video",
+    "image",
+    "openai-compatible"
+  ],
+  "homepage": "https://www.vber.ai/developers/sdks?language=typescript",
+  "bugs": {
+    "email": "support@vberai.com"
+  },
+  "license": "Apache-2.0",
+  "author": "vber.ai <support@vberai.com>",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/cjs/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./node": {
+      "import": {
+        "types": "./dist/esm/node.d.ts",
+        "default": "./dist/esm/node.js"
+      },
+      "require": {
+        "types": "./dist/cjs/node.d.ts",
+        "default": "./dist/cjs/node.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "generate": "node scripts/generate.mjs",
+    "generate:check": "node scripts/generate.mjs --check",
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.core.json --noEmit && tsc -p tsconfig.json --noEmit && tsc -p test/tsconfig.json",
+    "test": "npm run build && node --test \"test/unit/*.test.mjs\"",
+    "pack:check": "npm pack --dry-run"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  }
+}

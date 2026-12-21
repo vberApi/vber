@@ -1,0 +1,117 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/account"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Cache-Control": "private, no-store",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Ratelimit-Limit": "3000",
+      "X-Ratelimit-Remaining": "2998",
+      "X-Ratelimit-Reset": "1",
+      "X-Request-Id": "req_01MAB3P878F21T84X1HNPP1Y9N"
+    },
+    "body": {
+      "object": "account",
+      "id": "acct_01MA22X10CEZRB4TX1GQHG4KR0",
+      "status": "active",
+      "balance": "20.9275",
+      "available": "20.9275",
+      "currency": "USD",
+      "concurrency": {
+        "spend_28d": "0.0000",
+        "window_days": 28,
+        "downgrade_at": null,
+        "categories": [
+          {
+            "category": "text",
+            "limit": 50,
+            "in_use": 0,
+            "queued": 0,
+            "next_tier": {
+              "min_spend": "50.0000",
+              "concurrency": 200,
+              "remaining": "50.0000"
+            },
+            "downgrade_to": null
+          },
+          {
+            "category": "image",
+            "limit": 10,
+            "in_use": 0,
+            "queued": 0,
+            "next_tier": {
+              "min_spend": "50.0000",
+              "concurrency": 30,
+              "remaining": "50.0000"
+            },
+            "downgrade_to": null
+          },
+          {
+            "category": "video",
+            "limit": 2,
+            "in_use": 0,
+            "queued": 0,
+            "next_tier": {
+              "min_spend": "50.0000",
+              "concurrency": 5,
+              "remaining": "50.0000"
+            },
+            "downgrade_to": null
+          },
+          {
+            "category": "audio",
+            "limit": 10,
+            "in_use": 0,
+            "queued": 0,
+            "next_tier": {
+              "min_spend": "50.0000",
+              "concurrency": 30,
+              "remaining": "50.0000"
+            },
+            "downgrade_to": null
+          },
+          {
+            "category": "embedding",
+            "limit": 50,
+            "in_use": 0,
+            "queued": 0,
+            "next_tier": {
+              "min_spend": "50.0000",
+              "concurrency": 200,
+              "remaining": "50.0000"
+            },
+            "downgrade_to": null
+          }
+        ],
+        "models": []
+      },
+      "limits": {
+        "monthly_spend_limit": null,
+        "month_spend": "9.1085",
+        "new_account_daily_limit": {
+          "limit": "200.0000",
+          "spent_today": "0.4631",
+          "remaining": "199.5369",
+          "resets_at": 1797897600,
+          "window_ends_at": 1798190601
+        }
+      },
+      "key": {
+        "id": "key_01MA479WN4FQA841MYFV0H6ZFH",
+        "name": "Demo key",
+        "kind": "user",
+        "scopes": [
+          "all"
+        ],
+        "daily_limit": null,
+        "monthly_limit": null,
+        "day_spend": "0.4631",
+        "month_spend": "1.6525",
+        "concurrency_limit": null
+      }
+    }
+  }
+}

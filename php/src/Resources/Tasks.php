@@ -1,0 +1,187 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Vber\Resources;
+
+use Vber\BinaryResponse;
+use Vber\Exception\TaskFailedException;
+use Vber\Exception\VberException;
+use Vber\Exception\WaitTimeoutException;
+use Vber\Object\Quote;
+use Vber\Object\Task;
+use Vber\Object\TaskList;
+use Vber\Page;
+
+/** Unified asynchronous tasks (video and long-running image or audio models). */
+final class Tasks extends Resource
+{
+    /**
+     * Creates a task. It starts at once when its concurrency pool has a free slot; otherwise it is
+     * accepted as queued with a queue_position and starts in order. A full queue throws
+     * QueueFullException (nothing created or charged). Option `wait` (seconds, ≤ 60) sends
+     * Prefer: wait=N: the call returns as soon as the task finishes, or its current state after N
+     * seconds.
+     *
+     * @param array<string, mixed> $params model, input, webhook_url, metadata, user, max_cost
+     * @param array<string, mixed> $options idempotency_key, max_retries, headers, wait
+     */
+    public function create(array $params, array $options = []): Task
+    {
+        unset($params['dry_run']);
+        return $this->post('/v1/tasks', Task::class, $params, $options);
+    }
+
+    /**
+     * The amount that would be authorized (dry_run); nothing runs or is charged.
+     *
+     * @param array<string, mixed> $params
+     * @param array<string, mixed> $options
+     */
+    public function quote(array $params, array $options = []): Quote
+    {
+        return $this->quoteAt('/v1/tasks', $params, $options);
+    }
+
+    /** @param array<string, mixed> $options */
+    public function retrieve(string $id, array $options = []): Task
+    {
+        return $this->get('/v1/tasks/' . self::id($id), Task::class, [], $options);
+    }
+
+    /**
+     * Newest first; iterate the page to walk every following page.
+     *
+     * @param array{limit?: int, cursor?: string, status?: string, model?: string, created_after?: int, created_before?: int} $params
+     * @param array<string, mixed> $options
+     * @return Page<Task>
+     */
+    public function list(array $params = [], array $options = []): Page
+    {
+        $res = $this->get('/v1/tasks', TaskList::class, $params, $options);
+        /** @var list<Task> $data */
+        $data = $res->data ?? [];
+        return new Page($data, $res->next_cursor, fn (string $c) => $this->list(['cursor' => $c] + $params, $options), $res->meta());
+    }
+
+    /**
+     * Cancels a task that is still queued: it never starts, its authorized amount is released in full
+     * and nothing is charged; returns the canceled task (also when it was canceled already). A task
+     * that has started (processing) or finished throws TaskNotCancellableException and is not
+     * affected.
+     *
+     * @param array<string, mixed> $options
+     */
+    public function cancel(string $id, array $options = []): Task
+    {
+        return $this->t->object(Task::class, ['method' => 'POST', 'path' => '/v1/tasks/' . self::id($id) . '/cancel', 'options' => $options]);
+    }
+
+    /**
+     * Polls until the task is terminal (succeeded, failed or canceled) and returns it. A queued task
+     * is waited for like a running one; on_update is called with every state seen (show its
+     * queue_position). After max_wait it throws WaitTimeoutException and the task carries on (cancel
+     * it if it is no longer wanted: free while queued).
+     *
+     * @param array{max_wait?: float, poll_interval?: float, max_poll_interval?: float, on_update?: callable(Task): mixed} $wait seconds (600, 1, 10)
+     * @param array<string, mixed> $options
+     */
+    public function wait(string|Task $task, array $wait = [], array $options = []): Task
+    {
+        $deadline = microtime(true) + (float) ($wait['max_wait'] ?? 600);
+        return $this->poll(is_string($task) ? $this->retrieve($task, $options) : $task, $wait, $deadline, $options);
+    }
+
+    /**
+     * Creates the task and returns it once succeeded (Prefer: wait, then polling; on_update sees
+     * every state, a queued one with its queue_position). Throws TaskFailedException for failed /
+     * canceled (errorCode queue_timeout when it never started: not charged) and
+     * WaitTimeoutException after max_wait, leaving the task running or queued.
+     *
+     * @param array<string, mixed> $params
+     * @param array{max_wait?: float, poll_interval?: float, max_poll_interval?: float, on_update?: callable(Task): mixed} $wait
+     * @param array<string, mixed> $options
+     */
+    public function run(array $params, array $wait = [], array $options = []): Task
+    {
+        $maxWait = (float) ($wait['max_wait'] ?? 600);
+        $deadline = microtime(true) + $maxWait;
+        $task = $this->create($params, ['wait' => max(1, min(60, (int) $maxWait))] + $options);
+        unset($options['idempotency_key']);
+        $task = $this->poll($task, $wait, $deadline, $options);
+        if ($task->status !== 'succeeded') {
+            throw new TaskFailedException($task);
+        }
+        return $task;
+    }
+
+    /**
+     * @param array{max_wait?: float, poll_interval?: float, max_poll_interval?: float, on_update?: callable(Task): mixed} $wait
+     * @param array<string, mixed> $options
+     */
+    private function poll(Task $task, array $wait, float $deadline, array $options): Task
+    {
+        $interval = max(0.05, (float) ($wait['poll_interval'] ?? 1));
+        $max = max($interval, (float) ($wait['max_poll_interval'] ?? 10));
+        $onUpdate = $wait['on_update'] ?? null;
+        unset($options['wait']);
+        if ($onUpdate !== null) {
+            $onUpdate($task);
+        }
+        while (!$task->isTerminal()) {
+            $left = $deadline - microtime(true);
+            if ($left <= 0) {
+                throw new WaitTimeoutException($task);
+            }
+            $this->t->sleep(min($interval, $left));
+            $interval = min($max, $interval * 1.5);
+            $task = $this->retrieve($task->id, $options);
+            if ($onUpdate !== null) {
+                $onUpdate($task);
+            }
+        }
+        return $task;
+    }
+
+    /**
+     * A result file of a succeeded task ($index into $task->outputUrls()); the API key is never
+     * sent to the CDN.
+     *
+     * @param array<string, mixed> $options
+     */
+    public function download(string|Task $task, int $index = 0, array $options = []): BinaryResponse
+    {
+        $t = is_string($task) ? $this->retrieve($task, $options) : $task;
+        if ($t->status !== 'succeeded') {
+            throw new VberException(sprintf('task %s is %s; only succeeded tasks have results', $t->id, $t->status));
+        }
+        $url = $t->outputUrls()[$index] ?? null;
+        if ($url === null) {
+            throw new VberException(sprintf('task %s has no result file at index %d', $t->id, $index));
+        }
+        return self::fetch($this->t, $url, $options);
+    }
+
+    /**
+     * Streams a result file to $path; returns the bytes written.
+     *
+     * @param array<string, mixed> $options
+     */
+    public function downloadTo(string|Task $task, string $path, int $index = 0, array $options = []): int
+    {
+        return $this->download($task, $index, $options)->saveTo($path);
+    }
+
+    /**
+     * @internal
+     * @param array<string, mixed> $options
+     */
+    public static function fetch(\Vber\Core\Transport $t, string $url, array $options): BinaryResponse
+    {
+        if (!in_array(parse_url($url, PHP_URL_SCHEME), ['http', 'https'], true)) {
+            throw new VberException("refusing to download $url");
+        }
+        [$response, $meta] = $t->send('GET', $url, options: array_intersect_key($options, ['max_retries' => true]), external: true);
+        return new BinaryResponse($response->getBody(), $response->getHeaderLine('Content-Type') ?: null, $meta);
+    }
+}

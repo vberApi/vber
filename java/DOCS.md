@@ -1,0 +1,367 @@
+---
+title: Java SDK
+description: The official Java client — Java 11+, java.net.http, Maven.
+sdk: java
+package: ai.vber:vber-sdk
+version: 0.1.0
+install: Maven dependency ai.vber:vber-sdk:0.1.0
+order: 5
+---
+
+# Java SDK
+
+`vber-sdk` wraps the whole public API for Java 11+ on `java.net.http`, with Jackson as its only
+dependency. The client is immutable and thread-safe: build one and share it. Every error is an
+unchecked `VberException`. 繁體中文版：[`DOCS.zh-TW.md`](DOCS.zh-TW.md).
+
+## Install
+
+```xml
+<dependency>
+  <groupId>ai.vber</groupId>
+  <artifactId>vber-sdk</artifactId>
+  <version>0.1.0</version>
+</dependency>
+```
+
+Gradle: `implementation("ai.vber:vber-sdk:0.1.0")`.
+
+## Configure
+
+```java
+VberClient client = VberClient.builder()
+        .timeout(Duration.ofMinutes(2))
+        .maxRetries(3)
+        .build();
+```
+
+| Builder method | Default | Meaning |
+|---|---|---|
+| `apiKey` | `VBER_API_KEY` | Your key (`sk-vb-…`). `anonymous()` reads the public catalogue without one. |
+| `baseUrl` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
+| `timeout` | 10 min | One attempt; streams and downloads until their headers arrive. |
+| `maxRetries` | 2 | Retries after connection errors, timeouts, `409`, `429` and `503`. |
+| `maxRetryDelay` | 60 s | Longest `Retry-After` waited out automatically; a longer one is thrown at once. |
+| `header` | — | Extra header on every API request (never sent to result downloads). |
+| `httpClient` | redirects off | Your own `java.net.http.HttpClient` (keep `Redirect.NEVER`). |
+| `webhookSecret` | `VBER_WEBHOOK_SECRET` | Secret(s) for `client.webhooks()`. |
+
+Per-call `RequestOptions`: `idempotencyKey`, `timeout`, `maxRetries`, `header`, and `wait` for task and
+video creation. Parameter builders have typed setters for the documented members and `put(name,
+value)` for anything else, such as model parameters from the model's `input_schema`.
+
+## Chat
+
+```java
+ChatCompletion completion = client.chat().completions().create(ChatCompletionParams.of("seed-2-1-turbo")
+        .message("system", "You are a concise copywriter.")
+        .message("user", "Write a one-line tagline for a documentary about red foxes.")
+        .temperature(0.7));
+completion.text();
+completion.usage().cost(); // "0.0001" — the final charge, 4 decimals
+```
+
+Streams are `Iterable` and `AutoCloseable`; the final chunk carries the usage and the charge, and
+`finalCompletion()` joins everything into one completion:
+
+```java
+try (ChatCompletionStream stream = client.chat().completions().stream(params)) {
+    for (ChatCompletionChunk chunk : stream) {
+        if (!chunk.choices().isEmpty() && chunk.choices().get(0).delta().content() != null) {
+            System.out.print(chunk.choices().get(0).delta().content());
+        }
+    }
+    System.out.println(stream.usage().cost());
+}
+```
+
+Closing the stream cancels the request; the tokens produced so far are charged. An error after output
+started is thrown from the loop as a typed exception.
+
+## Quotes
+
+Every generating resource has `quote()`: the request is validated and priced (`dry_run`), nothing
+runs and nothing is charged.
+
+```java
+Quote quote = client.tasks().quote(TaskCreateParams.of("seedance-2-5", Map.of("prompt", prompt, "duration", 5)));
+quote.costEstimate(); // "1.4071": a conservative estimate, not a cap
+quote.chargeBasis();  // "actual_usage": the charge is the price of what the model actually used
+```
+
+The quote is not a cap: the final charge follows the actual usage (tokens, images, output
+seconds …), usually below the quote, and above it only when the model used more than estimated —
+unless the call carries `max_cost`, which the charge never exceeds.
+
+## Max cost
+
+Every billable params builder has `maxCost(String)`, the most the call may charge in USD (at most 4
+decimals). A request whose estimate is above it throws `MaxCostExceededException` (402) before any
+work; a stream stops where the next output would pass it (finish reason `length`); the charge never
+exceeds it. Set it on every call an agent or a batch job makes.
+
+```java
+try {
+    Task task = client.tasks().run(TaskCreateParams.of("seedance-2-5", Map.of("prompt", prompt, "duration", 10)).maxCost("3.0000"), null);
+} catch (MaxCostExceededException e) {
+    System.out.println(e.getMessage()); // nothing ran, nothing was charged
+}
+```
+
+`quote()` with `maxCost` returns the quote of the capped request (`quote.maxCost()`), or throws the
+same exception when the estimate is above it.
+
+## Video and other long-running tasks
+
+`tasks().run()` creates the task with `Prefer: wait` (tasks that finish within a minute come back in
+the same call), polls with a growing interval otherwise, and returns the succeeded task:
+
+```java
+try {
+    Task task = client.tasks().run(
+            TaskCreateParams.of("seedance-2-5", Map.of("prompt", "A red fox running through snow", "duration", 5)),
+            WaitOptions.defaults().maxWait(Duration.ofMinutes(10)));
+    task.outputUrls(); // every result URL, main artefact first
+} catch (TaskFailedException e) {
+    System.out.println(e.code() + " " + e.task().cost()); // "0.0000" when refunded
+} catch (WaitTimeoutException e) {
+    System.out.println(e.task().status());
+}
+```
+
+The building blocks:
+
+```java
+Task created = client.tasks().create(params.webhookUrl(url), RequestOptions.builder().wait(Duration.ofSeconds(30)).build());
+Task done = client.tasks().await(created.id(), WaitOptions.defaults().pollInterval(Duration.ofSeconds(2)));
+client.tasks().cancel(created.id());
+client.tasks().retrieve(created.id());
+```
+
+Download results without handing your key to the CDN:
+
+```java
+client.tasks().downloadTo(task, Path.of("fox.mp4"));   // streams to disk
+byte[] still = client.tasks().download(task, 1).bytes(); // any result
+```
+
+## Queue and cancellation
+
+Your account has a concurrency limit per model category (`text`, `image`, `video`, `audio`,
+`embedding`), and some models have a limit of their own; every request to a model counts in exactly
+one pool. A task over its pool's limit is not refused: it is accepted as `queued` with a queue
+position, `queuePosition()` (1 = next to start), and starts in creation order as slots free. Its
+price is fixed and its amount authorized when it is created; while it waits it holds no slot.
+`onUpdate` sees every state the SDK polls:
+
+```java
+Task task = client.tasks().run(params, WaitOptions.defaults()
+        .maxWait(Duration.ofMinutes(30))
+        .onUpdate(t -> System.out.println("queued".equals(t.status()) ? "queued, position " + t.queuePosition() : t.status())));
+```
+
+Only a task that is still `queued` can be canceled: it is free and the authorized amount is released
+in full. Once the task has started (`processing`), canceling throws `TaskNotCancellableException`
+(409 `task_not_cancellable`) and the task is not affected; it is charged only for what it produces.
+A running task can return to `queued` (its place kept) and is then cancelable again, free. A
+canceled task carries its `cost`: free when it was canceled while queued, possibly charged when
+support stopped it after it started:
+
+```java
+if (created.isCancellable()) {
+    try {
+        client.tasks().cancel(created.id()); // status "canceled", cost "0.0000"
+    } catch (TaskNotCancellableException e) {
+        // it started in the meantime
+    }
+}
+```
+
+- `queuePosition()` is a place in your own queue, not a time estimate; `queuedAt()` and
+  `startedAt()` tell when the task began waiting and when it started.
+- A full queue refuses the create with `QueueFullException` (429 `queue_full`): nothing is created
+  or charged, and `details()` (`category`, `model`, `queued`, `queue_limit`) names the pool. A task
+  that waits longer than the maximum queue time fails with `queue_timeout` and is not charged.
+- `maxWait` bounds only your wait: after it, `WaitTimeoutException` carries the last state and the
+  task carries on, queued or running.
+- Synchronous requests never queue: over the limit they are refused with `RateLimitException`
+  (`concurrency_limit_exceeded`). Their responses report the pool: `meta().concurrencyLimit()` is the
+  pool's limit, `concurrencyRemaining()` how many more requests you can start now — the pool's free
+  slots, or fewer when your API key's own concurrency limit leaves fewer. A refusal by the key's own
+  limit names no pool (`details()` has the key's `limit` and `in_use`, no `category`) and sends no
+  `X-Concurrency-*` headers. Synchronous requests share the pool with your tasks, so heavy synchronous
+  traffic delays the queued tasks of the same pool.
+- `account().retrieve()` lists each pool's limit with what is in use and queued. A model listed in
+  `concurrency().models()` has a pool of its own; every other model counts in its category's pool.
+
+## Lists and pagination
+
+```java
+Page<Task> page = client.tasks().list(new TaskListParams().status("succeeded").limit(50));
+page.data(); // this page; hasNextPage(), nextPage()
+for (Task t : page) {
+    // every task, fetching the next pages lazily
+}
+```
+
+## Images, embeddings, audio
+
+```java
+ImagesResponse images = client.images().generate(ImageGenerateParams.of("seedream-5-5", "A red fox in fresh snow").size("1024x1024"));
+images.data().get(0).url();
+
+client.images().edit(ImageEditParams.of(model, "Snowy pine forest background").image(FileInput.of(Path.of("fox.png"))));
+// image / mask: URL strings go as JSON, FileInput values as multipart
+
+EmbeddingsResponse vectors = client.embeddings().create(EmbeddingParams.of(model, List.of("red fox", "arctic fox")));
+
+try (BinaryResponse speech = client.audio().speech().create(SpeechParams.of(model, "Red foxes hunt by sound.", voice))) {
+    speech.meta().cost(); // charge from X-Cost
+    speech.saveTo(Path.of("fox.mp3"));
+}
+
+TranscriptionResponse text = client.audio().transcriptions().create(TranscriptionParams.of(model, FileInput.of(Path.of("clip.mp3"))));
+```
+
+## Files
+
+```java
+FileObject file = client.files().upload(FileInput.of(Path.of("first-frame.png")));
+client.tasks().run(TaskCreateParams.of("seedance-2-5", Map.of("prompt", prompt, "image_url", file.url())), null);
+```
+
+The SDK registers the file with its SHA-256, uploads the bytes to the pre-signed URL (without your
+key) and waits until the file is `ready`.
+
+## Account and models
+
+```java
+Account account = client.account().retrieve();
+account.available();
+account.concurrency().categories(); // per category: limit() (null: unlimited), inUse(), queued()
+account.concurrency().models();     // models with a pool of their own
+
+ModelList models = client.models().list(new ModelListParams().modality("video"), RequestOptions.NONE);
+ModelDetail detail = client.models().retrieve("seedance-2-5"); // inputSchema(), outputSchema(), pricing()
+```
+
+## Compatibility surfaces
+
+OpenAI Videos, Anthropic Messages and OpenAI Responses are available too, for code that already speaks them:
+
+```java
+Video video = client.videos().create(VideoCreateParams.of("seedance-2-5").prompt(prompt).seconds("5"),
+        RequestOptions.builder().wait(Duration.ofSeconds(30)).build());
+byte[] mp4 = client.videos().downloadContent(video.id(), null).bytes(); // or "thumbnail"
+
+Message message = client.messages().create(MessageParams.of(model, 1024).message("user", "Hello"));
+try (Stream<StreamEvent> events = client.messages().stream(MessageParams.of(model, 1024).message("user", "Hello"))) {
+    for (StreamEvent e : events) {
+        System.out.println(e.type());
+    }
+}
+
+Response response = client.responses().create(ResponseParams.of(model, "Write a tagline."));
+response.outputText();
+```
+
+## Errors
+
+API errors are `ApiException` (`status()`, `type()`, `code()`, `param()`, `requestId()`,
+`retryAfter()`, `details()`), in the class of the error code:
+
+| Class | HTTP | Codes |
+|---|---|---|
+| `BadRequestException` | 400 | `invalid_parameter`, `missing_parameter`, `unsupported_parameter`, `invalid_json` |
+| `AuthenticationException` | 401 | `invalid_api_key`, `revoked_api_key` |
+| `BillingException` | 402 | `insufficient_balance`, `spend_limit_exceeded`, `account_restricted` |
+| `MaxCostExceededException` | 402 | `max_cost_exceeded` |
+| `PermissionDeniedException` | 403 | `account_suspended`, `ip_not_allowed`, `scope_not_allowed` |
+| `NotFoundException` | 404 | `model_not_found`, `resource_not_found` |
+| `ConflictException` | 409 | `request_in_progress` |
+| `TaskNotCancellableException` | 409 | `task_not_cancellable` |
+| `IdempotencyKeyReusedException` | 422 | `idempotency_key_reused` |
+| `ContentRejectedException` | 422 | `content_rejected` |
+| `InputUnprocessableException` | 422 | `input_unprocessable` |
+| `RateLimitException` | 429 | `concurrency_limit_exceeded`, `rate_limit_exceeded`, `rejection_rate_exceeded` |
+| `QueueFullException` | 429 | `queue_full` |
+| `InternalServerException` | 500 | `internal_error` |
+| `GenerationFailedException` | 502 | `generation_failed` |
+| `ServiceUnavailableException` | 503 | `service_unavailable` |
+| `GatewayTimeoutException` | 504 | `timeout` |
+
+`MaxCostExceededException` extends `BillingException`, the 422 classes `UnprocessableEntityException`,
+the 5xx classes `ServerException`. Transport
+failures are `ConnectionException` and `ApiTimeoutException`; everything extends `VberException`.
+
+`TaskNotCancellableException` extends `ConflictException` and `QueueFullException` extends
+`RateLimitException`. `queue_timeout` is never thrown by a call: it is the `code()` of the
+`TaskFailedException` of a task that waited longer than the maximum queue time (not charged).
+
+```java
+try {
+    client.tasks().create(params);
+} catch (QueueFullException e) {
+    System.out.println(e.details().get("queued") + " tasks already queued; retry after " + e.retryAfter());
+} catch (ApiException e) {
+    log.warn("{} {} ({})", e.code(), e.getMessage(), e.requestId()); // quote the request id to support
+}
+```
+
+## Retries and idempotency
+
+Connection errors, timeouts, `409 request_in_progress`, `429` and `503` are retried with exponential
+backoff, waiting exactly `Retry-After` when sent (a longer one than `maxRetryDelay` is thrown at
+once). Never retried: `409 task_not_cancellable`, and a `429 concurrency_limit_exceeded` whose
+`details().get("limit")` is `0` (the model is not available to your account, or your API key's own
+concurrency limit is 0). Every POST carries an `Idempotency-Key` (`sdk-<uuid>`), the same on every
+retry; set `idempotencyKey` to make a request safe to repeat across processes (keys are kept for 24
+hours).
+
+## Webhooks
+
+Verify every delivery over the **raw** body before trusting it:
+
+```java
+WebhookEvent event;
+try {
+    event = client.webhooks().verify(rawBody, headers); // headers: Map<String, String or List<String>>
+} catch (WebhookVerificationException e) {
+    return 400;
+}
+if ("task.succeeded".equals(event.type())) {
+    deliver(Webhooks.task(event)); // the full task snapshot
+}
+```
+
+- `X-Vber-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`; during a rotation the
+  header carries one `v1` per active secret, and several secrets may be configured.
+- Signatures older than five minutes are refused, against replays
+  (`Webhooks.verify(body, header, secrets, tolerance, now)` sets another tolerance).
+- Delivery is at least once and unordered: de-duplicate on `event.id()` (the `X-Event-Id` header).
+- `Webhooks.sign(body, secret, Instant.now())` produces a header for testing your own handler.
+
+## Money
+
+Money is a USD decimal string, never a float. Amounts (`cost`, `cost_estimate`, `balance`,
+`available`, `min_charge`, limits) have exactly four places (`"1.3955"`); catalogue unit prices
+(`PriceItem.price()`) have 4 to 9 (`"0.2790924"`) and are never rounded: a charge sums quantity × unit
+price and rounds up once to $0.0001. The helpers parse both exactly:
+
+```java
+long total = 0;
+for (Task t : page.data()) {
+    total += Money.toNanoUsd(t.cost() == null ? "0" : t.cost());
+}
+Money.formatUsd(total); // "12.4310"
+Money.formatUsd(30 * Money.toNanoUsd("0.2790924")); // "8.3728": 30 s, rounded up once
+```
+
+## Response metadata and unknown fields
+
+Every response has `meta()` (`requestId()`, `cost()` from `X-Cost`, rate-limit values,
+`concurrencyLimit()` and `concurrencyRemaining()` — from `X-Concurrency-*` on a synchronous generation
+response: the limit of the pool it counted in and how many more requests you can start now (the pool's
+free slots, or fewer when your API key's own concurrency limit leaves fewer); null when the pool is
+unlimited — `idempotencyKey()`, `headers()`). Fields added to the API after this SDK version are
+readable through `extra()` and `get(name)`.

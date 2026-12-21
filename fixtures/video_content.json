@@ -1,0 +1,17 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/videos/task_01MAB3P8A4EHQ9SJ7D7PVR0Z8S/content"
+  },
+  "response": {
+    "status": 302,
+    "headers": {
+      "Cache-Control": "private, no-store",
+      "Location": "https://cdn.vber.ai/r7d/1cec942708dc9d287783dace90801d9b/output.mp4",
+      "X-Ratelimit-Limit": "3000",
+      "X-Ratelimit-Remaining": "2992",
+      "X-Ratelimit-Reset": "1",
+      "X-Request-Id": "req_01MAB3PDGQFGSR32A1EETC91D7"
+    }
+  }
+}

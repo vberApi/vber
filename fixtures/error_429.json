@@ -1,0 +1,34 @@
+{
+  "synthetic": true,
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions"
+  },
+  "response": {
+    "status": 429,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Request-Id": "req_01M9T0SYNTHETIC0000000000AB",
+      "Retry-After": "1",
+      "X-Ratelimit-Limit": "3000",
+      "X-Ratelimit-Remaining": "0",
+      "X-Ratelimit-Reset": "1",
+      "X-Concurrency-Limit": "5",
+      "X-Concurrency-Remaining": "0"
+    },
+    "body": {
+      "error": {
+        "type": "rate_limit_error",
+        "code": "concurrency_limit_exceeded",
+        "message": "Too many requests are in progress for this account.",
+        "request_id": "req_01M9T0SYNTHETIC0000000000AB",
+        "details": {
+          "limit": 5,
+          "in_use": 5,
+          "category": "text",
+          "model": null
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,80 @@
+# Runs in the PUBLIC repository on GitHub when tools/release/release.py pushes v<version>.
+# No registry token is stored: npm and PyPI trust this workflow by name (trusted publishing),
+# which is set up once on each registry (docs/operations.zh-TW.md, "發布 SDK 與 CLI").
+# The npm job fails for the very first version, which npm wants published by a person
+# (release.py upload --only npm): it has nothing to trust before the package exists.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", cache-dependency-path: cli/go.sum }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: cd sdk && go vet ./... && go test ./...
+      - run: cd cli && go vet ./... && go test ./...
+      - run: cd typescript && npm ci && npm run typecheck && npm test
+      - run: cd python && pip install -e '.[dev]' && python -m pytest tests/unit -q
+
+  npm:
+    needs: verify
+    runs-on: ubuntu-24.04
+    environment: npm
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, registry-url: "https://registry.npmjs.org" }
+      - run: cd typescript && npm ci && npm run build && npm publish --access public
+
+  pypi:
+    needs: verify
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install build && python -m build python
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with: { packages-dir: python/dist }
+
+  cli:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27", cache-dependency-path: cli/go.sum }
+      - name: Build one static binary per platform
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          flags="-s -w -X go.vber.ai/cli/internal/build.Version=$version -X go.vber.ai/cli/internal/build.Commit=${GITHUB_SHA::7} -X go.vber.ai/cli/internal/build.Date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          mkdir out
+          for platform in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
+            os="${platform%/*}"; arch="${platform#*/}"; ext=""; [ "$os" = windows ] && ext=.exe
+            (cd cli && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$flags" -o "../out/vber_${version}_${os}_${arch}${ext}" ./cmd/vber)
+          done
+          cd out && sha256sum vber_* > SHA256SUMS
+      - name: Publish the release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create "$GITHUB_REF_NAME" out/* --title "$GITHUB_REF_NAME" --generate-notes

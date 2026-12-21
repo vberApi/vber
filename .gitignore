@@ -1,0 +1,7 @@
+node_modules/
+dist/
+*.tgz
+.venv/
+__pycache__/
+vendor/
+target/

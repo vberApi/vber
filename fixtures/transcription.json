@@ -1,0 +1,33 @@
+{
+  "synthetic": true,
+  "request": {
+    "method": "POST",
+    "path": "/v1/audio/transcriptions"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Request-Id": "req_01M9T0SYNTHETIC0000000000AB",
+      "X-Cost": "0.0005"
+    },
+    "body": {
+      "text": "Red foxes hunt by sound.",
+      "language": "en",
+      "duration": 2.1,
+      "segments": [
+        {
+          "id": 0,
+          "start": 0,
+          "end": 2.1,
+          "text": "Red foxes hunt by sound."
+        }
+      ],
+      "usage": {
+        "audio_minutes": 0.04
+      },
+      "cost": "0.0005",
+      "currency": "USD"
+    }
+  }
+}

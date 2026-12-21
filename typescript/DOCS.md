@@ -1,0 +1,403 @@
+---
+title: TypeScript SDK
+description: The official TypeScript and JavaScript client — Node 18+, Deno, Bun and edge runtimes.
+sdk: typescript
+package: '@vber.ai/sdk'
+version: 0.1.0
+install: npm install @vber.ai/sdk
+order: 1
+---
+
+# TypeScript SDK
+
+`@vber.ai/sdk` wraps the whole public API in a typed client with no runtime dependencies. It uses
+only `fetch`, Web Crypto and web streams, so the same package runs on Node 18+, Deno 2, Bun and
+edge runtimes, as ES modules or CommonJS. 繁體中文版：[`DOCS.zh-TW.md`](DOCS.zh-TW.md).
+
+## Install
+
+```sh
+npm install @vber.ai/sdk      # pnpm add / yarn add / bun add work the same
+```
+
+```ts
+import Vber from '@vber.ai/sdk';          // ESM
+const { Vber } = require('@vber.ai/sdk'); // CommonJS
+```
+
+## Configure
+
+```ts
+const client = new Vber({
+  apiKey: process.env.VBER_API_KEY, // the default
+  timeout: 120_000,                    // ms per attempt (default 10 min)
+  maxRetries: 3,                       // default 2
+});
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `apiKey` | `VBER_API_KEY` | Your key (`sk-vb-…`). Pass `null` to read the public catalogue anonymously. |
+| `baseURL` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
+| `timeout` | `600000` | Milliseconds to wait for one attempt. |
+| `maxRetries` | `2` | Retries after connection errors, timeouts, `409`, `429` and `503`. |
+| `maxRetryDelay` | `60000` | Longest `Retry-After` waited out automatically; a longer one is thrown at once. |
+| `defaultHeaders` | — | Extra headers on every API request (never sent to result downloads). |
+| `fetch` | global `fetch` | A custom implementation (proxies, instrumentation, tests). |
+| `webhookSecret` | `VBER_WEBHOOK_SECRET` | Secret(s) for `client.webhooks.verify()`. |
+| `dangerouslyAllowBrowser` | `false` | Allow a web page to hold the key. Call the API from your server instead. |
+
+Every method also takes per-call options: `{ idempotencyKey, timeout, maxRetries, headers, signal }`.
+
+## Chat
+
+```ts
+const completion = await client.chat.completions.create({
+  model: 'seed-2-1-turbo',
+  messages: [
+    { role: 'system', content: 'You are a concise copywriter.' },
+    { role: 'user', content: 'Write a one-line tagline for a documentary about red foxes.' },
+  ],
+});
+completion.choices[0].message.content;
+completion.usage.cost; // "0.0001" — the final charge, 4 decimals
+```
+
+Stream with `stream()` (or `create({ stream: true })`) and iterate with `for await`. The final chunk
+carries the usage and the charge; `finalCompletion()` joins everything into one completion.
+
+```ts
+const stream = await client.chat.completions.stream({ model: 'seed-2-1-turbo', messages });
+for await (const chunk of stream) {
+  process.stdout.write(chunk.choices[0]?.delta.content ?? '');
+}
+console.log(stream.usage?.cost);
+
+const joined = await (await client.chat.completions.stream({ model, messages })).finalCompletion();
+```
+
+Abort a stream with `stream.controller.abort()` (or pass `signal`); the request is canceled and the
+tokens produced so far are charged. An error after output started is thrown from the loop as a typed
+error.
+
+Model parameters that are not part of the OpenAI shape go straight into the body — they come from the
+model's `input_schema` (`client.models.retrieve(id)`).
+
+## Quotes
+
+Every generating resource has `quote()`: the request is validated and priced (`dry_run`) but nothing
+runs and nothing is charged.
+
+```ts
+const quote = await client.tasks.quote({ model: 'seedance-2-5', input: { prompt, duration: 5 } });
+quote.cost_estimate; // "1.4071": a conservative estimate, not a cap
+quote.charge_basis; // "actual_usage": the charge is the price of what the model actually used
+```
+
+Available on `chat.completions`, `embeddings`, `images`, `audio.speech`, `tasks`, `videos`,
+`messages` and `responses`. The quote is not a cap: the final charge follows the actual usage
+(tokens, images, output seconds …), usually below the quote, and above it only when the model used
+more than estimated — unless the call carries `max_cost`, which the charge never exceeds.
+
+## Max cost
+
+Every billable call takes `max_cost`, the most it may charge in USD (a string with at most 4
+decimals). A request whose estimate is above it fails with `MaxCostExceededError` (402) before any
+work; a stream stops where the next output would pass it (finish reason `length`); the charge never
+exceeds it. Set it on every call an agent or a batch job makes.
+
+```ts
+import { MaxCostExceededError } from '@vber.ai/sdk';
+
+try {
+  const task = await client.tasks.run({ model: 'seedance-2-5', input: { prompt, duration: 10 }, max_cost: '3.0000' });
+} catch (e) {
+  if (e instanceof MaxCostExceededError) console.log(e.message); // nothing ran, nothing was charged
+  else throw e;
+}
+```
+
+`quote()` with `max_cost` returns the quote of the capped request (`quote.max_cost`), or the same
+error when the estimate is above it.
+
+## Video and other long-running tasks
+
+`tasks.run()` creates the task with `Prefer: wait` (tasks that finish within a minute come back in the
+same call), polls with a growing interval otherwise, and resolves with the succeeded task:
+
+```ts
+const task = await client.tasks.run(
+  { model: 'seedance-2-5', input: { prompt: 'A red fox running through snow', duration: 5, resolution: '720p' } },
+  { maxWait: 10 * 60_000 },
+);
+task.output;          // { video_url: 'https://cdn…/out.mp4', … }
+task.cost;            // "1.4071"
+client.tasks.outputUrls(task); // every result URL, main artefact first
+```
+
+It throws `TaskFailedError` (with `code` and the task, whose `cost` is `"0.0000"` when refunded) for a
+failed or canceled task, and `WaitTimeoutError` (with the last state) after `maxWait`.
+
+The building blocks are available on their own:
+
+```ts
+const created = await client.tasks.create({ model, input, webhook_url, metadata: { order_id: '42' } }, { wait: 30 });
+const done = await client.tasks.wait(created.id, { maxWait: 300_000, pollInterval: 2_000 });
+await client.tasks.cancel(created.id);
+const one = await client.tasks.retrieve(created.id);
+```
+
+Download results without handing your key to the CDN — the SDK fetches result URLs itself, without
+credentials:
+
+```ts
+import { saveTo } from '@vber.ai/sdk/node'; // Node, Bun, Deno
+
+const file = await client.tasks.download(task);        // main artefact; { index } picks another
+await saveTo(file, 'fox.mp4');                        // streams to disk
+const bytes = await (await client.tasks.download(task)).bytes(); // or keep it in memory
+```
+
+Result files expire at `task.expires_at` (7 days by default).
+
+## Queue and cancellation
+
+Your account has a concurrency limit per model category (`text`, `image`, `video`, `audio`,
+`embedding`), and some models have a limit of their own; every request to a model counts in exactly
+one pool. A task over its pool's limit is not refused: it is accepted as `queued` with a queue
+position, `queue_position` (1 = next to start), and starts in creation order as slots free. Its
+price is fixed and its amount authorized when it is created; while it waits it holds no slot.
+`onUpdate` sees every state the SDK polls:
+
+```ts
+const task = await client.tasks.run(
+  { model: 'seedance-2-5', input: { prompt: 'A red fox running through snow' } },
+  {
+    maxWait: 30 * 60_000,
+    onUpdate: (t) => console.log(t.status === 'queued' ? `queued, position ${t.queue_position}` : t.status),
+  },
+);
+```
+
+Only a task that is still `queued` can be canceled: it is free and the authorized amount is released
+in full. Once the task has started (`processing`), canceling throws `TaskNotCancellableError` (409
+`task_not_cancellable`) and the task is not affected; it is charged only for what it produces. A
+running task can return to `queued` (its place kept) and is then cancelable again, free. A canceled
+task carries its `cost`: free when it was canceled while queued, possibly charged when support
+stopped it after it started:
+
+```ts
+import { TaskNotCancellableError, isCancellable } from '@vber.ai/sdk';
+
+if (isCancellable(created)) {
+  try {
+    await client.tasks.cancel(created.id); // status "canceled", cost "0.0000"
+  } catch (e) {
+    if (!(e instanceof TaskNotCancellableError)) throw e; // it started in the meantime
+  }
+}
+```
+
+- `queue_position` is a place in your own queue, not a time estimate; `queued_at` and `started_at`
+  tell when the task began waiting and when it started.
+- A full queue refuses the create with `QueueFullError` (429 `queue_full`): nothing is created or
+  charged, and `details` (`category`, `model`, `queued`, `queue_limit`) names the pool. A task that
+  waits longer than the maximum queue time fails with `queue_timeout` and is not charged.
+- `maxWait` bounds only your wait: after it, `WaitTimeoutError` carries the last state and the task
+  carries on, queued or running.
+- Synchronous requests never queue: over the limit they are refused with `RateLimitError`
+  (`concurrency_limit_exceeded`). Their responses report the pool in `_meta.concurrency`: `limit` is
+  the pool's limit, `remaining` how many more requests you can start now — the pool's free slots, or
+  fewer when your API key's own concurrency limit leaves fewer. A refusal by the key's own limit names
+  no pool (`details` has the key's `limit` and `in_use`, no `category`) and sends no `X-Concurrency-*`
+  headers. Synchronous requests share the pool with your tasks, so heavy synchronous traffic delays
+  the queued tasks of the same pool.
+- `account.retrieve()` lists each pool's limit with what is in use and queued. A model listed in
+  `concurrency.models` has a pool of its own; every other model counts in its category's pool.
+
+## Lists and pagination
+
+`tasks.list()` returns one page; iterating it walks every following page lazily.
+
+```ts
+const page = await client.tasks.list({ status: 'succeeded', limit: 50 });
+page.data;          // this page
+page.hasNextPage(); // and page.getNextPage()
+for await (const task of page) {
+  // every task, newest first
+}
+```
+
+## Images, embeddings, audio
+
+```ts
+const images = await client.images.generate({ model: 'seedream-5-5', prompt: 'A red fox in fresh snow', size: '1024x1024' });
+images.data[0].url;
+
+const edited = await client.images.edit({ model, prompt: 'Snowy pine forest background', image: await readFile('fox.png') });
+// image / mask: URLs are sent as JSON, Blob / Uint8Array / ArrayBuffer as multipart
+
+const vectors = await client.embeddings.create({ model, input: ['red fox', 'arctic fox'] });
+
+const speech = await client.audio.speech.create({ model, input: 'Red foxes hunt by sound.', voice });
+speech._meta.cost;                      // charge from X-Cost
+await saveTo(speech, 'fox.mp3');
+
+const text = await client.audio.transcriptions.create({ model, file: audioBytes, filename: 'clip.mp3' });
+```
+
+## Files
+
+Upload reference images, audio or video once and pass the returned URL to any URL parameter. The SDK
+registers the file with its SHA-256, uploads the bytes to the pre-signed URL (without your key) and
+waits until the file is `ready`:
+
+```ts
+import { readUpload } from '@vber.ai/sdk/node';
+
+const { data, filename, contentType } = await readUpload('first-frame.png');
+const file = await client.files.upload(data, { filename, contentType });
+await client.tasks.run({ model: 'seedance-2-5', input: { prompt, image_url: file.url } });
+```
+
+## Account and models
+
+```ts
+const account = await client.account.retrieve();
+account.available;           // what can be authorized right now
+account.concurrency.categories; // per category: limit, in_use, queued, next_tier
+account.concurrency.models;     // models with a pool of their own
+
+const models = await client.models.list({ modality: 'video' });
+const detail = await client.models.retrieve('seedance-2-5'); // input_schema, output_schema, pricing
+```
+
+With a key the prices are your account's; with `apiKey: null` the public prices.
+
+## Compatibility surfaces
+
+OpenAI Videos, Anthropic Messages and OpenAI Responses are available too, for code that already speaks them:
+
+```ts
+const video = await client.videos.create({ model: 'seedance-2-5', prompt, seconds: '5', size: '1280x720' }, { wait: 30 });
+const mp4 = await client.videos.downloadContent(video.id);                 // or { variant: 'thumbnail' }
+
+const message = await client.messages.create({ model, max_tokens: 1024, messages });
+for await (const event of await client.messages.create({ model, max_tokens: 1024, messages, stream: true })) { /* … */ }
+
+const response = await client.responses.create({ model, input: 'Write a tagline.' });
+```
+
+## Errors
+
+Every API error is an `APIError` with `status`, `type`, `code`, `message`, `param`, `requestId` and
+`retryAfter`. The class follows the error `code`:
+
+| Class | HTTP | Codes |
+|---|---|---|
+| `BadRequestError` | 400 | `invalid_parameter`, `missing_parameter`, `unsupported_parameter`, `invalid_json` |
+| `AuthenticationError` | 401 | `invalid_api_key`, `revoked_api_key` |
+| `BillingError` | 402 | `insufficient_balance`, `spend_limit_exceeded`, `account_restricted` |
+| `MaxCostExceededError` | 402 | `max_cost_exceeded` |
+| `PermissionDeniedError` | 403 | `account_suspended`, `ip_not_allowed`, `scope_not_allowed` |
+| `NotFoundError` | 404 | `model_not_found`, `resource_not_found` |
+| `ConflictError` | 409 | `request_in_progress` |
+| `TaskNotCancellableError` | 409 | `task_not_cancellable` |
+| `IdempotencyKeyReusedError` | 422 | `idempotency_key_reused` |
+| `ContentRejectedError` | 422 | `content_rejected` |
+| `InputUnprocessableError` | 422 | `input_unprocessable` |
+| `RateLimitError` | 429 | `concurrency_limit_exceeded`, `rate_limit_exceeded`, `rejection_rate_exceeded` |
+| `QueueFullError` | 429 | `queue_full` |
+| `InternalServerError` | 500 | `internal_error` |
+| `GenerationFailedError` | 502 | `generation_failed` |
+| `ServiceUnavailableError` | 503 | `service_unavailable` |
+| `GatewayTimeoutError` | 504 | `timeout` |
+
+`MaxCostExceededError` extends `BillingError`; the three 422 classes extend `UnprocessableEntityError`;
+the 5xx classes extend `ServerError`.
+Client-side failures are `APIConnectionError` and its subclass `APITimeoutError`.
+
+`TaskNotCancellableError` extends `ConflictError` and `QueueFullError` extends `RateLimitError`.
+`queue_timeout` is never thrown by a call: it is the `code` of the `TaskFailedError` of a task that
+waited longer than the maximum queue time (not charged).
+
+```ts
+import { BillingError, QueueFullError, APIError } from '@vber.ai/sdk';
+
+try {
+  await client.tasks.create({ model, input });
+} catch (e) {
+  if (e instanceof QueueFullError) {
+    console.log(`${e.details?.queued} tasks already queued; retry in ${e.retryAfter}s or cancel some`);
+  } else if (e instanceof BillingError) {
+    // top up
+  } else if (e instanceof APIError) {
+    console.error(e.code, e.message, e.requestId); // quote the request id to support
+  } else throw e;
+}
+```
+
+`message` may be a sanitised explanation from the model backend: treat it as untrusted text.
+
+## Retries, timeouts and idempotency
+
+- Connection errors, timeouts, `409 request_in_progress`, `429` and `503` are retried `maxRetries`
+  times with exponential backoff (0.5 s, 1 s, 2 s … with jitter), waiting exactly `Retry-After` when
+  the API sends it. A `Retry-After` longer than `maxRetryDelay` is thrown at once so you can decide.
+  Never retried: `409 task_not_cancellable`, and a `429 concurrency_limit_exceeded` whose
+  `details.limit` is `0` (the model is not available to your account, or your API key's own
+  concurrency limit is 0).
+- Every POST carries an `Idempotency-Key` (`sdk-<uuid>`), the same on every retry: the API replays
+  the first result instead of running and charging twice. Pass your own `idempotencyKey` to make a
+  request safe to repeat across processes (keys are kept for 24 hours).
+- `timeout` bounds one attempt; streams and downloads are bounded until their headers arrive, then
+  by your `signal`.
+
+## Webhooks
+
+Verify every delivery over the **raw** body before trusting it. Verification uses Web Crypto, so it
+is `async` and works on every runtime:
+
+```ts
+import { verifyWebhook, WebhookVerificationError } from '@vber.ai/sdk';
+
+app.post('/hooks/vber', express.raw({ type: 'application/json' }), async (req, res) => {
+  try {
+    const event = await verifyWebhook(req.body, req.headers, { secret: process.env.VBER_WEBHOOK_SECRET });
+    if (event.type === 'task.succeeded') await deliver(event.data); // the full task snapshot
+    res.sendStatus(204);
+  } catch (e) {
+    if (e instanceof WebhookVerificationError) return res.sendStatus(400);
+    throw e;
+  }
+});
+```
+
+- `X-Vber-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`; during a secret
+  rotation the header carries one `v1` per active secret, and `secret` may be an array.
+- Signatures older than `tolerance` seconds (default 300) are refused, against replays.
+- Delivery is at least once and unordered: de-duplicate on `event.id` (the `X-Event-Id` header).
+- `signWebhook(body, secret, timestamp)` produces a header for testing your own handler.
+
+## Money
+
+Money is a USD decimal string, never a float. Amounts (`cost`, `cost_estimate`, `balance`,
+`available`, `min_charge`, limits) have exactly four places (`"1.3955"`); catalogue unit prices
+(`PriceItem.price`) have 4 to 9 (`"0.2790924"`) and are never rounded: a charge sums quantity × unit
+price and rounds up once to $0.0001. The helpers parse both exactly:
+
+```ts
+import { toNanoUSD, formatUSD } from '@vber.ai/sdk';
+
+const total = tasks.map((t) => toNanoUSD(t.cost ?? '0')).reduce((a, b) => a + b, 0n);
+formatUSD(total); // "12.4310"
+formatUSD(30n * toNanoUSD('0.2790924')); // "8.3728": 30 s, rounded up once
+```
+
+## Response metadata
+
+Every object returned by the API carries a non-enumerable `_meta`: `requestId`, `cost` (`X-Cost`),
+`rateLimit`, `concurrency` (from `X-Concurrency-*` on a synchronous generation response: the `limit`
+of the pool it counted in and `remaining`, how many more requests you can start now — the pool's free
+slots, or fewer when your API key's own concurrency limit leaves fewer; absent when the pool is
+unlimited), `idempotencyKey`, `status` and the raw `headers`. It never appears in `JSON.stringify`.

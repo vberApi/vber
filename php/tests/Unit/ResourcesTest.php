@@ -1,0 +1,389 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Vber\Tests\Unit;
+
+use Nyholm\Psr7\Response;
+use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\RequestInterface;
+use Vber\ChatCompletionStream;
+use Vber\Exception;
+use Vber\FileInput;
+use Vber\Object\Task;
+use Vber\Tests\Support;
+
+final class ResourcesTest extends TestCase
+{
+    private const MSGS = [['role' => 'user', 'content' => 'Write a one-line tagline about red foxes.']];
+
+    public function testChatCreateAndStream(): void
+    {
+        [$c, $m] = Support::client(fn (RequestInterface $r) => Support::respond(Support::fixture(
+            str_contains((string) $r->getBody(), '"stream":true') ? 'chat_stream' : 'chat_completion',
+        )));
+        $out = $c->chat->completions->create(['model' => 'dev-chat', 'messages' => self::MSGS, 'temperature' => 0.2]);
+        $this->assertSame(['model' => 'dev-chat', 'messages' => self::MSGS, 'temperature' => 0.2], $m->json(0));
+        $this->assertSame($out->meta()->cost, $out->usage->cost);
+        $stream = $c->chat->completions->stream(['model' => 'dev-chat', 'messages' => self::MSGS]);
+        $this->assertInstanceOf(ChatCompletionStream::class, $stream);
+        $this->assertSame('text/event-stream', $m->calls[1]->getHeaderLine('Accept'));
+        $text = implode('', iterator_to_array($stream->text(), false));
+        $this->assertNotSame('', $text);
+        $this->assertSame('0.0001', $stream->usage['cost']);
+        $final = $c->chat->completions->stream(['model' => 'dev-chat', 'messages' => self::MSGS])->finalCompletion();
+        $this->assertSame($text, $final->text());
+        $this->assertSame('stop', $final->choices[0]->finish_reason);
+    }
+
+    public function testStreamErrorEvent(): void
+    {
+        $sse = "data: {\"id\":\"req_1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":null}]}\n\n"
+            . "data: {\"error\":{\"type\":\"api_error\",\"code\":\"generation_failed\",\"message\":\"Generation failed.\",\"request_id\":\"req_1\"}}\n\ndata: [DONE]\n\n";
+        [$c] = Support::client(fn () => new Response(200, ['Content-Type' => 'text/event-stream'], $sse));
+        $seen = 0;
+        try {
+            foreach ($c->chat->completions->stream(['model' => 'm', 'messages' => self::MSGS]) as $_) {
+                $seen++;
+            }
+            $this->fail('no exception');
+        } catch (Exception\GenerationFailedException $e) {
+            $this->assertNull($e->status);
+        }
+        $this->assertSame(1, $seen);
+    }
+
+    public function testMessagesAndResponses(): void
+    {
+        [$c] = Support::client(fn (RequestInterface $r) => Support::respond(Support::fixture(match (true) {
+            $r->getUri()->getPath() === '/v1/messages' && str_contains((string) $r->getBody(), '"stream":true') => 'messages_stream',
+            $r->getUri()->getPath() === '/v1/messages' => 'messages_create',
+            default => 'responses_create',
+        })));
+        $msg = $c->messages->create(['model' => 'dev-chat', 'max_tokens' => 64, 'messages' => self::MSGS]);
+        $this->assertSame('message', $msg->type);
+        $this->assertNotSame('', $msg->text());
+        $this->assertSame($msg->meta()->cost, $msg->usage->cost);
+        $types = [];
+        foreach ($c->messages->stream(['model' => 'dev-chat', 'max_tokens' => 64, 'messages' => self::MSGS]) as $ev) {
+            $types[] = $ev->type;
+        }
+        $this->assertSame('message_start', $types[0]);
+        $this->assertSame('message_stop', end($types));
+        $resp = $c->responses->create(['model' => 'dev-chat', 'input' => 'hi']);
+        $this->assertSame('completed', $resp->status);
+        $this->assertNotSame('', $resp->outputText());
+    }
+
+    public function testQuotesSendDryRun(): void
+    {
+        [$c, $m] = Support::client(fn () => Support::respond(Support::fixture('chat_quote')));
+        $q = $c->chat->completions->quote(['model' => 'dev-chat', 'messages' => self::MSGS]);
+        $this->assertSame('quote', $q->object);
+        $c->tasks->quote(['model' => 'v', 'input' => ['prompt' => 'x']]);
+        $c->images->quote(['model' => 'i', 'prompt' => 'x']);
+        $c->embeddings->quote(['model' => 'e', 'input' => 'x']);
+        $c->audio->speech->quote(['model' => 's', 'input' => 'x', 'voice' => 'v']);
+        $c->videos->quote(['model' => 'v', 'prompt' => 'x']);
+        $c->messages->quote(['model' => 'dev-chat', 'max_tokens' => 8, 'messages' => self::MSGS]);
+        $c->responses->quote(['model' => 'dev-chat', 'input' => 'x']);
+        $paths = array_map(fn (RequestInterface $r) => $r->getUri()->getPath(), $m->calls);
+        $this->assertSame(['/v1/chat/completions', '/v1/tasks', '/v1/images/generations', '/v1/embeddings', '/v1/audio/speech', '/v1/videos', '/v1/messages', '/v1/responses'], $paths);
+        foreach (array_keys($m->calls) as $i) {
+            $this->assertTrue($m->json($i)['dry_run']);
+        }
+    }
+
+    public function testQuoteStatesChargeBasisAndMaxCost(): void
+    {
+        [$c, $m] = Support::client(fn (RequestInterface $r) => Support::respond(Support::fixture($r->getUri()->getPath() === '/v1/tasks' ? 'task_quote' : 'chat_quote')));
+        $q = $c->tasks->quote(['model' => 'v', 'input' => ['prompt' => 'x'], 'max_cost' => '5.0000']);
+        $this->assertSame(['5.0000', true], [$m->json(0)['max_cost'], $m->json(0)['dry_run']]);
+        $this->assertSame(['actual_usage', '5.0000'], [$q->charge_basis, $q->max_cost]);
+        $this->assertNull($c->chat->completions->quote(['model' => 'dev-chat', 'messages' => self::MSGS])->max_cost);
+    }
+
+    public function testMaxCostReachesEveryBillableCall(): void
+    {
+        [$c, $m] = Support::client(function (RequestInterface $r) {
+            $stream = $r->getHeaderLine('Accept') === 'text/event-stream';
+            return Support::respond(Support::fixture(match ($r->getUri()->getPath()) {
+                '/v1/audio/speech' => 'speech',
+                '/v1/audio/transcriptions' => 'transcription',
+                '/v1/embeddings' => 'embeddings',
+                '/v1/tasks' => 'task_create',
+                '/v1/videos' => 'video_create',
+                '/v1/responses' => 'responses_create',
+                '/v1/messages' => 'messages_create',
+                '/v1/chat/completions' => $stream ? 'chat_stream' : 'chat_completion',
+                default => 'image_generation',
+            }));
+        });
+        $cap = ['max_cost' => '0.5000'];
+        $c->chat->completions->create(['model' => 'm', 'messages' => self::MSGS] + $cap);
+        $c->chat->completions->stream(['model' => 'm', 'messages' => self::MSGS] + $cap)->finalCompletion();
+        $c->embeddings->create(['model' => 'e', 'input' => 'x'] + $cap);
+        $c->images->generate(['model' => 'i', 'prompt' => 'x'] + $cap);
+        $c->images->edit(['model' => 'i', 'prompt' => 'x', 'image' => 'https://example.com/a.png'] + $cap);
+        $c->images->edit(['model' => 'i', 'prompt' => 'x', 'image' => new FileInput("\x01", 'a.png')] + $cap);
+        $c->audio->speech->create(['model' => 's', 'input' => 'x', 'voice' => 'v'] + $cap);
+        $c->audio->transcriptions->create(['file' => new FileInput("\x01", 'a.wav'), 'model' => 't'] + $cap);
+        $c->tasks->create(['model' => 'v', 'input' => ['prompt' => 'x']] + $cap);
+        $c->videos->create(['model' => 'v', 'prompt' => 'x'] + $cap);
+        $c->videos->create(['model' => 'v', 'prompt' => 'x', 'input_reference' => new FileInput("\x01", 'r.png')] + $cap);
+        $c->messages->create(['model' => 'm', 'max_tokens' => 8, 'messages' => self::MSGS] + $cap);
+        $c->responses->create(['model' => 'm', 'input' => 'x'] + $cap);
+        $this->assertCount(13, $m->calls);
+        foreach ($m->calls as $i => $r) {
+            if (str_starts_with($r->getHeaderLine('Content-Type'), 'multipart/form-data')) {
+                $this->assertStringContainsString("name=\"max_cost\"\r\n\r\n0.5000\r\n", $m->bodies[$i], $r->getUri()->getPath());
+            } else {
+                $this->assertSame('0.5000', $m->json($i)['max_cost'], $r->getUri()->getPath());
+            }
+        }
+    }
+
+    public function testMaxCostExceededIsTypedAndNotRetried(): void
+    {
+        [$c, $m] = Support::client(fn () => Support::respond(Support::fixture('error_402_max_cost')), ['max_retries' => 2]);
+        try {
+            $c->images->generate(['model' => 'i', 'prompt' => 'x', 'max_cost' => '0.0001']);
+            $this->fail('no exception');
+        } catch (Exception\MaxCostExceededException $e) {
+            $this->assertInstanceOf(Exception\BillingException::class, $e);
+            $this->assertSame([402, 'max_cost_exceeded', 'max_cost'], [$e->status, $e->errorCode, $e->param]);
+        }
+        $this->assertCount(1, $m->calls);
+    }
+
+    public function testEmbeddingsImagesEdit(): void
+    {
+        [$c, $m] = Support::client(fn (RequestInterface $r) => Support::respond(Support::fixture($r->getUri()->getPath() === '/v1/embeddings' ? 'embeddings' : 'image_generation')));
+        $e = $c->embeddings->create(['model' => 'dev-embedding', 'input' => 'fox']);
+        $this->assertIsArray($e->data[0]->embedding);
+        $img = $c->images->generate(['model' => 'seedream-4-0', 'prompt' => 'fox', 'size' => '1024x1024']);
+        $this->assertSame($img->meta()->cost, $img->cost);
+        $c->images->edit(['model' => 'm', 'prompt' => 'p', 'image' => 'https://example.com/a.png']);
+        $this->assertSame('https://example.com/a.png', $m->json(2)['image']);
+        $c->images->edit(['model' => 'm', 'prompt' => 'p', 'n' => 2, 'image' => [new FileInput("\x01", 'a.png', 'image/png'), new FileInput("\x02")], 'mask' => new FileInput("\x03", 'm.png')]);
+        $this->assertStringStartsWith('multipart/form-data; boundary=', $m->calls[3]->getHeaderLine('Content-Type'));
+        $this->assertSame(2, substr_count($m->bodies[3], 'name="image"'));
+        $this->assertStringContainsString('name="mask"', $m->bodies[3]);
+        $this->assertStringContainsString("name=\"n\"\r\n\r\n2", $m->bodies[3]);
+    }
+
+    public function testSpeechAndTranscription(): void
+    {
+        [$c, $m] = Support::client(fn (RequestInterface $r) => Support::respond(Support::fixture($r->getUri()->getPath() === '/v1/audio/speech' ? 'speech' : 'transcription')));
+        $audio = $c->audio->speech->create(['model' => 's', 'input' => 'Hello', 'voice' => 'v']);
+        $this->assertSame('audio/mpeg', $audio->contentType);
+        $this->assertSame('0.0012', $audio->meta->cost);
+        $this->assertSame('ID3', substr($audio->contents(), 0, 3));
+        $tr = $c->audio->transcriptions->create(['file' => new FileInput('RIFF', 'a.wav'), 'model' => 't', 'language' => 'en']);
+        $this->assertInstanceOf(\Vber\Object\TranscriptionResponse::class, $tr);
+        $this->assertSame('Red foxes hunt by sound.', $tr->text);
+        $this->assertStringContainsString('filename="a.wav"', $m->bodies[1]);
+    }
+
+    public function testTasksCreateListCancel(): void
+    {
+        $list = Support::fixture('task_list');
+        [$c, $m] = Support::client(function (RequestInterface $r) use ($list) {
+            parse_str($r->getUri()->getQuery(), $q);
+            return match (true) {
+                $r->getMethod() === 'POST' && $r->getUri()->getPath() === '/v1/tasks' => Support::respond(Support::fixture('task_create_wait')),
+                str_ends_with($r->getUri()->getPath(), '/cancel') => Support::respond(Support::fixture('task_cancel')),
+                isset($q['cursor']) => Support::json(200, ['object' => 'list', 'data' => [$list['response']['body']['data'][0]], 'next_cursor' => null]),
+                default => Support::respond($list),
+            };
+        });
+        $t = $c->tasks->create(['model' => 'seedance-1-0-pro-fast', 'input' => ['prompt' => 'x']], ['wait' => 90]);
+        $this->assertSame('wait=60', $m->calls[0]->getHeaderLine('Prefer'));
+        $this->assertTrue($t->isTerminal());
+        $this->assertSame($t->cost, $t->meta()->cost);
+        $page = $c->tasks->list(['limit' => 2, 'status' => 'succeeded']);
+        $this->assertCount(2, $page->data);
+        $this->assertTrue($page->hasNextPage());
+        $this->assertCount(3, iterator_to_array($page, false));
+        parse_str($m->calls[2]->getUri()->getQuery(), $q);
+        $this->assertSame($list['response']['body']['next_cursor'], $q['cursor']);
+        $this->assertSame('succeeded', $q['status']);
+        $canceled = $c->tasks->cancel('task_1');
+        $this->assertSame('task', $canceled->object);
+        $this->assertSame('/v1/tasks/task_1/cancel', $m->calls[3]->getUri()->getPath());
+        $this->assertSame('POST', $m->calls[3]->getMethod());
+        $this->assertSame('canceled', $canceled->status);
+        $this->assertSame('0.0000', $canceled->cost);
+        $this->assertNull($canceled->started_at);
+        $this->assertNull($canceled->queue_position);
+
+        [$c] = Support::client(fn () => Support::respond(Support::fixture('error_409_not_cancellable')));
+        try {
+            $c->tasks->cancel('task_1');
+            $this->fail('no exception');
+        } catch (Exception\TaskNotCancellableException $e) {
+            $this->assertSame('409 task_not_cancellable: This task has already started or finished and can no longer be canceled.', $e->getMessage());
+        }
+        $this->expectException(Exception\TaskNotCancellableException::class);
+        $c->videos->delete('task_1');
+    }
+
+    public function testQueuedTaskAndOnUpdate(): void
+    {
+        $queued = Support::fixture('task_queued')['response']['body'];
+        $done = Support::fixture('task_succeeded')['response']['body'];
+        $t = Task::from($queued);
+        $this->assertSame('queued', $t->status);
+        $this->assertSame(1, $t->queue_position);
+        $this->assertNotNull($t->queued_at);
+        $this->assertNull($t->started_at);
+        $this->assertTrue($t->isCancellable());
+        $this->assertFalse($t->isTerminal());
+        $this->assertFalse(Task::from($done)->isCancellable());
+        $states = [
+            ['queue_position' => 3] + $queued, ['queue_position' => 2] + $queued, $queued,
+            ['status' => 'processing', 'queue_position' => null, 'started_at' => $queued['created_at'] + 5] + $queued, $done,
+        ];
+        [$c] = Support::client(fn (RequestInterface $r, int $i) => Support::json(200, $states[min($i, count($states) - 1)]));
+        $seen = [];
+        $out = $c->tasks->wait($queued['id'], ['poll_interval' => 0.01, 'on_update' => function (Task $u) use (&$seen): void {
+            $seen[] = $u->status . ':' . ($u->queue_position ?? '-');
+        }]);
+        $this->assertSame('succeeded', $out->status);
+        $this->assertSame(['queued:3', 'queued:2', 'queued:1', 'processing:-', 'succeeded:-'], $seen);
+
+        // run(): a task that never left the queue fails with queue_timeout and is not charged.
+        $timedOut = ['status' => 'failed', 'queue_position' => null, 'cost' => '0.0000', 'error' => ['type' => 'rate_limit_error', 'code' => 'queue_timeout',
+            'message' => 'The task waited in the queue longer than the maximum queue time and was not started. Nothing was charged.']] + $queued;
+        [$c] = Support::client(fn (RequestInterface $r, int $i) => Support::json(200, $i === 0 ? $queued : $timedOut));
+        $runSeen = [];
+        try {
+            $c->tasks->run(['model' => 'v', 'input' => []], ['poll_interval' => 0.01, 'on_update' => function (Task $u) use (&$runSeen): void {
+                $runSeen[] = $u->status;
+            }]);
+            $this->fail('no exception');
+        } catch (Exception\TaskFailedException $e) {
+            $this->assertSame('queue_timeout', $e->errorCode);
+            $this->assertSame('0.0000', $e->task->cost);
+        }
+        $this->assertSame(['queued', 'failed'], $runSeen);
+    }
+
+    public function testWaitPollsAndRunFails(): void
+    {
+        $queued = Support::fixture('task_create')['response']['body'];
+        $done = Support::fixture('task_succeeded')['response']['body'];
+        [$c, $m, $sleeps] = Support::client(fn (RequestInterface $r, int $i) => Support::json(200, $i < 2 ? $queued : $done));
+        $t = $c->tasks->wait($queued['id'], ['poll_interval' => 0.01]);
+        $this->assertSame('succeeded', $t->status);
+        $this->assertCount(3, $m->calls);
+        $this->assertCount(2, $sleeps);
+        // The quote stays beside the charge once the task is terminal; no max_cost was set.
+        // It is an estimate, not a cap, so the charge may differ from it.
+        $this->assertNotNull($t->cost);
+        $this->assertNotNull($t->cost_estimate);
+        $this->assertNull($t->max_cost);
+        $this->assertSame('0.5000', Task::from(['max_cost' => '0.5000'] + $done)->max_cost);
+
+        $failed = ['status' => 'failed', 'output' => null, 'cost' => '0.0000', 'error' => ['type' => 'api_error', 'code' => 'generation_failed', 'message' => 'Generation failed.']] + $done;
+        [$c, $m] = Support::client(fn () => Support::json(200, $failed));
+        try {
+            $c->tasks->run(['model' => 'v', 'input' => []]);
+            $this->fail('no exception');
+        } catch (Exception\TaskFailedException $e) {
+            $this->assertSame('generation_failed', $e->errorCode);
+            $this->assertSame('0.0000', $e->task->cost);
+        }
+        $this->assertMatchesRegularExpression('/^wait=\d+$/', $m->calls[0]->getHeaderLine('Prefer'));
+
+        $waiting = Support::fixture('task_queued')['response']['body'];
+        [$c] = Support::client(fn () => Support::json(200, $waiting));
+        try {
+            $c->tasks->wait(Task::from($waiting), ['max_wait' => 0.05, 'poll_interval' => 0.02]);
+            $this->fail('no exception');
+        } catch (Exception\WaitTimeoutException $e) {
+            $this->assertSame($waiting['id'], $e->task->id);
+            $this->assertStringContainsString('still queued (position 1)', $e->getMessage());
+        }
+    }
+
+    public function testDownloadsNeverSendTheKey(): void
+    {
+        $done = Task::from(Support::fixture('task_succeeded')['response']['body']);
+        $redirect = Support::fixture('video_content');
+        [$c, $m] = Support::client(fn (RequestInterface $r) => str_ends_with($r->getUri()->getPath(), '/content')
+            ? Support::respond($redirect)
+            : new Response(200, ['Content-Type' => 'video/mp4'], "\x00\x00\x00\x18ftypmp42"), ['default_headers' => ['X-Secret' => 's']]);
+        $path = tempnam(sys_get_temp_dir(), 'mp4');
+        $this->assertSame(12, $c->tasks->downloadTo($done, $path));
+        $this->assertSame('ftyp', substr((string) file_get_contents($path), 4, 4));
+        $this->assertSame($done->outputUrls()[0], (string) $m->calls[0]->getUri());
+        $this->assertFalse($m->calls[0]->hasHeader('Authorization'));
+        $this->assertFalse($m->calls[0]->hasHeader('X-Secret'));
+        $v = $c->videos->downloadContent('task_1', 'thumbnail');
+        $this->assertSame('variant=thumbnail', $m->calls[1]->getUri()->getQuery());
+        $this->assertTrue($m->calls[1]->hasHeader('Authorization'));
+        $this->assertSame($redirect['response']['headers']['Location'], (string) $m->calls[2]->getUri());
+        $this->assertFalse($m->calls[2]->hasHeader('Authorization'));
+        $this->assertSame(12, strlen($v->contents()));
+        $this->expectExceptionMessage('only succeeded');
+        $c->tasks->download(Task::from(['status' => 'failed'] + $done->toArray()));
+    }
+
+    public function testOutputUrlsOrder(): void
+    {
+        $t = Task::from(['output' => ['thumbnail_url' => 'https://c/t.jpg', 'video_url' => 'https://c/v.mp4', 'image_urls' => ['https://c/1.png'], 'seed' => 7]]);
+        $this->assertSame(['https://c/1.png', 'https://c/v.mp4', 'https://c/t.jpg'], $t->outputUrls());
+    }
+
+    public function testVideosCreateListDelete(): void
+    {
+        [$c, $m] = Support::client(fn (RequestInterface $r) => match ($r->getMethod()) {
+            'DELETE' => Support::json(200, ['id' => 'task_1', 'object' => 'video.deleted', 'deleted' => true]),
+            'GET' => Support::respond(Support::fixture('video_list')),
+            default => Support::respond(Support::fixture('video_create')),
+        });
+        $v = $c->videos->create(['model' => 'm', 'prompt' => 'fox', 'seconds' => '4'], ['wait' => 10]);
+        $this->assertSame('video', $v->object);
+        $this->assertSame('wait=10', $m->calls[0]->getHeaderLine('Prefer'));
+        $this->assertSame('video', $c->videos->list(['limit' => 1])->data[0]->object);
+        $this->assertTrue($c->videos->delete('task_1')->deleted);
+        $c->videos->create(['model' => 'm', 'prompt' => 'p', 'input_reference' => new FileInput('png', 'ref.png', 'image/png')]);
+        $this->assertStringContainsString('name="input_reference"; filename="ref.png"', $m->bodies[3]);
+    }
+
+    public function testFilesUpload(): void
+    {
+        $created = Support::fixture('file_create')['response']['body'];
+        $created['upload']['url'] = 'http://storage.test/up/x.png?X-Amz-Credential=vber%2F20261214%2Fus-east-1&X-Amz-Signature=abc';
+        [$c, $m] = Support::client(function (RequestInterface $r, int $i) use ($created) {
+            if ($r->getUri()->getHost() === 'storage.test') {
+                return new Response(200);
+            }
+            if ($r->getMethod() === 'POST') {
+                return Support::json(200, $created);
+            }
+            $ready = $i >= 3;
+            return Support::json(200, ['status' => $ready ? 'ready' : 'pending', 'url' => $ready ? 'http://api.test/v1/files/x' : null, 'upload' => null] + $created);
+        });
+        $f = $c->files->upload(new FileInput('hello png', 'fox.png', 'image/png'));
+        $this->assertSame('ready', $f->status);
+        $reg = $m->json(0);
+        $this->assertSame(9, $reg['size']);
+        $this->assertSame(hash('sha256', 'hello png'), $reg['sha256']);
+        $put = $m->calls[1];
+        $this->assertSame('PUT', $put->getMethod());
+        $this->assertFalse($put->hasHeader('Authorization'));
+        $this->assertSame($created['upload']['url'], (string) $put->getUri());
+        $this->assertSame('hello png', $m->bodies[1]);
+    }
+
+    public function testFilesUploadRejected(): void
+    {
+        $created = Support::fixture('file_create')['response']['body'];
+        [$c] = Support::client(fn (RequestInterface $r) => $r->getMethod() === 'PUT' ? new Response(200)
+            : ($r->getMethod() === 'POST' ? Support::json(200, $created) : Support::json(200, ['status' => 'rejected'] + $created)));
+        $this->expectException(Exception\FileRejectedException::class);
+        $c->files->upload(new FileInput('x', 'x.png', 'image/png'));
+    }
+}

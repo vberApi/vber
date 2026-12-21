@@ -1,0 +1,61 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/tasks",
+    "body": {
+      "model": "seedance-1-0-pro-fast",
+      "input": {
+        "prompt": "A red fox running through snow",
+        "duration": 4,
+        "resolution": "480p"
+      },
+      "metadata": {
+        "order_id": "42"
+      }
+    },
+    "headers": {
+      "Prefer": "wait=30"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Cache-Control": "private, no-store",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Cost": "0.0483",
+      "X-Ratelimit-Limit": "3000",
+      "X-Ratelimit-Remaining": "2998",
+      "X-Ratelimit-Reset": "1",
+      "X-Request-Id": "req_01MAB3PB8XEYR8ANZCN6EEFDN1"
+    },
+    "body": {
+      "id": "task_01MAB3PB8XFQBBSS9P6AQQ86XG",
+      "object": "task",
+      "model": "seedance-1-0-pro-fast",
+      "status": "succeeded",
+      "queue_position": null,
+      "progress": 100,
+      "output": {
+        "video_url": "https://cdn.vber.ai/r7d/d031f02f7b2b566057196bf434ef3aa9/output.mp4"
+      },
+      "output_expired": false,
+      "error": null,
+      "cost": "0.0483",
+      "cost_estimate": "0.0472",
+      "max_cost": null,
+      "currency": "USD",
+      "usage": {
+        "output_tokens": 40176,
+        "output_seconds": 4
+      },
+      "created_at": 1797816790,
+      "queued_at": null,
+      "started_at": 1797816790,
+      "completed_at": 1797816792,
+      "expires_at": 1798421592,
+      "metadata": {
+        "order_id": "42"
+      }
+    }
+  }
+}

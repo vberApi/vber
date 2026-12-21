@@ -1,0 +1,24 @@
+{
+  "note": "Envelope copied from a real 503 of the test deployment; Retry-After shortened to 1 s.",
+  "synthetic": true,
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions"
+  },
+  "response": {
+    "status": 503,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Request-Id": "req_01M9T0SYNTHETIC0000000000AB",
+      "Retry-After": "1"
+    },
+    "body": {
+      "error": {
+        "type": "api_error",
+        "code": "service_unavailable",
+        "message": "The service is temporarily unavailable. Please retry later.",
+        "request_id": "req_01M9T0SYNTHETIC0000000000AB"
+      }
+    }
+  }
+}

@@ -1,0 +1,359 @@
+---
+title: PHP SDK
+description: 官方 PHP 用戶端：相容 PSR-18、支援 PHP 8.1+，以 Composer 安裝。
+sdk: php
+package: vber/sdk
+version: 0.1.0
+install: composer require vber/sdk
+order: 4
+---
+
+# PHP SDK
+
+`vber/sdk` 為 PHP 8.1+ 包裝整個公開 API，可搭配任何 PSR-18 HTTP 用戶端與 PSR-17 factory。
+回應是唯讀物件：欄位可以用屬性（`$task->status`）或陣列鍵（`$task['status']`）讀取。
+English: [`DOCS.md`](DOCS.md)。
+
+## 安裝
+
+```sh
+composer require vber/sdk symfony/http-client nyholm/psr7
+```
+
+已安裝 Symfony HttpClient（或 Guzzle）時，用戶端會自行完成設定：啟用逾時、關閉自動重新導向。其他
+PSR-18 用戶端會透過 `php-http/discovery` 找到，或由你明確傳入。
+
+## 設定
+
+```php
+$client = new Vber\Client([
+    'timeout' => 120,     // seconds, for the client the SDK builds
+    'max_retries' => 3,
+]);
+```
+
+| 選項 | 預設值 | 說明 |
+|---|---|---|
+| `api_key` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。傳入 `null` 可匿名讀取公開的模型目錄。 |
+| `base_url` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
+| `timeout` | `600` | 秒數，套用在 SDK 建立的 Symfony 或 Guzzle 用戶端上。 |
+| `max_retries` | `2` | 連線錯誤、逾時、`409`、`429` 與 `503` 之後的重試次數。 |
+| `max_retry_delay` | `60` | 自動等待的 `Retry-After` 上限；更長的會立即拋出。 |
+| `default_headers` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
+| `http_client` | 自動 | 任何 `Psr\Http\Client\ClientInterface`。請設定為**不**自動跟隨重新導向。 |
+| `request_factory`、`stream_factory` | 自動 | PSR-17 factory。 |
+| `webhook_secret` | `VBER_WEBHOOK_SECRET` | `$client->webhooks` 使用的密鑰（可多組）。 |
+
+每個方法都以陣列接收參數（未知的欄位，例如模型 `input_schema` 中的模型參數，會原樣送出），並可再傳入
+選用的 `$options` 陣列：`idempotency_key`、`max_retries`、`headers`，以及建立任務與影片時的 `wait`。
+
+## 對話
+
+```php
+$completion = $client->chat->completions->create([
+    'model' => 'seed-2-1-turbo',
+    'messages' => [
+        ['role' => 'system', 'content' => 'You are a concise copywriter.'],
+        ['role' => 'user', 'content' => 'Write a one-line tagline for a documentary about red foxes.'],
+    ],
+]);
+$completion->text();
+$completion->usage->cost; // "0.0001" — the final charge, 4 decimals
+```
+
+以 `stream()` 取得串流；最後一個 chunk 帶有用量與扣費金額，`finalCompletion()` 會把所有內容合併成
+一個完整的 completion，`text()` 則只產出文字：
+
+```php
+$stream = $client->chat->completions->stream(['model' => 'seed-2-1-turbo', 'messages' => $messages]);
+foreach ($stream->text() as $delta) {
+    echo $delta;
+}
+echo $stream->usage['cost'];
+```
+
+`$stream->close()` 會取消請求，已產生的 token 照常扣費。串流需要能以串流方式讀取回應主體的用戶端
+（Symfony HttpClient 可以；Guzzle 預設會先緩衝）。
+
+## 報價
+
+每個生成類資源都有 `quote()`：請求會經過驗證並計價（`dry_run`），但不會執行，也不會扣費。
+
+```php
+$quote = $client->tasks->quote(['model' => 'seedance-2-5', 'input' => ['prompt' => $prompt, 'duration' => 5]]);
+$quote->cost_estimate; // "1.4071": a conservative estimate, not a cap
+$quote->charge_basis;  // "actual_usage": the charge is the price of what the model actually used
+```
+
+報價並非上限：最終扣費依實際用量（token、圖片、輸出秒數……）計算，通常低於報價，只有在模型用量超過
+預估時才會高於報價——除非這次呼叫帶有 `max_cost`，扣費絕不超過它。
+
+## 費用上限
+
+每個計費呼叫都接受 `max_cost`，也就是這次呼叫最多可以扣多少美元（字串，最多四位小數）。預估高於它的
+請求會在任何工作開始之前拋出 `MaxCostExceededException`（402）；串流會在下一段輸出將超過它時停止
+（finish reason 為 `length`）；扣費絕不超過它。由 Agent 或批次作業發出的每個呼叫都應設定它。
+
+```php
+try {
+    $task = $client->tasks->run(['model' => 'seedance-2-5', 'input' => ['prompt' => $prompt, 'duration' => 10], 'max_cost' => '3.0000']);
+} catch (\Vber\Exception\MaxCostExceededException $e) {
+    echo $e->getMessage(); // nothing ran, nothing was charged
+}
+```
+
+帶有 `max_cost` 的 `quote()` 會回傳設了上限之請求的報價（`$quote->max_cost`）；預估高於上限時則拋出同一個例外。
+
+## 影片與其他長時間任務
+
+`tasks->run()` 以 `Prefer: wait` 建立任務（一分鐘內完成的任務會在同一個呼叫中回傳），否則以逐漸拉長的
+間隔輪詢，最後回傳成功的任務：
+
+```php
+use Vber\Exception\TaskFailedException;
+use Vber\Exception\WaitTimeoutException;
+
+try {
+    $task = $client->tasks->run(
+        ['model' => 'seedance-2-5', 'input' => ['prompt' => 'A red fox running through snow', 'duration' => 5]],
+        ['max_wait' => 600],
+    );
+    $task->outputUrls(); // every result URL, main artefact first
+} catch (TaskFailedException $e) {
+    echo $e->errorCode, ' ', $e->task->cost; // "0.0000" when refunded
+} catch (WaitTimeoutException $e) {
+    echo $e->task->status;
+}
+```
+
+各個步驟：
+
+```php
+$created = $client->tasks->create(['model' => $model, 'input' => $input, 'webhook_url' => $url], ['wait' => 30]);
+$done = $client->tasks->wait($created->id, ['max_wait' => 300, 'poll_interval' => 2]);
+$client->tasks->cancel($created->id);
+$client->tasks->retrieve($created->id);
+```
+
+下載結果時不必把金鑰交給 CDN：
+
+```php
+$client->tasks->downloadTo($task, 'fox.mp4');          // streams to disk
+$bytes = $client->tasks->download($task, 1)->contents(); // any result, in memory
+```
+
+## 排隊與取消
+
+你的帳戶在每個模型類別（`text`、`image`、`video`、`audio`、`embedding`）各有一個並行上限，部分模型另
+有自己的上限；每個對模型的請求都只計入一個名額池。超過名額池上限的任務不會被拒絕：它會以 `queued` 狀
+態被接受並帶有排隊位置 `queue_position`（1 表示下一個開始），名額空出時依建立順序開始。任務的價格在
+建立時即已固定、金額即已預授權；排隊期間不佔用名額。`on_update` 會收到 SDK 輪詢到的每個狀態：
+
+```php
+$task = $client->tasks->run(
+    ['model' => 'seedance-2-5', 'input' => ['prompt' => 'A red fox running through snow']],
+    ['max_wait' => 1800, 'on_update' => function (Vber\Object\Task $t): void {
+        echo $t->status === 'queued' ? "queued, position {$t->queue_position}\n" : "{$t->status}\n";
+    }],
+);
+```
+
+只有仍在 `queued` 的任務可以取消：取消免費，預授權的金額全額釋放。任務一旦開始（`processing`），
+取消會拋出 `TaskNotCancellableException`（409 `task_not_cancellable`），
+任務不受影響，只依實際產出收費。執行中的任務可能退回 `queued`（保留原本的位置），
+此時可再免費取消。已取消的任務帶有其 `cost`：排隊中取消的不收費；開始後由客服停止的可能有費用：
+
+```php
+if ($created->isCancellable()) {
+    try {
+        $client->tasks->cancel($created->id); // status "canceled", cost "0.0000"
+    } catch (Vber\Exception\TaskNotCancellableException $e) {
+        // it started in the meantime
+    }
+}
+```
+
+- `queue_position` 是你自己佇列中的位置，不是預估時間；`queued_at` 與 `started_at` 分別說明任務何時
+  開始排隊、何時開始執行。
+- 佇列已滿時，建立任務會以 `QueueFullException`（429 `queue_full`）拒絕：不會建立任務、不會扣費，
+  `details`（`category`、`model`、`queued`、`queue_limit`）會指出是哪個名額池。排隊超過最長排隊時間
+  的任務會以 `queue_timeout` 失敗，且不收費。
+- `max_wait` 只限制你等待的時間：超過後 `WaitTimeoutException` 會帶著最後一次取得的狀態，而任務仍會
+  繼續排隊或執行。
+- 同步請求從不排隊：超過上限時會以 `RateLimitException`（`concurrency_limit_exceeded`）拒絕。其回應會
+  在 `meta()->concurrency` 中回報名額池：`limit` 為名額池的上限，`remaining` 為此刻還能再發起的請求
+  數——即名額池的剩餘名額；若你的 API 金鑰自身的並行上限剩下的更少，則為金鑰剩下的名額。因金鑰自身的上
+  限而被拒時不指明名額池（`details` 只有金鑰的 `limit` 與 `in_use`，沒有 `category`），也不帶
+  `X-Concurrency-*` 標頭。同步請求與你的任務共用名額池，因此大量的同步請求會延後同一名額池中排隊任務的
+  開始時間。
+- `account->retrieve()` 會列出每個名額池的上限，以及使用中與排隊中的數量。列在 `concurrency->models`
+  中的模型有自己的名額池；其他模型都計入其類別的名額池。
+
+## 列表與分頁
+
+```php
+$page = $client->tasks->list(['status' => 'succeeded', 'limit' => 50]);
+$page->data;           // this page; $page->hasNextPage(), $page->nextPage()
+foreach ($page as $task) {
+    // every task, fetching the next pages lazily
+}
+```
+
+## 圖片、向量與音訊
+
+```php
+use Vber\FileInput;
+
+$images = $client->images->generate(['model' => 'seedream-5-5', 'prompt' => 'A red fox in fresh snow', 'size' => '1024x1024']);
+$images->data[0]->url;
+
+$edited = $client->images->edit(['model' => $model, 'prompt' => 'Snowy pine forest background', 'image' => FileInput::fromPath('fox.png')]);
+// image / mask: URL strings go as JSON, FileInput values as multipart
+
+$vectors = $client->embeddings->create(['model' => $model, 'input' => ['red fox', 'arctic fox']]);
+
+$speech = $client->audio->speech->create(['model' => $model, 'input' => 'Red foxes hunt by sound.', 'voice' => $voice]);
+$speech->meta->cost; // charge from X-Cost
+$speech->saveTo('fox.mp3');
+
+$text = $client->audio->transcriptions->create(['model' => $model, 'file' => FileInput::fromPath('clip.mp3')]);
+```
+
+## 檔案
+
+```php
+$file = $client->files->upload(FileInput::fromPath('first-frame.png'));
+$client->tasks->run(['model' => 'seedance-2-5', 'input' => ['prompt' => $prompt, 'image_url' => $file->url]]);
+```
+
+SDK 會以檔案的 SHA-256 登記它、把位元組上傳到預先簽署的網址（不附帶你的金鑰），並等到檔案狀態為
+`ready`。
+
+## 帳戶與模型
+
+```php
+$account = $client->account->retrieve();
+$account->available;
+$account->concurrency->categories; // per category: limit, in_use, queued, next_tier
+$account->concurrency->models;     // models with a pool of their own
+
+$models = $client->models->list(['modality' => 'video']);
+$detail = $client->models->retrieve('seedance-2-5'); // input_schema, output_schema, pricing
+```
+
+## 相容介面
+
+也提供 OpenAI Videos、Anthropic Messages 與 OpenAI Responses，方便沿用既有的程式碼：
+
+```php
+$video = $client->videos->create(['model' => 'seedance-2-5', 'prompt' => $prompt, 'seconds' => '5'], ['wait' => 30]);
+$mp4 = $client->videos->downloadContent($video->id);   // or 'thumbnail'
+
+$message = $client->messages->create(['model' => $model, 'max_tokens' => 1024, 'messages' => $messages]);
+foreach ($client->messages->stream(['model' => $model, 'max_tokens' => 1024, 'messages' => $messages]) as $event) {
+    echo $event->type, PHP_EOL;
+}
+
+$response = $client->responses->create(['model' => $model, 'input' => 'Write a tagline.']);
+$response->outputText();
+```
+
+## 錯誤
+
+API 錯誤是 `Vber\Exception\ApiException`，帶有 `status`、`type`、`errorCode`、`param`、`requestId`、
+`retryAfter` 與 `details`（平台的錯誤碼放在 `errorCode`：PHP 保留了 `getCode()`）。例外類別依錯誤碼而定：
+
+| 類別 | HTTP | 錯誤碼 |
+|---|---|---|
+| `BadRequestException` | 400 | `invalid_parameter`、`missing_parameter`、`unsupported_parameter`、`invalid_json` |
+| `AuthenticationException` | 401 | `invalid_api_key`、`revoked_api_key` |
+| `BillingException` | 402 | `insufficient_balance`、`spend_limit_exceeded`、`account_restricted` |
+| `MaxCostExceededException` | 402 | `max_cost_exceeded` |
+| `PermissionDeniedException` | 403 | `account_suspended`、`ip_not_allowed`、`scope_not_allowed` |
+| `NotFoundException` | 404 | `model_not_found`、`resource_not_found` |
+| `ConflictException` | 409 | `request_in_progress` |
+| `TaskNotCancellableException` | 409 | `task_not_cancellable` |
+| `IdempotencyKeyReusedException` | 422 | `idempotency_key_reused` |
+| `ContentRejectedException` | 422 | `content_rejected` |
+| `InputUnprocessableException` | 422 | `input_unprocessable` |
+| `RateLimitException` | 429 | `concurrency_limit_exceeded`、`rate_limit_exceeded`、`rejection_rate_exceeded` |
+| `QueueFullException` | 429 | `queue_full` |
+| `InternalServerException` | 500 | `internal_error` |
+| `GenerationFailedException` | 502 | `generation_failed` |
+| `ServiceUnavailableException` | 503 | `service_unavailable` |
+| `GatewayTimeoutException` | 504 | `timeout` |
+
+`MaxCostExceededException` 繼承 `BillingException`，422 類別繼承 `UnprocessableEntityException`，5xx
+類別繼承 `ServerException`。傳輸層的失敗是 `ConnectionException` 與 `TimeoutException`；以上全部都繼承
+`VberException`。
+
+`TaskNotCancellableException` 繼承 `ConflictException`，`QueueFullException` 繼承
+`RateLimitException`。呼叫本身從不拋出 `queue_timeout`：它是排隊超過最長排隊時間的任務（不收費）其
+`TaskFailedException` 的 `errorCode`。
+
+```php
+try {
+    $client->tasks->create(['model' => $model, 'input' => $input]);
+} catch (Vber\Exception\QueueFullException $e) {
+    echo "{$e->details['queued']} tasks already queued; retry in {$e->retryAfter}s or cancel some";
+} catch (Vber\Exception\ApiException $e) {
+    error_log("{$e->errorCode}: {$e->getMessage()} ({$e->requestId})");
+}
+```
+
+## 重試與冪等
+
+連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 會以指數退避重試；API 送出 `Retry-After` 時
+則恰好等待該時間（長於 `max_retry_delay` 的會立即拋出）。不會重試的有：`409 task_not_cancellable`，以
+及 `details['limit']` 為 `0` 的 `429 concurrency_limit_exceeded`（該模型不對你的帳戶開放，或你的 API
+金鑰自身的並行上限為 0）。每個 POST 都帶有 `Idempotency-Key`（`sdk-<uuid>`），每次重試都相同；傳入
+`idempotency_key`，就能讓請求跨行程安全地重複送出（鍵保留 24 小時）。
+
+## Webhook
+
+信任每次投遞之前，先以**原始**請求主體驗證它：
+
+```php
+use Vber\Webhooks;
+use Vber\Exception\WebhookVerificationException;
+
+$payload = file_get_contents('php://input');
+try {
+    $event = Webhooks::verifyPayload($payload, $_SERVER['HTTP_X_VBER_SIGNATURE'] ?? ''); // secret: VBER_WEBHOOK_SECRET
+} catch (WebhookVerificationException) {
+    http_response_code(400);
+    exit;
+}
+if ($event->type === 'task.succeeded') {
+    deliver($event->task()); // the full task snapshot
+}
+http_response_code(204);
+```
+
+- `X-Vber-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`；輪替密鑰期間，標頭會為
+  每一組有效的密鑰各帶一個 `v1`，也可以傳入多組密鑰。
+- 超過 `tolerance` 秒（預設 300）的舊簽章一律拒絕，以防重送攻擊。
+- 投遞至少一次且不保證順序：請以 `$event->id`（`X-Event-Id` 標頭）去除重複。
+- `Webhooks::sign($payload, $secret, $timestamp)` 會產生一個標頭，方便測試你自己的處理程式。
+
+## 金額
+
+金額是美元十進位字串，絕不使用浮點數。金額欄位（`cost`、`cost_estimate`、`balance`、`available`、
+`min_charge`、各項限額）恰有四位小數（`"1.3955"`）；目錄的單位價格（`$model->pricing->items[$i]->price`）
+有 4 到 9 位小數（`"0.2790924"`），且從不逐項取整：一次扣費是各項「數量 × 單位價格」的總和，最後只
+無條件進位一次到 $0.0001。以下輔助函式可精確解析這兩種格式：
+
+```php
+use Vber\Money;
+
+$total = array_sum(array_map(fn ($t) => Money::toNanoUsd($t->cost ?? '0'), $page->data));
+Money::formatUsd($total); // "12.4310"
+Money::formatUsd(30 * Money::toNanoUsd('0.2790924')); // "8.3728": 30 s, rounded up once
+```
+
+## 回應中繼資料
+
+每個回應物件都有 `meta()`（`requestId`、來自 `X-Cost` 的 `cost`、`rateLimit`、`concurrency`——來自同步
+生成回應的 `X-Concurrency-*`：`limit` 為該請求所屬名額池的上限，`remaining` 為此刻還能再發起的請求數
+（名額池的剩餘名額；若 API 金鑰自身的並行上限剩下的更少，則為金鑰剩下的名額）；名額池不設上限時為
+null——`idempotencyKey`、`headers`），以及 `toArray()`，內容與收到的 JSON 完全一致。

@@ -1,0 +1,175 @@
+{
+  "note": "Anonymous catalogue, trimmed to three models.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/models"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Cache-Control": "public, max-age=60",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Request-Id": "req_01MAB3P86VF8CVDCP78BBT7H11"
+    },
+    "body": {
+      "object": "list",
+      "data": [
+        {
+          "id": "seedance-1-0-pro-fast",
+          "object": "model",
+          "display_name": "Seedance 1.0 Pro Fast",
+          "modality": "video",
+          "task_types": [
+            "text-to-video",
+            "image-to-video"
+          ],
+          "mode": "async",
+          "endpoint": "/v1/tasks",
+          "status": "active",
+          "tags": [
+            "fast",
+            "budget"
+          ],
+          "description": "The fastest, lowest-cost silent video from text or a first frame. 2–12 s, up to 1080p.",
+          "pricing": {
+            "currency": "USD",
+            "type": "rates",
+            "starting_price": {
+              "meter": "token_out",
+              "per": 1000000,
+              "price": "1.2000",
+              "conditions": {
+                "resolution": "480p"
+              },
+              "reference": {
+                "meter": "output_second",
+                "price": "0.011664"
+              }
+            },
+            "items": [
+              {
+                "meter": "token_out",
+                "per": 1000000,
+                "price": "1.2000",
+                "conditions": {
+                  "resolution": "480p"
+                },
+                "reference": {
+                  "meter": "output_second",
+                  "price": "0.011664"
+                }
+              },
+              {
+                "meter": "token_out",
+                "per": 1000000,
+                "price": "1.2000",
+                "conditions": {
+                  "resolution": "720p"
+                },
+                "reference": {
+                  "meter": "output_second",
+                  "price": "0.027072"
+                }
+              },
+              {
+                "meter": "token_out",
+                "per": 1000000,
+                "price": "1.2000",
+                "conditions": {
+                  "resolution": "1080p"
+                },
+                "reference": {
+                  "meter": "output_second",
+                  "price": "0.058752"
+                }
+              }
+            ]
+          },
+          "created_at": 1797513970
+        },
+        {
+          "id": "seedream-4-0",
+          "object": "model",
+          "display_name": "Seedream 4.0",
+          "modality": "image",
+          "task_types": [
+            "text-to-image",
+            "image-to-image"
+          ],
+          "mode": "sync",
+          "endpoint": "/v1/images/generations",
+          "status": "active",
+          "tags": [
+            "budget"
+          ],
+          "description": "Economical image generation and editing from 1K to 4K.",
+          "pricing": {
+            "currency": "USD",
+            "type": "rates",
+            "starting_price": {
+              "meter": "image",
+              "per": 1,
+              "price": "0.0360"
+            },
+            "items": [
+              {
+                "meter": "image",
+                "per": 1,
+                "price": "0.0360"
+              }
+            ]
+          },
+          "created_at": 1797513970
+        },
+        {
+          "id": "dev-chat",
+          "object": "model",
+          "display_name": "Dev Chat",
+          "modality": "text",
+          "task_types": [
+            "chat"
+          ],
+          "mode": "sync",
+          "endpoint": "/v1/chat/completions",
+          "status": "active",
+          "tags": [
+            "development"
+          ],
+          "description": "Development-only chat model answered by the local emulator (streaming supported).",
+          "pricing": {
+            "currency": "USD",
+            "type": "rates",
+            "starting_price": {
+              "meter": "token_in",
+              "per": 1000000,
+              "price": "0.6000"
+            },
+            "items": [
+              {
+                "meter": "token_in",
+                "per": 1000000,
+                "price": "0.6000"
+              },
+              {
+                "meter": "token_cached_read",
+                "per": 1000000,
+                "price": "0.0600"
+              },
+              {
+                "meter": "token_out",
+                "per": 1000000,
+                "price": "1.8000"
+              },
+              {
+                "meter": "token_reasoning",
+                "per": 1000000,
+                "price": "1.8000"
+              }
+            ]
+          },
+          "created_at": 1797513970
+        }
+      ]
+    }
+  }
+}

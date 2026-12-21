@@ -1,0 +1,78 @@
+# golangci-lint v2 for the CLI module (make cli-lint). Same strictness as server/.golangci.yml,
+# minus the database linters.
+version: "2"
+run:
+  build-tags: [integration]
+  timeout: 5m
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - contextcheck
+    - errcheck
+    - errorlint
+    - forcetypeassert
+    - gocritic
+    - gosec
+    - govet
+    - ineffassign
+    - misspell
+    - nilerr
+    - noctx
+    - nolintlint
+    - revive
+    - staticcheck
+    - unconvert
+    - unused
+  settings:
+    errcheck:
+      # Terminal output: a failed write to stdout/stderr is not actionable (a closed pipe ends the
+      # process anyway); results that matter go through a.printJSON / table renderers, which check.
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+    gosec:
+      excludes:
+        - G104 # covered by errcheck
+        - G101 # identifiers such as token_cached_read are not secrets
+        - G115 # integer conversions are reviewed where they matter (money uses int64)
+        - G304 # the CLI reads and writes files the user names on the command line
+        - G306 # result files are ordinary user files (0644)
+    govet:
+      enable-all: true
+      disable: [fieldalignment, shadow]
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    revive:
+      rules:
+        - name: exported
+          arguments: [disableStutteringCheck]
+        - name: package-comments
+        - name: error-return
+        - name: error-naming
+        - name: context-as-argument
+        - name: unexported-return
+        - name: var-declaration
+        - name: receiver-naming
+        - name: indent-error-flow
+        - name: superfluous-else
+        - name: unreachable-code
+        - name: redefines-builtin-id
+  exclusions:
+    presets: []
+    rules:
+      # Same test exclusions as server/.golangci.yml.
+      - path: "_test\\.go$"
+        linters: [gosec, forcetypeassert, contextcheck, noctx, bodyclose]
+      - path: "_test\\.go$"
+        linters: [revive]
+        text: "exported|package-comments"
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes: [go.vber.ai/cli]

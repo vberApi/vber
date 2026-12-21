@@ -1,0 +1,386 @@
+---
+title: TypeScript SDK
+description: 官方 TypeScript 與 JavaScript 用戶端：支援 Node 18+、Deno、Bun 與 Edge 執行環境。
+sdk: typescript
+package: '@vber.ai/sdk'
+version: 0.1.0
+install: npm install @vber.ai/sdk
+order: 1
+---
+
+# TypeScript SDK
+
+`@vber.ai/sdk` 以一個有型別的用戶端包裝整個公開 API，沒有任何執行期相依套件。它只用到 `fetch`、
+Web Crypto 與 Web Streams，因此同一個套件可以在 Node 18+、Deno 2、Bun 與 Edge 執行環境上執行，
+ES 模組與 CommonJS 皆可使用。English: [`DOCS.md`](DOCS.md)。
+
+## 安裝
+
+```sh
+npm install @vber.ai/sdk      # pnpm add / yarn add / bun add work the same
+```
+
+```ts
+import Vber from '@vber.ai/sdk';          // ESM
+const { Vber } = require('@vber.ai/sdk'); // CommonJS
+```
+
+## 設定
+
+```ts
+const client = new Vber({
+  apiKey: process.env.VBER_API_KEY, // the default
+  timeout: 120_000,                    // ms per attempt (default 10 min)
+  maxRetries: 3,                       // default 2
+});
+```
+
+| 選項 | 預設值 | 說明 |
+|---|---|---|
+| `apiKey` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。傳入 `null` 可匿名讀取公開的模型目錄。 |
+| `baseURL` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
+| `timeout` | `600000` | 單次嘗試的等待時間（毫秒）。 |
+| `maxRetries` | `2` | 連線錯誤、逾時、`409`、`429` 與 `503` 之後的重試次數。 |
+| `maxRetryDelay` | `60000` | 自動等待的 `Retry-After` 上限；更長的會立即拋出。 |
+| `defaultHeaders` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
+| `fetch` | 全域 `fetch` | 自訂實作（代理伺服器、監測、測試）。 |
+| `webhookSecret` | `VBER_WEBHOOK_SECRET` | `client.webhooks.verify()` 使用的密鑰（可多組）。 |
+| `dangerouslyAllowBrowser` | `false` | 允許網頁持有金鑰。請改從你的伺服器呼叫 API。 |
+
+每個方法也接受單次呼叫的選項：`{ idempotencyKey, timeout, maxRetries, headers, signal }`。
+
+## 對話
+
+```ts
+const completion = await client.chat.completions.create({
+  model: 'seed-2-1-turbo',
+  messages: [
+    { role: 'system', content: 'You are a concise copywriter.' },
+    { role: 'user', content: 'Write a one-line tagline for a documentary about red foxes.' },
+  ],
+});
+completion.choices[0].message.content;
+completion.usage.cost; // "0.0001" — the final charge, 4 decimals
+```
+
+以 `stream()`（或 `create({ stream: true })`）取得串流，再用 `for await` 逐一讀取。最後一個 chunk
+帶有用量與扣費金額；`finalCompletion()` 會把所有內容合併成一個完整的 completion。
+
+```ts
+const stream = await client.chat.completions.stream({ model: 'seed-2-1-turbo', messages });
+for await (const chunk of stream) {
+  process.stdout.write(chunk.choices[0]?.delta.content ?? '');
+}
+console.log(stream.usage?.cost);
+
+const joined = await (await client.chat.completions.stream({ model, messages })).finalCompletion();
+```
+
+以 `stream.controller.abort()`（或傳入 `signal`）中止串流：請求會被取消，已產生的 token 照常扣費。
+輸出開始之後才發生的錯誤，會以有型別的錯誤從迴圈中拋出。
+
+不屬於 OpenAI 格式的模型參數直接放進請求主體即可，可用的參數見模型的 `input_schema`
+（`client.models.retrieve(id)`）。
+
+## 報價
+
+每個生成類資源都有 `quote()`：請求會經過驗證並計價（`dry_run`），但不會執行，也不會扣費。
+
+```ts
+const quote = await client.tasks.quote({ model: 'seedance-2-5', input: { prompt, duration: 5 } });
+quote.cost_estimate; // "1.4071": a conservative estimate, not a cap
+quote.charge_basis; // "actual_usage": the charge is the price of what the model actually used
+```
+
+`chat.completions`、`embeddings`、`images`、`audio.speech`、`tasks`、`videos`、`messages` 與
+`responses` 都提供這個方法。報價並非上限：最終扣費依實際用量（token、圖片、輸出秒數……）計算，
+通常低於報價，只有在模型用量超過預估時才會高於報價——除非這次呼叫帶有 `max_cost`，扣費絕不超過它。
+
+## 費用上限
+
+每個計費呼叫都接受 `max_cost`，也就是這次呼叫最多可以扣多少美元（字串，最多四位小數）。預估高於它的
+請求會在任何工作開始之前以 `MaxCostExceededError`（402）失敗；串流會在下一段輸出將超過它時停止
+（finish reason 為 `length`）；扣費絕不超過它。由 Agent 或批次作業發出的每個呼叫都應設定它。
+
+```ts
+import { MaxCostExceededError } from '@vber.ai/sdk';
+
+try {
+  const task = await client.tasks.run({ model: 'seedance-2-5', input: { prompt, duration: 10 }, max_cost: '3.0000' });
+} catch (e) {
+  if (e instanceof MaxCostExceededError) console.log(e.message); // nothing ran, nothing was charged
+  else throw e;
+}
+```
+
+帶有 `max_cost` 的 `quote()` 會回傳設了上限之請求的報價（`quote.max_cost`）；預估高於上限時則拋出同一個錯誤。
+
+## 影片與其他長時間任務
+
+`tasks.run()` 以 `Prefer: wait` 建立任務（一分鐘內完成的任務會在同一個呼叫中回傳），否則以逐漸拉長的
+間隔輪詢，最後以成功的任務 resolve：
+
+```ts
+const task = await client.tasks.run(
+  { model: 'seedance-2-5', input: { prompt: 'A red fox running through snow', duration: 5, resolution: '720p' } },
+  { maxWait: 10 * 60_000 },
+);
+task.output;          // { video_url: 'https://cdn…/out.mp4', … }
+task.cost;            // "1.4071"
+client.tasks.outputUrls(task); // every result URL, main artefact first
+```
+
+任務失敗或被取消時，它會拋出 `TaskFailedError`（帶有 `code` 與該任務；已退款時任務的 `cost` 為
+`"0.0000"`）；超過 `maxWait` 時則拋出 `WaitTimeoutError`（帶有最後一次取得的狀態）。
+
+各個步驟也可以單獨使用：
+
+```ts
+const created = await client.tasks.create({ model, input, webhook_url, metadata: { order_id: '42' } }, { wait: 30 });
+const done = await client.tasks.wait(created.id, { maxWait: 300_000, pollInterval: 2_000 });
+await client.tasks.cancel(created.id);
+const one = await client.tasks.retrieve(created.id);
+```
+
+下載結果時不必把金鑰交給 CDN：SDK 會自行抓取結果網址，且不附帶任何憑證。
+
+```ts
+import { saveTo } from '@vber.ai/sdk/node'; // Node, Bun, Deno
+
+const file = await client.tasks.download(task);        // main artefact; { index } picks another
+await saveTo(file, 'fox.mp4');                        // streams to disk
+const bytes = await (await client.tasks.download(task)).bytes(); // or keep it in memory
+```
+
+結果檔案在 `task.expires_at` 到期（預設為 7 天）。
+
+## 排隊與取消
+
+你的帳戶在每個模型類別（`text`、`image`、`video`、`audio`、`embedding`）各有一個並行上限，部分模型另
+有自己的上限；每個對模型的請求都只計入一個名額池。超過名額池上限的任務不會被拒絕：它會以 `queued` 狀
+態被接受並帶有排隊位置 `queue_position`（1 表示下一個開始），名額空出時依建立順序開始。任務的價格在
+建立時即已固定、金額即已預授權；排隊期間不佔用名額。`onUpdate` 會收到 SDK 輪詢到的每個狀態：
+
+```ts
+const task = await client.tasks.run(
+  { model: 'seedance-2-5', input: { prompt: 'A red fox running through snow' } },
+  {
+    maxWait: 30 * 60_000,
+    onUpdate: (t) => console.log(t.status === 'queued' ? `queued, position ${t.queue_position}` : t.status),
+  },
+);
+```
+
+只有仍在 `queued` 的任務可以取消：取消免費，預授權的金額全額釋放。任務一旦開始（`processing`），
+取消會拋出 `TaskNotCancellableError`（409 `task_not_cancellable`），
+任務不受影響，只依實際產出收費。執行中的任務可能退回 `queued`（保留原本的位置），
+此時可再免費取消。已取消的任務帶有其 `cost`：排隊中取消的不收費；開始後由客服停止的可能有費用：
+
+```ts
+import { TaskNotCancellableError, isCancellable } from '@vber.ai/sdk';
+
+if (isCancellable(created)) {
+  try {
+    await client.tasks.cancel(created.id); // status "canceled", cost "0.0000"
+  } catch (e) {
+    if (!(e instanceof TaskNotCancellableError)) throw e; // it started in the meantime
+  }
+}
+```
+
+- `queue_position` 是你自己佇列中的位置，不是預估時間；`queued_at` 與 `started_at` 分別說明任務何時
+  開始排隊、何時開始執行。
+- 佇列已滿時，建立任務會以 `QueueFullError`（429 `queue_full`）拒絕：不會建立任務、不會扣費，
+  `details`（`category`、`model`、`queued`、`queue_limit`）會指出是哪個名額池。排隊超過最長排隊時間
+  的任務會以 `queue_timeout` 失敗，且不收費。
+- `maxWait` 只限制你等待的時間：超過後 `WaitTimeoutError` 會帶著最後一次取得的狀態，而任務仍會繼續排
+  隊或執行。
+- 同步請求從不排隊：超過上限時會以 `RateLimitError`（`concurrency_limit_exceeded`）拒絕。其回應會在
+  `_meta.concurrency` 中回報名額池：`limit` 為名額池的上限，`remaining` 為此刻還能再發起的請求數——即名
+  額池的剩餘名額；若你的 API 金鑰自身的並行上限剩下的更少，則為金鑰剩下的名額。因金鑰自身的上限而被拒
+  時不指明名額池（`details` 只有金鑰的 `limit` 與 `in_use`，沒有 `category`），也不帶
+  `X-Concurrency-*` 標頭。同步請求與你的任務共用名額池，因此大量的同步請求會延後同一名額池中排隊任務的
+  開始時間。
+- `account.retrieve()` 會列出每個名額池的上限，以及使用中與排隊中的數量。列在 `concurrency.models`
+  中的模型有自己的名額池；其他模型都計入其類別的名額池。
+
+## 列表與分頁
+
+`tasks.list()` 回傳一頁結果；迭代它時會按需逐頁讀取後續的每一頁。
+
+```ts
+const page = await client.tasks.list({ status: 'succeeded', limit: 50 });
+page.data;          // this page
+page.hasNextPage(); // and page.getNextPage()
+for await (const task of page) {
+  // every task, newest first
+}
+```
+
+## 圖片、向量與音訊
+
+```ts
+const images = await client.images.generate({ model: 'seedream-5-5', prompt: 'A red fox in fresh snow', size: '1024x1024' });
+images.data[0].url;
+
+const edited = await client.images.edit({ model, prompt: 'Snowy pine forest background', image: await readFile('fox.png') });
+// image / mask: URLs are sent as JSON, Blob / Uint8Array / ArrayBuffer as multipart
+
+const vectors = await client.embeddings.create({ model, input: ['red fox', 'arctic fox'] });
+
+const speech = await client.audio.speech.create({ model, input: 'Red foxes hunt by sound.', voice });
+speech._meta.cost;                      // charge from X-Cost
+await saveTo(speech, 'fox.mp3');
+
+const text = await client.audio.transcriptions.create({ model, file: audioBytes, filename: 'clip.mp3' });
+```
+
+## 檔案
+
+參考圖片、音訊或影片只需上傳一次，再把回傳的網址傳給任何網址參數即可。SDK 會以檔案的 SHA-256
+登記它、把位元組上傳到預先簽署的網址（不附帶你的金鑰），並等到檔案狀態為 `ready`：
+
+```ts
+import { readUpload } from '@vber.ai/sdk/node';
+
+const { data, filename, contentType } = await readUpload('first-frame.png');
+const file = await client.files.upload(data, { filename, contentType });
+await client.tasks.run({ model: 'seedance-2-5', input: { prompt, image_url: file.url } });
+```
+
+## 帳戶與模型
+
+```ts
+const account = await client.account.retrieve();
+account.available;           // what can be authorized right now
+account.concurrency.categories; // per category: limit, in_use, queued, next_tier
+account.concurrency.models;     // models with a pool of their own
+
+const models = await client.models.list({ modality: 'video' });
+const detail = await client.models.retrieve('seedance-2-5'); // input_schema, output_schema, pricing
+```
+
+帶金鑰呼叫時顯示的是你帳戶的價格；`apiKey: null` 時則是公開價格。
+
+## 相容介面
+
+也提供 OpenAI Videos、Anthropic Messages 與 OpenAI Responses，方便沿用既有的程式碼：
+
+```ts
+const video = await client.videos.create({ model: 'seedance-2-5', prompt, seconds: '5', size: '1280x720' }, { wait: 30 });
+const mp4 = await client.videos.downloadContent(video.id);                 // or { variant: 'thumbnail' }
+
+const message = await client.messages.create({ model, max_tokens: 1024, messages });
+for await (const event of await client.messages.create({ model, max_tokens: 1024, messages, stream: true })) { /* … */ }
+
+const response = await client.responses.create({ model, input: 'Write a tagline.' });
+```
+
+## 錯誤
+
+每個 API 錯誤都是 `APIError`，帶有 `status`、`type`、`code`、`message`、`param`、`requestId` 與
+`retryAfter`。錯誤類別依錯誤 `code` 而定：
+
+| 類別 | HTTP | 錯誤碼 |
+|---|---|---|
+| `BadRequestError` | 400 | `invalid_parameter`、`missing_parameter`、`unsupported_parameter`、`invalid_json` |
+| `AuthenticationError` | 401 | `invalid_api_key`、`revoked_api_key` |
+| `BillingError` | 402 | `insufficient_balance`、`spend_limit_exceeded`、`account_restricted` |
+| `MaxCostExceededError` | 402 | `max_cost_exceeded` |
+| `PermissionDeniedError` | 403 | `account_suspended`、`ip_not_allowed`、`scope_not_allowed` |
+| `NotFoundError` | 404 | `model_not_found`、`resource_not_found` |
+| `ConflictError` | 409 | `request_in_progress` |
+| `TaskNotCancellableError` | 409 | `task_not_cancellable` |
+| `IdempotencyKeyReusedError` | 422 | `idempotency_key_reused` |
+| `ContentRejectedError` | 422 | `content_rejected` |
+| `InputUnprocessableError` | 422 | `input_unprocessable` |
+| `RateLimitError` | 429 | `concurrency_limit_exceeded`、`rate_limit_exceeded`、`rejection_rate_exceeded` |
+| `QueueFullError` | 429 | `queue_full` |
+| `InternalServerError` | 500 | `internal_error` |
+| `GenerationFailedError` | 502 | `generation_failed` |
+| `ServiceUnavailableError` | 503 | `service_unavailable` |
+| `GatewayTimeoutError` | 504 | `timeout` |
+
+`MaxCostExceededError` 繼承 `BillingError`；三個 422 類別繼承 `UnprocessableEntityError`；5xx 類別繼承
+`ServerError`。用戶端這一側的失敗是 `APIConnectionError` 及其子類別 `APITimeoutError`。
+
+`TaskNotCancellableError` 繼承 `ConflictError`，`QueueFullError` 繼承 `RateLimitError`。呼叫本身從不
+拋出 `queue_timeout`：它是排隊超過最長排隊時間的任務（不收費）其 `TaskFailedError` 的 `code`。
+
+```ts
+import { BillingError, QueueFullError, APIError } from '@vber.ai/sdk';
+
+try {
+  await client.tasks.create({ model, input });
+} catch (e) {
+  if (e instanceof QueueFullError) {
+    console.log(`${e.details?.queued} tasks already queued; retry in ${e.retryAfter}s or cancel some`);
+  } else if (e instanceof BillingError) {
+    // top up
+  } else if (e instanceof APIError) {
+    console.error(e.code, e.message, e.requestId); // quote the request id to support
+  } else throw e;
+}
+```
+
+`message` 可能是來自模型後端、經過清理的說明文字：請視為不可信任的文字。
+
+## 重試、逾時與冪等
+
+- 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 會以指數退避重試 `maxRetries` 次（0.5 秒、
+  1 秒、2 秒……並加上隨機抖動）；API 送出 `Retry-After` 時則恰好等待該時間。長於 `maxRetryDelay` 的
+  `Retry-After` 會立即拋出，由你決定如何處理。不會重試的有：`409 task_not_cancellable`，以及
+  `details.limit` 為 `0` 的 `429 concurrency_limit_exceeded`（該模型不對你的帳戶開放，或你的 API 金鑰
+  自身的並行上限為 0）。
+- 每個 POST 都帶有 `Idempotency-Key`（`sdk-<uuid>`），每次重試都相同：API 會重送第一次的結果，而不會
+  執行並扣費兩次。傳入你自己的 `idempotencyKey`，就能讓請求跨行程安全地重複送出（鍵保留 24 小時）。
+- `timeout` 限制單次嘗試；串流與下載在收到標頭之前受它限制，之後則由你的 `signal` 控制。
+
+## Webhook
+
+信任每次投遞之前，先以**原始**請求主體驗證它。驗證使用 Web Crypto，因此是 `async` 函式，且在每種
+執行環境上都能運作：
+
+```ts
+import { verifyWebhook, WebhookVerificationError } from '@vber.ai/sdk';
+
+app.post('/hooks/vber', express.raw({ type: 'application/json' }), async (req, res) => {
+  try {
+    const event = await verifyWebhook(req.body, req.headers, { secret: process.env.VBER_WEBHOOK_SECRET });
+    if (event.type === 'task.succeeded') await deliver(event.data); // the full task snapshot
+    res.sendStatus(204);
+  } catch (e) {
+    if (e instanceof WebhookVerificationError) return res.sendStatus(400);
+    throw e;
+  }
+});
+```
+
+- `X-Vber-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`；輪替密鑰期間，標頭會為
+  每一組有效的密鑰各帶一個 `v1`，`secret` 也可以是陣列。
+- 超過 `tolerance` 秒（預設 300）的舊簽章一律拒絕，以防重送攻擊。
+- 投遞至少一次且不保證順序：請以 `event.id`（`X-Event-Id` 標頭）去除重複。
+- `signWebhook(body, secret, timestamp)` 會產生一個標頭，方便測試你自己的處理程式。
+
+## 金額
+
+金額是美元十進位字串，絕不使用浮點數。金額欄位（`cost`、`cost_estimate`、`balance`、`available`、
+`min_charge`、各項限額）恰有四位小數（`"1.3955"`）；目錄的單位價格（`PriceItem.price`）有 4 到 9 位
+小數（`"0.2790924"`），且從不逐項取整：一次扣費是各項「數量 × 單位價格」的總和，最後只無條件進位一次
+到 $0.0001。以下輔助函式可精確解析這兩種格式：
+
+```ts
+import { toNanoUSD, formatUSD } from '@vber.ai/sdk';
+
+const total = tasks.map((t) => toNanoUSD(t.cost ?? '0')).reduce((a, b) => a + b, 0n);
+formatUSD(total); // "12.4310"
+formatUSD(30n * toNanoUSD('0.2790924')); // "8.3728": 30 s, rounded up once
+```
+
+## 回應中繼資料
+
+API 回傳的每個物件都帶有一個不可列舉的 `_meta`：`requestId`、`cost`（`X-Cost`）、`rateLimit`、
+`concurrency`（來自同步生成回應的 `X-Concurrency-*`：`limit` 為該請求所屬名額池的上限，`remaining` 為
+此刻還能再發起的請求數——即名額池的剩餘名額，若 API 金鑰自身的並行上限剩下的更少，則為金鑰剩下的名額；
+名額池不設上限時不提供）、`idempotencyKey`、`status` 與原始的 `headers`。它永遠不會出現在
+`JSON.stringify` 的結果中。

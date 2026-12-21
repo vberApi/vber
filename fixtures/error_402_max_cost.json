@@ -1,0 +1,31 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/images/generations",
+    "body": {
+      "model": "seedream-4-0",
+      "prompt": "A red fox in fresh snow",
+      "max_cost": "0.0001"
+    }
+  },
+  "response": {
+    "status": 402,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Ratelimit-Limit": "3000",
+      "X-Ratelimit-Remaining": "2987",
+      "X-Ratelimit-Reset": "1",
+      "X-Request-Id": "req_01MAB3PDH5F9WB36K0ZGRYMTZV"
+    },
+    "body": {
+      "error": {
+        "type": "billing_error",
+        "code": "max_cost_exceeded",
+        "message": "The estimated cost of this request (0.0360) exceeds max_cost (0.0001). Nothing was charged.",
+        "param": "max_cost",
+        "request_id": "req_01MAB3PDH5F9WB36K0ZGRYMTZV"
+      }
+    }
+  }
+}

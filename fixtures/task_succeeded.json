@@ -1,0 +1,47 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/tasks/task_01MAB3P8A4EHQ9SJ7D7PVR0Z8S"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Cache-Control": "private, no-store",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Cost": "0.0483",
+      "X-Ratelimit-Limit": "3000",
+      "X-Ratelimit-Remaining": "2999",
+      "X-Ratelimit-Reset": "1",
+      "X-Request-Id": "req_01MAB3PB8TFH4BFGRMWNRS20MB"
+    },
+    "body": {
+      "id": "task_01MAB3P8A4EHQ9SJ7D7PVR0Z8S",
+      "object": "task",
+      "model": "seedance-1-0-pro-fast",
+      "status": "succeeded",
+      "queue_position": null,
+      "progress": 100,
+      "output": {
+        "video_url": "https://cdn.vber.ai/r7d/1cec942708dc9d287783dace90801d9b/output.mp4"
+      },
+      "output_expired": false,
+      "error": null,
+      "cost": "0.0483",
+      "cost_estimate": "0.0472",
+      "max_cost": null,
+      "currency": "USD",
+      "usage": {
+        "output_tokens": 40176,
+        "output_seconds": 4
+      },
+      "created_at": 1797816787,
+      "queued_at": null,
+      "started_at": 1797816787,
+      "completed_at": 1797816789,
+      "expires_at": 1798421589,
+      "metadata": {
+        "order_id": "42"
+      }
+    }
+  }
+}

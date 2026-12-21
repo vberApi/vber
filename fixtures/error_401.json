@@ -1,0 +1,22 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/account"
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Request-Id": "req_01MAB3PDGXFVZ9JK6DMNXY88R7"
+    },
+    "body": {
+      "error": {
+        "type": "authentication_error",
+        "code": "invalid_api_key",
+        "message": "The API key is invalid.",
+        "request_id": "req_01MAB3PDGXFVZ9JK6DMNXY88R7"
+      }
+    }
+  }
+}

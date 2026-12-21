@@ -1,0 +1,393 @@
+---
+title: Go SDK
+description: 官方 Go 用戶端：只用標準函式庫、支援 context、以迭代器處理分頁。
+sdk: go
+package: go.vber.ai/sdk
+version: 0.1.0
+install: go get go.vber.ai/sdk
+order: 3
+---
+
+# Go SDK
+
+`go.vber.ai/sdk` 只用標準函式庫包裝整個公開 API。每個呼叫都接受 `context.Context`；用戶端可以安全地
+同時供多個 goroutine 使用。需要 Go 1.23+。English: [`DOCS.md`](DOCS.md)。
+
+## 安裝
+
+```sh
+go get go.vber.ai/sdk
+```
+
+```go
+import vber "go.vber.ai/sdk"
+```
+
+## 設定
+
+```go
+client, err := vber.NewClient(
+	vber.WithTimeout(2*time.Minute),
+	vber.WithMaxRetries(3),
+)
+```
+
+| 選項 | 預設值 | 說明 |
+|---|---|---|
+| `WithAPIKey` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。`WithAnonymous()` 不帶金鑰讀取公開的模型目錄。 |
+| `WithBaseURL` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
+| `WithTimeout` | 10 分鐘 | 單次緩衝式嘗試的時間上限；串流與下載由 context 控制。 |
+| `WithMaxRetries` | 2 | 連線錯誤、逾時、`409`、`429` 與 `503` 之後的重試次數。 |
+| `WithMaxRetryDelay` | 60 秒 | 自動等待的 `Retry-After` 上限；更長的會立即回傳錯誤。 |
+| `WithHeader` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
+| `WithHTTPClient` | `&http.Client{}` | 你自己的用戶端（代理伺服器、transport、測試）。 |
+| `WithWebhookSecret` | `VBER_WEBHOOK_SECRET` | `client.Webhooks` 使用的密鑰（可多組）。 |
+
+單次呼叫的選項：`WithIdempotencyKey`、`WithRequestTimeout`、`WithRetries`、`WithRequestHeader`，以及
+建立任務與影片時的 `WithWait`。
+
+請求 struct 為文件記載的欄位提供有型別的欄位，其他內容則放進 `Extra`，例如模型 `input_schema` 中的
+模型參數。選填的數值請用 `vber.Ptr(0.2)`。
+
+## 對話
+
+```go
+out, err := client.Chat.Completions.New(ctx, vber.ChatCompletionParams{
+	Model: "seed-2-1-turbo",
+	Messages: []vber.ChatMessage{
+		{Role: "system", Content: "You are a concise copywriter."},
+		{Role: "user", Content: "Write a one-line tagline for a documentary about red foxes."},
+	},
+	Temperature: vber.Ptr(0.7),
+})
+out.Choices[0].Message.Text()
+out.Usage.Cost // "0.0001" — the final charge, 4 decimals
+```
+
+串流的讀法與 `bufio.Scanner` 相同，用完務必 `Close`。最後一個 chunk 帶有用量與扣費金額，
+`FinalCompletion` 則把讀到的所有內容合併成一個完整的 completion：
+
+```go
+stream, err := client.Chat.Completions.NewStreaming(ctx, params)
+if err != nil {
+	return err
+}
+defer stream.Close()
+for stream.Next() {
+	chunk := stream.Current()
+	if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != nil {
+		fmt.Print(*chunk.Choices[0].Delta.Content)
+	}
+}
+if err := stream.Err(); err != nil { // a typed *APIError when the stream ended with an error event
+	return err
+}
+fmt.Println(stream.Usage.Cost)
+```
+
+取消 context（或呼叫 `Close`）會取消請求，已產生的 token 照常扣費。
+
+## 報價
+
+每個生成類服務都有 `Quote`：請求會經過驗證並計價（`dry_run`），但不會執行，也不會扣費。
+
+```go
+q, err := client.Tasks.Quote(ctx, vber.TaskCreateParams{Model: "seedance-2-5", Input: input})
+q.CostEstimate // "1.4071": a conservative estimate, not a cap
+q.ChargeBasis  // "actual_usage": the charge is the price of what the model actually used
+```
+
+`Chat.Completions`、`Embeddings`、`Images`、`Audio.Speech`、`Tasks`、`Videos`、`Messages` 與
+`Responses` 都提供這個方法。報價並非上限：最終扣費依實際用量（token、圖片、輸出秒數……）計算，
+通常低於報價，只有在模型用量超過預估時才會高於報價——除非這次呼叫帶有 `max_cost`，扣費絕不超過它。
+
+## 費用上限
+
+每個計費的 params struct 都有 `MaxCost`，也就是這次呼叫最多可以扣多少美元（字串，最多四位小數；
+空字串代表不設上限）。預估高於它的請求會在任何工作開始之前以 `ErrMaxCostExceeded`（402，同時符合
+`ErrBilling`）失敗；串流會在下一段輸出將超過它時停止（finish reason 為 `length`）；扣費絕不超過它。
+由 Agent 或批次作業發出的每個呼叫都應設定它。
+
+```go
+task, err := client.Tasks.Run(ctx, vber.TaskCreateParams{Model: "seedance-2-5", Input: input, MaxCost: "1.5000"}, vber.WaitOptions{})
+if errors.Is(err, vber.ErrMaxCostExceeded) {
+	// nothing ran, nothing was charged
+}
+```
+
+帶有 `MaxCost` 的 `Quote` 會回傳設了上限之請求的報價（`q.MaxCost`）；預估高於上限時則回傳同一個錯誤。
+
+## 影片與其他長時間任務
+
+`Tasks.Run` 以 `Prefer: wait` 建立任務（一分鐘內完成的任務會在同一個呼叫中回傳），否則以逐漸拉長的
+間隔輪詢，最後回傳成功的任務：
+
+```go
+task, err := client.Tasks.Run(ctx, vber.TaskCreateParams{
+	Model: "seedance-2-5",
+	Input: map[string]any{"prompt": "A red fox running through snow", "duration": 5, "resolution": "720p"},
+}, vber.WaitOptions{MaxWait: 10 * time.Minute})
+
+var failed *vber.TaskFailedError
+var late *vber.WaitTimeoutError
+switch {
+case errors.As(err, &failed):
+	log.Printf("task %s %s: %s", failed.Task.ID, failed.Task.Status, failed.Code()) // Task.Cost is "0.0000" when refunded
+case errors.As(err, &late):
+	log.Printf("still %s", late.Task.Status)
+case err != nil:
+	return err
+}
+task.OutputURLs() // every result URL, main artefact first
+```
+
+各個步驟也可以單獨使用：
+
+```go
+created, err := client.Tasks.New(ctx, params, vber.WithWait(30*time.Second))
+done, err := client.Tasks.Wait(ctx, created.ID, vber.WaitOptions{PollInterval: 2 * time.Second})
+_, err = client.Tasks.Cancel(ctx, created.ID)
+one, err := client.Tasks.Get(ctx, created.ID)
+```
+
+下載結果時不必把金鑰交給 CDN：
+
+```go
+n, err := client.Tasks.DownloadTo(ctx, task, "fox.mp4") // streams to disk
+file, err := client.Tasks.Download(ctx, task, 1)        // any result, as an io.ReadCloser; Close it
+```
+
+結果檔案在 `task.ExpiresAt` 到期（預設為 7 天）。
+
+## 排隊與取消
+
+你的帳戶在每個模型類別（`text`、`image`、`video`、`audio`、`embedding`）各有一個並行上限，部分模型另
+有自己的上限；每個對模型的請求都只計入一個名額池。超過名額池上限的任務不會被拒絕：它會以 `queued` 狀
+態被接受並帶有排隊位置 `QueuePosition`（1 表示下一個開始），名額空出時依建立順序開始。任務的價格在建
+立時即已固定、金額即已預授權；排隊期間不佔用名額。`OnUpdate` 會收到 SDK 輪詢到的每個狀態：
+
+```go
+task, err := client.Tasks.Run(ctx, params, vber.WaitOptions{
+	MaxWait: 30 * time.Minute,
+	OnUpdate: func(t *vber.Task) {
+		if t.Status == vber.TaskQueued && t.QueuePosition != nil {
+			log.Printf("queued, position %d", *t.QueuePosition)
+		} else {
+			log.Print(t.Status)
+		}
+	},
+})
+```
+
+只有仍在 `queued` 的任務可以取消：取消免費，預授權的金額全額釋放。任務一旦開始（`processing`），
+取消會回傳符合 `ErrTaskNotCancellable` 的錯誤（409 `task_not_cancellable`），
+任務不受影響，只依實際產出收費。執行中的任務可能退回 `queued`（保留原本的位置），
+此時可再免費取消。已取消的任務帶有其 `cost`：排隊中取消的不收費；開始後由客服停止的可能有費用：
+
+```go
+if created.Status.Cancellable() {
+	_, err := client.Tasks.Cancel(ctx, created.ID) // status "canceled", cost "0.0000"
+	if err != nil && !errors.Is(err, vber.ErrTaskNotCancellable) {
+		return err
+	} // ErrTaskNotCancellable: it started in the meantime
+}
+```
+
+- `QueuePosition` 是你自己佇列中的位置，不是預估時間；`QueuedAt` 與 `StartedAt` 分別說明任務何時開始
+  排隊、何時開始執行。
+- 佇列已滿時，建立任務會以 `ErrQueueFull`（429 `queue_full`）拒絕：不會建立任務、不會扣費，`Details`
+  （`Category`、`Model`、`Queued`、`QueueLimit`）會指出是哪個名額池。排隊超過最長排隊時間的任務會以
+  `queue_timeout` 失敗，且不收費。
+- `MaxWait` 只限制你等待的時間：超過後 `*WaitTimeoutError` 會帶著最後一次取得的狀態，而任務仍會繼續
+  排隊或執行。
+- 同步請求從不排隊：超過上限時會以 `ErrRateLimit`（`concurrency_limit_exceeded`）拒絕。其回應會在
+  `Meta().Concurrency` 中回報名額池：`Limit` 為名額池的上限，`Remaining` 為此刻還能再發起的請求數——即
+  名額池的剩餘名額；若你的 API 金鑰自身的並行上限剩下的更少，則為金鑰剩下的名額。因金鑰自身的上限而被
+  拒時不指明名額池（`Details` 只有金鑰的 `Limit` 與 `InUse`，沒有 `Category`），也不帶
+  `X-Concurrency-*` 標頭。同步請求與你的任務共用名額池，因此大量的同步請求會延後同一名額池中排隊任務的
+  開始時間。
+- `Account.Get` 會列出每個名額池的上限，以及使用中與排隊中的數量。列在 `Concurrency.Models` 中的模型
+  有自己的名額池；其他模型都計入其類別的名額池。
+
+## 列表與分頁
+
+```go
+page, err := client.Tasks.List(ctx, vber.TaskListParams{Status: vber.TaskSucceeded, Limit: 50})
+
+for task, err := range client.Tasks.ListAll(ctx, vber.TaskListParams{Limit: 100}) {
+	if err != nil {
+		return err
+	}
+	fmt.Println(task.ID, task.Status)
+}
+```
+
+## 圖片、向量與音訊
+
+```go
+images, err := client.Images.Generate(ctx, vber.ImageGenerateParams{Model: "seedream-5-5", Prompt: "A red fox in fresh snow", Size: "1024x1024"})
+images.Data[0].URL
+
+f, _ := os.Open("fox.png")
+edited, err := client.Images.Edit(ctx, vber.ImageEditParams{
+	Model: model, Prompt: "Snowy pine forest background",
+	ImageFiles: []vber.FileData{{Filename: "fox.png", ContentType: "image/png", Reader: f}}, // or Image: URLs
+})
+
+vectors, err := client.Embeddings.New(ctx, vber.EmbeddingParams{Model: model, Input: []string{"red fox", "arctic fox"}})
+v, err := vectors.Vector(0)
+
+speech, err := client.Audio.Speech.New(ctx, vber.SpeechParams{Model: model, Input: "Red foxes hunt by sound.", Voice: voice})
+speech.Meta().Cost // charge from X-Cost
+_, err = speech.WriteTo(out)
+
+text, err := client.Audio.Transcriptions.New(ctx, vber.TranscriptionParams{Model: model, File: vber.FileData{Filename: "clip.mp3", Reader: clip}})
+```
+
+## 檔案
+
+參考圖片、音訊或影片只需上傳一次，再把回傳的網址傳給任何網址參數即可。SDK 會以檔案的 SHA-256
+登記它、把位元組上傳到預先簽署的網址（不附帶你的金鑰），並等到檔案狀態為 `ready`：
+
+```go
+data, _ := os.ReadFile("first-frame.png")
+file, err := client.Files.Upload(ctx, "first-frame.png", "image/png", data)
+task, err := client.Tasks.Run(ctx, vber.TaskCreateParams{Model: "seedance-2-5", Input: map[string]any{"prompt": prompt, "image_url": *file.URL}}, vber.WaitOptions{})
+```
+
+## 帳戶與模型
+
+```go
+acct, err := client.Account.Get(ctx)
+acct.Available           // what can be authorized right now
+acct.Concurrency.Categories // per category: Limit (nil: unlimited), InUse, Queued, NextTier
+acct.Concurrency.Models     // models with a pool of their own
+
+models, err := client.Models.List(ctx, vber.ModelListParams{Modality: "video"})
+detail, err := client.Models.Get(ctx, "seedance-2-5", "") // InputSchema, OutputSchema, Pricing
+```
+
+## 相容介面
+
+也提供 OpenAI Videos、Anthropic Messages 與 OpenAI Responses，方便沿用既有的程式碼：
+
+```go
+video, err := client.Videos.New(ctx, vber.VideoCreateParams{Model: "seedance-2-5", Prompt: prompt, Seconds: "5", Size: "1280x720"}, vber.WithWait(30*time.Second))
+mp4, err := client.Videos.DownloadContent(ctx, video.ID, "") // or "thumbnail"
+
+msg, err := client.Messages.New(ctx, vber.MessageParams{Model: model, MaxTokens: 1024, Messages: messages})
+events, err := client.Messages.NewStreaming(ctx, params) // Stream[StreamEvent]: Type + Raw JSON
+
+resp, err := client.Responses.New(ctx, vber.ResponseParams{Model: model, Input: "Write a tagline."})
+resp.OutputText()
+```
+
+## 錯誤
+
+API 錯誤是 `*vber.APIError`（`Status`、`Type`、`Code`、`Message`、`Param`、`RequestID`、
+`RetryAfter`、`Details`）。以 `errors.Is` 比對錯誤類別：
+
+| Sentinel | HTTP | 錯誤碼 |
+|---|---|---|
+| `ErrBadRequest` | 400 | `invalid_parameter`、`missing_parameter`、`unsupported_parameter`、`invalid_json` |
+| `ErrAuthentication` | 401 | `invalid_api_key`、`revoked_api_key` |
+| `ErrBilling` | 402 | `insufficient_balance`、`spend_limit_exceeded`、`account_restricted` |
+| `ErrMaxCostExceeded` | 402 | `max_cost_exceeded` |
+| `ErrPermissionDenied` | 403 | `account_suspended`、`ip_not_allowed`、`scope_not_allowed` |
+| `ErrNotFound` | 404 | `model_not_found`、`resource_not_found` |
+| `ErrConflict` | 409 | `request_in_progress` |
+| `ErrTaskNotCancellable` | 409 | `task_not_cancellable` |
+| `ErrIdempotencyKeyReused` | 422 | `idempotency_key_reused` |
+| `ErrContentRejected` | 422 | `content_rejected` |
+| `ErrInputUnprocessable` | 422 | `input_unprocessable` |
+| `ErrRateLimit` | 429 | `concurrency_limit_exceeded`、`rate_limit_exceeded`、`rejection_rate_exceeded` |
+| `ErrQueueFull` | 429 | `queue_full` |
+| `ErrInternal` | 500 | `internal_error` |
+| `ErrGenerationFailed` | 502 | `generation_failed` |
+| `ErrServiceUnavailable` | 503 | `service_unavailable` |
+| `ErrGatewayTimeout` | 504 | `timeout` |
+
+`ErrMaxCostExceeded` 同時符合 `ErrBilling`，422 類別符合 `ErrUnprocessable`，5xx 類別符合 `ErrServer`。
+傳輸層的失敗符合 `ErrConnection`（逾時則另外符合 `ErrTimeout`）。
+
+`ErrTaskNotCancellable` 同時符合 `ErrConflict`，`ErrQueueFull` 同時符合 `ErrRateLimit`。呼叫本身從不
+回傳 `queue_timeout`：它是排隊超過最長排隊時間的任務（不收費）其 `*TaskFailedError` 的 `Code()`。
+
+```go
+var apiErr *vber.APIError
+switch {
+case errors.Is(err, vber.ErrQueueFull) && errors.As(err, &apiErr):
+	log.Printf("%d tasks already queued; retry in %s or cancel some", apiErr.Details.Queued, apiErr.RetryAfter)
+case errors.Is(err, vber.ErrBilling):
+	// top up
+case errors.As(err, &apiErr):
+	log.Print(apiErr.Code, apiErr.Message, apiErr.RequestID) // quote the request id to support
+}
+```
+
+`Message` 可能是來自模型後端、經過清理的說明文字：請視為不可信任的文字。
+
+## 重試、逾時與冪等
+
+- 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 會以指數退避重試（0.5 秒、1 秒、2 秒…… 並
+  加上隨機抖動）；API 送出 `Retry-After` 時則恰好等待該時間。長於 `WithMaxRetryDelay` 的 `Retry-After`
+  會立即回傳錯誤。不會重試的有：`409 task_not_cancellable`，以及 `Details.Limit` 為 `0` 的
+  `429 concurrency_limit_exceeded`（該模型不對你的帳戶開放，或你的 API 金鑰自身的並行上限為 0）。
+- 每個 POST 都帶有 `Idempotency-Key`（`sdk-<uuid>`），每次重試都相同：API 會重送第一次的結果，而不會
+  執行並扣費兩次。`WithIdempotencyKey` 能讓請求跨行程安全地重複送出（鍵保留 24 小時）。
+- context 限制一切；取消它會立即停止重試、等待與輪詢。
+
+## Webhook
+
+信任每次投遞之前，先以**原始**請求主體驗證它：
+
+```go
+http.HandleFunc("/hooks/vber", func(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	event, err := client.Webhooks.VerifyRequest(body, r.Header, vber.VerifyOptions{})
+	if err != nil { // errors.Is(err, vber.ErrWebhookVerification)
+		http.Error(w, "bad signature", http.StatusBadRequest)
+		return
+	}
+	if event.Type == "task.succeeded" {
+		task, _ := event.Task() // the full task snapshot
+		deliver(task)
+	}
+	w.WriteHeader(http.StatusNoContent)
+})
+```
+
+- `X-Vber-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`；輪替密鑰期間，標頭會為
+  每一組有效的密鑰各帶一個 `v1`，也可以設定多組密鑰。
+- 超過 `Tolerance`（預設 5 分鐘）的舊簽章一律拒絕，以防重送攻擊。
+- 投遞至少一次且不保證順序：請以 `event.ID`（`X-Event-Id` 標頭）去除重複。
+- `vber.SignWebhook(body, secret, time.Now())` 會產生一個標頭，方便測試你自己的處理程式。
+
+## 金額
+
+金額是美元十進位字串，絕不使用浮點數。金額欄位（`cost`、`cost_estimate`、`balance`、`available`、
+`min_charge`、各項限額）恰有四位小數（`"1.3955"`）；目錄的單位價格（`PriceItem.Price`）有 4 到 9 位
+小數（`"0.2790924"`），且從不逐項取整：一次扣費是各項「數量 × 單位價格」的總和，最後只無條件進位一次
+到 $0.0001。以下輔助函式可精確解析這兩種格式：
+
+```go
+var total int64
+for _, t := range page.Data {
+	if t.Cost != nil {
+		n, _ := vber.ToNanoUSD(*t.Cost)
+		total += n
+	}
+}
+vber.FormatUSD(total) // "12.4310"
+
+perSecond, _ := vber.ToNanoUSD("0.2790924")
+vber.FormatUSD(30 * perSecond) // "8.3728": 30 s, rounded up once
+```
+
+## 回應中繼資料與原始 JSON
+
+每個回應都有 `Meta()`（`RequestID`、來自 `X-Cost` 的 `Cost`、`RateLimit`、`Concurrency`——來自同步生成
+回應的 `X-Concurrency-*`：`Limit` 為該請求所屬名額池的上限，`Remaining` 為此刻還能再發起的請求數（名額
+池的剩餘名額；若 API 金鑰自身的並行上限剩下的更少，則為金鑰剩下的名額）；名額池不設上限時為 nil——
+`IdempotencyKey`、`Header`）與 `RawJSON()`，也就是與收到時完全相同的回應主體——包括在這個 SDK 版本之後
+才加入 API 的欄位。

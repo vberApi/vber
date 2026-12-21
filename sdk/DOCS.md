@@ -1,0 +1,408 @@
+---
+title: Go SDK
+description: The official Go client — standard library only, context-aware, iterators for pagination.
+sdk: go
+package: go.vber.ai/sdk
+version: 0.1.0
+install: go get go.vber.ai/sdk
+order: 3
+---
+
+# Go SDK
+
+`go.vber.ai/sdk` wraps the whole public API with the standard library only. Every call takes a
+`context.Context`; the client is safe for concurrent use. Go 1.23+. 繁體中文版：[`DOCS.zh-TW.md`](DOCS.zh-TW.md).
+
+## Install
+
+```sh
+go get go.vber.ai/sdk
+```
+
+```go
+import vber "go.vber.ai/sdk"
+```
+
+## Configure
+
+```go
+client, err := vber.NewClient(
+	vber.WithTimeout(2*time.Minute),
+	vber.WithMaxRetries(3),
+)
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `WithAPIKey` | `VBER_API_KEY` | Your key (`sk-vb-…`). `WithAnonymous()` reads the public catalogue without one. |
+| `WithBaseURL` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
+| `WithTimeout` | 10 min | Bound of one buffered attempt; streams and downloads are bounded by the context. |
+| `WithMaxRetries` | 2 | Retries after connection errors, timeouts, `409`, `429` and `503`. |
+| `WithMaxRetryDelay` | 60 s | Longest `Retry-After` waited out automatically; a longer one is returned at once. |
+| `WithHeader` | — | Extra header on every API request (never sent to result downloads). |
+| `WithHTTPClient` | `&http.Client{}` | Your own client (proxies, transports, tests). |
+| `WithWebhookSecret` | `VBER_WEBHOOK_SECRET` | Secret(s) for `client.Webhooks`. |
+
+Per-call options: `WithIdempotencyKey`, `WithRequestTimeout`, `WithRetries`, `WithRequestHeader` and
+`WithWait` (task and video creation).
+
+Request structs have typed fields for the documented members and `Extra` for anything else — model
+parameters from the model's `input_schema`, for example. Use `vber.Ptr(0.2)` for optional numbers.
+
+## Chat
+
+```go
+out, err := client.Chat.Completions.New(ctx, vber.ChatCompletionParams{
+	Model: "seed-2-1-turbo",
+	Messages: []vber.ChatMessage{
+		{Role: "system", Content: "You are a concise copywriter."},
+		{Role: "user", Content: "Write a one-line tagline for a documentary about red foxes."},
+	},
+	Temperature: vber.Ptr(0.7),
+})
+out.Choices[0].Message.Text()
+out.Usage.Cost // "0.0001" — the final charge, 4 decimals
+```
+
+Streams read like a `bufio.Scanner`; always `Close` them. The final chunk carries the usage and the
+charge, and `FinalCompletion` joins everything read into one completion:
+
+```go
+stream, err := client.Chat.Completions.NewStreaming(ctx, params)
+if err != nil {
+	return err
+}
+defer stream.Close()
+for stream.Next() {
+	chunk := stream.Current()
+	if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != nil {
+		fmt.Print(*chunk.Choices[0].Delta.Content)
+	}
+}
+if err := stream.Err(); err != nil { // a typed *APIError when the stream ended with an error event
+	return err
+}
+fmt.Println(stream.Usage.Cost)
+```
+
+Canceling the context (or `Close`) cancels the request; the tokens produced so far are charged.
+
+## Quotes
+
+Every generating service has `Quote`: the request is validated and priced (`dry_run`), nothing runs
+and nothing is charged.
+
+```go
+q, err := client.Tasks.Quote(ctx, vber.TaskCreateParams{Model: "seedance-2-5", Input: input})
+q.CostEstimate // "1.4071": a conservative estimate, not a cap
+q.ChargeBasis  // "actual_usage": the charge is the price of what the model actually used
+```
+
+Available on `Chat.Completions`, `Embeddings`, `Images`, `Audio.Speech`, `Tasks`, `Videos`,
+`Messages` and `Responses`. The quote is not a cap: the final charge follows the actual usage
+(tokens, images, output seconds …), usually below the quote, and above it only when the model used
+more than estimated — unless the call carries `max_cost`, which the charge never exceeds.
+
+## Max cost
+
+Every billable params struct has `MaxCost`, the most the call may charge in USD (a string with at
+most 4 decimals; empty means no cap). A request whose estimate is above it fails with
+`ErrMaxCostExceeded` (402, also `ErrBilling`) before any work; a stream stops where the next output
+would pass it (finish reason `length`); the charge never exceeds it. Set it on every call an agent or
+a batch job makes.
+
+```go
+task, err := client.Tasks.Run(ctx, vber.TaskCreateParams{Model: "seedance-2-5", Input: input, MaxCost: "1.5000"}, vber.WaitOptions{})
+if errors.Is(err, vber.ErrMaxCostExceeded) {
+	// nothing ran, nothing was charged
+}
+```
+
+`Quote` with `MaxCost` returns the quote of the capped request (`q.MaxCost`), or the same error when
+the estimate is above it.
+
+## Video and other long-running tasks
+
+`Tasks.Run` creates the task with `Prefer: wait` (tasks that finish within a minute come back in the
+same call), polls with a growing interval otherwise, and returns the succeeded task:
+
+```go
+task, err := client.Tasks.Run(ctx, vber.TaskCreateParams{
+	Model: "seedance-2-5",
+	Input: map[string]any{"prompt": "A red fox running through snow", "duration": 5, "resolution": "720p"},
+}, vber.WaitOptions{MaxWait: 10 * time.Minute})
+
+var failed *vber.TaskFailedError
+var late *vber.WaitTimeoutError
+switch {
+case errors.As(err, &failed):
+	log.Printf("task %s %s: %s", failed.Task.ID, failed.Task.Status, failed.Code()) // Task.Cost is "0.0000" when refunded
+case errors.As(err, &late):
+	log.Printf("still %s", late.Task.Status)
+case err != nil:
+	return err
+}
+task.OutputURLs() // every result URL, main artefact first
+```
+
+The building blocks are available on their own:
+
+```go
+created, err := client.Tasks.New(ctx, params, vber.WithWait(30*time.Second))
+done, err := client.Tasks.Wait(ctx, created.ID, vber.WaitOptions{PollInterval: 2 * time.Second})
+_, err = client.Tasks.Cancel(ctx, created.ID)
+one, err := client.Tasks.Get(ctx, created.ID)
+```
+
+Download results without handing your key to the CDN:
+
+```go
+n, err := client.Tasks.DownloadTo(ctx, task, "fox.mp4") // streams to disk
+file, err := client.Tasks.Download(ctx, task, 1)        // any result, as an io.ReadCloser; Close it
+```
+
+Result files expire at `task.ExpiresAt` (7 days by default).
+
+## Queue and cancellation
+
+Your account has a concurrency limit per model category (`text`, `image`, `video`, `audio`,
+`embedding`), and some models have a limit of their own; every request to a model counts in exactly
+one pool. A task over its pool's limit is not refused: it is accepted as `queued` with a queue
+position, `QueuePosition` (1 = next to start), and starts in creation order as slots free. Its price
+is fixed and its amount authorized when it is created; while it waits it holds no slot. `OnUpdate`
+sees every state the SDK polls:
+
+```go
+task, err := client.Tasks.Run(ctx, params, vber.WaitOptions{
+	MaxWait: 30 * time.Minute,
+	OnUpdate: func(t *vber.Task) {
+		if t.Status == vber.TaskQueued && t.QueuePosition != nil {
+			log.Printf("queued, position %d", *t.QueuePosition)
+		} else {
+			log.Print(t.Status)
+		}
+	},
+})
+```
+
+Only a task that is still `queued` can be canceled: it is free and the authorized amount is released
+in full. Once the task has started (`processing`), canceling returns an error matching
+`ErrTaskNotCancellable` (409 `task_not_cancellable`) and the task is not affected; it is charged
+only for what it produces. A running task can return to `queued` (its place kept) and is then
+cancelable again, free. A canceled task carries its `cost`: free when it was canceled while queued,
+possibly charged when support stopped it after it started:
+
+```go
+if created.Status.Cancellable() {
+	_, err := client.Tasks.Cancel(ctx, created.ID) // status "canceled", cost "0.0000"
+	if err != nil && !errors.Is(err, vber.ErrTaskNotCancellable) {
+		return err
+	} // ErrTaskNotCancellable: it started in the meantime
+}
+```
+
+- `QueuePosition` is a place in your own queue, not a time estimate; `QueuedAt` and `StartedAt` tell
+  when the task began waiting and when it started.
+- A full queue refuses the create with `ErrQueueFull` (429 `queue_full`): nothing is created or
+  charged, and `Details` (`Category`, `Model`, `Queued`, `QueueLimit`) names the pool. A task that
+  waits longer than the maximum queue time fails with `queue_timeout` and is not charged.
+- `MaxWait` bounds only your wait: after it, `*WaitTimeoutError` carries the last state and the task
+  carries on, queued or running.
+- Synchronous requests never queue: over the limit they are refused with `ErrRateLimit`
+  (`concurrency_limit_exceeded`). Their responses report the pool in `Meta().Concurrency`: `Limit` is
+  the pool's limit, `Remaining` how many more requests you can start now — the pool's free slots, or
+  fewer when your API key's own concurrency limit leaves fewer. A refusal by the key's own limit names
+  no pool (`Details` has the key's `Limit` and `InUse`, no `Category`) and sends no `X-Concurrency-*`
+  headers. Synchronous requests share the pool with your tasks, so heavy synchronous traffic delays
+  the queued tasks of the same pool.
+- `Account.Get` lists each pool's limit with what is in use and queued. A model listed in
+  `Concurrency.Models` has a pool of its own; every other model counts in its category's pool.
+
+## Lists and pagination
+
+```go
+page, err := client.Tasks.List(ctx, vber.TaskListParams{Status: vber.TaskSucceeded, Limit: 50})
+
+for task, err := range client.Tasks.ListAll(ctx, vber.TaskListParams{Limit: 100}) {
+	if err != nil {
+		return err
+	}
+	fmt.Println(task.ID, task.Status)
+}
+```
+
+## Images, embeddings, audio
+
+```go
+images, err := client.Images.Generate(ctx, vber.ImageGenerateParams{Model: "seedream-5-5", Prompt: "A red fox in fresh snow", Size: "1024x1024"})
+images.Data[0].URL
+
+f, _ := os.Open("fox.png")
+edited, err := client.Images.Edit(ctx, vber.ImageEditParams{
+	Model: model, Prompt: "Snowy pine forest background",
+	ImageFiles: []vber.FileData{{Filename: "fox.png", ContentType: "image/png", Reader: f}}, // or Image: URLs
+})
+
+vectors, err := client.Embeddings.New(ctx, vber.EmbeddingParams{Model: model, Input: []string{"red fox", "arctic fox"}})
+v, err := vectors.Vector(0)
+
+speech, err := client.Audio.Speech.New(ctx, vber.SpeechParams{Model: model, Input: "Red foxes hunt by sound.", Voice: voice})
+speech.Meta().Cost // charge from X-Cost
+_, err = speech.WriteTo(out)
+
+text, err := client.Audio.Transcriptions.New(ctx, vber.TranscriptionParams{Model: model, File: vber.FileData{Filename: "clip.mp3", Reader: clip}})
+```
+
+## Files
+
+Upload reference images, audio or video once and pass the returned URL to any URL parameter. The SDK
+registers the file with its SHA-256, uploads the bytes to the pre-signed URL (without your key) and
+waits until the file is `ready`:
+
+```go
+data, _ := os.ReadFile("first-frame.png")
+file, err := client.Files.Upload(ctx, "first-frame.png", "image/png", data)
+task, err := client.Tasks.Run(ctx, vber.TaskCreateParams{Model: "seedance-2-5", Input: map[string]any{"prompt": prompt, "image_url": *file.URL}}, vber.WaitOptions{})
+```
+
+## Account and models
+
+```go
+acct, err := client.Account.Get(ctx)
+acct.Available           // what can be authorized right now
+acct.Concurrency.Categories // per category: Limit (nil: unlimited), InUse, Queued, NextTier
+acct.Concurrency.Models     // models with a pool of their own
+
+models, err := client.Models.List(ctx, vber.ModelListParams{Modality: "video"})
+detail, err := client.Models.Get(ctx, "seedance-2-5", "") // InputSchema, OutputSchema, Pricing
+```
+
+## Compatibility surfaces
+
+OpenAI Videos, Anthropic Messages and OpenAI Responses are available too, for code that already speaks them:
+
+```go
+video, err := client.Videos.New(ctx, vber.VideoCreateParams{Model: "seedance-2-5", Prompt: prompt, Seconds: "5", Size: "1280x720"}, vber.WithWait(30*time.Second))
+mp4, err := client.Videos.DownloadContent(ctx, video.ID, "") // or "thumbnail"
+
+msg, err := client.Messages.New(ctx, vber.MessageParams{Model: model, MaxTokens: 1024, Messages: messages})
+events, err := client.Messages.NewStreaming(ctx, params) // Stream[StreamEvent]: Type + Raw JSON
+
+resp, err := client.Responses.New(ctx, vber.ResponseParams{Model: model, Input: "Write a tagline."})
+resp.OutputText()
+```
+
+## Errors
+
+API errors are `*vber.APIError` (`Status`, `Type`, `Code`, `Message`, `Param`, `RequestID`,
+`RetryAfter`, `Details`). Match the class with `errors.Is`:
+
+| Sentinel | HTTP | Codes |
+|---|---|---|
+| `ErrBadRequest` | 400 | `invalid_parameter`, `missing_parameter`, `unsupported_parameter`, `invalid_json` |
+| `ErrAuthentication` | 401 | `invalid_api_key`, `revoked_api_key` |
+| `ErrBilling` | 402 | `insufficient_balance`, `spend_limit_exceeded`, `account_restricted` |
+| `ErrMaxCostExceeded` | 402 | `max_cost_exceeded` |
+| `ErrPermissionDenied` | 403 | `account_suspended`, `ip_not_allowed`, `scope_not_allowed` |
+| `ErrNotFound` | 404 | `model_not_found`, `resource_not_found` |
+| `ErrConflict` | 409 | `request_in_progress` |
+| `ErrTaskNotCancellable` | 409 | `task_not_cancellable` |
+| `ErrIdempotencyKeyReused` | 422 | `idempotency_key_reused` |
+| `ErrContentRejected` | 422 | `content_rejected` |
+| `ErrInputUnprocessable` | 422 | `input_unprocessable` |
+| `ErrRateLimit` | 429 | `concurrency_limit_exceeded`, `rate_limit_exceeded`, `rejection_rate_exceeded` |
+| `ErrQueueFull` | 429 | `queue_full` |
+| `ErrInternal` | 500 | `internal_error` |
+| `ErrGenerationFailed` | 502 | `generation_failed` |
+| `ErrServiceUnavailable` | 503 | `service_unavailable` |
+| `ErrGatewayTimeout` | 504 | `timeout` |
+
+`ErrMaxCostExceeded` also matches `ErrBilling`, the 422 classes `ErrUnprocessable`, the 5xx classes
+`ErrServer`. Transport failures match
+`ErrConnection` (and `ErrTimeout` for timeouts).
+
+`ErrTaskNotCancellable` also matches `ErrConflict` and `ErrQueueFull` also matches `ErrRateLimit`.
+`queue_timeout` is never returned by a call: it is the `Code()` of the `*TaskFailedError` of a task
+that waited longer than the maximum queue time (not charged).
+
+```go
+var apiErr *vber.APIError
+switch {
+case errors.Is(err, vber.ErrQueueFull) && errors.As(err, &apiErr):
+	log.Printf("%d tasks already queued; retry in %s or cancel some", apiErr.Details.Queued, apiErr.RetryAfter)
+case errors.Is(err, vber.ErrBilling):
+	// top up
+case errors.As(err, &apiErr):
+	log.Print(apiErr.Code, apiErr.Message, apiErr.RequestID) // quote the request id to support
+}
+```
+
+`Message` may be a sanitised explanation from the model backend: treat it as untrusted text.
+
+## Retries, timeouts and idempotency
+
+- Connection errors, timeouts, `409 request_in_progress`, `429` and `503` are retried with exponential
+  backoff (0.5 s, 1 s, 2 s … with jitter), waiting exactly `Retry-After` when sent. A `Retry-After`
+  longer than `WithMaxRetryDelay` is returned at once. Never retried: `409 task_not_cancellable`, and
+  a `429 concurrency_limit_exceeded` whose `Details.Limit` is `0` (the model is not available to your
+  account, or your API key's own concurrency limit is 0).
+- Every POST carries an `Idempotency-Key` (`sdk-<uuid>`), the same on every retry: the API replays the
+  first result instead of running and charging twice. `WithIdempotencyKey` makes a request safe to
+  repeat across processes (keys are kept for 24 hours).
+- The context bounds everything; canceling it stops retries, waits and polling at once.
+
+## Webhooks
+
+Verify every delivery over the **raw** body before trusting it:
+
+```go
+http.HandleFunc("/hooks/vber", func(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	event, err := client.Webhooks.VerifyRequest(body, r.Header, vber.VerifyOptions{})
+	if err != nil { // errors.Is(err, vber.ErrWebhookVerification)
+		http.Error(w, "bad signature", http.StatusBadRequest)
+		return
+	}
+	if event.Type == "task.succeeded" {
+		task, _ := event.Task() // the full task snapshot
+		deliver(task)
+	}
+	w.WriteHeader(http.StatusNoContent)
+})
+```
+
+- `X-Vber-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`; during a secret
+  rotation the header carries one `v1` per active secret, and several secrets may be configured.
+- Signatures older than `Tolerance` (default 5 minutes) are refused, against replays.
+- Delivery is at least once and unordered: de-duplicate on `event.ID` (the `X-Event-Id` header).
+- `vber.SignWebhook(body, secret, time.Now())` produces a header for testing your own handler.
+
+## Money
+
+Money is a USD decimal string, never a float. Amounts (`cost`, `cost_estimate`, `balance`,
+`available`, `min_charge`, limits) have exactly four places (`"1.3955"`); catalogue unit prices
+(`PriceItem.Price`) have 4 to 9 (`"0.2790924"`) and are never rounded: a charge sums quantity × unit
+price and rounds up once to $0.0001. The helpers parse both exactly:
+
+```go
+var total int64
+for _, t := range page.Data {
+	if t.Cost != nil {
+		n, _ := vber.ToNanoUSD(*t.Cost)
+		total += n
+	}
+}
+vber.FormatUSD(total) // "12.4310"
+
+perSecond, _ := vber.ToNanoUSD("0.2790924")
+vber.FormatUSD(30 * perSecond) // "8.3728": 30 s, rounded up once
+```
+
+## Response metadata and raw JSON
+
+Every response has `Meta()` (`RequestID`, `Cost` from `X-Cost`, `RateLimit`, `Concurrency` — from
+`X-Concurrency-*` on a synchronous generation response: the `Limit` of the pool it counted in and
+`Remaining`, how many more requests you can start now (the pool's free slots, or fewer when your API
+key's own concurrency limit leaves fewer); nil when the pool is unlimited — `IdempotencyKey`,
+`Header`) and `RawJSON()`, the body exactly as received — fields added to the API after this SDK
+version included.

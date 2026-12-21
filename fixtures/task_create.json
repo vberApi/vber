@@ -1,0 +1,52 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/tasks",
+    "body": {
+      "model": "seedance-1-0-pro-fast",
+      "input": {
+        "prompt": "A red fox running through snow",
+        "duration": 4,
+        "resolution": "480p"
+      },
+      "metadata": {
+        "order_id": "42"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Cache-Control": "private, no-store",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Ratelimit-Limit": "3000",
+      "X-Ratelimit-Remaining": "2993",
+      "X-Ratelimit-Reset": "1",
+      "X-Request-Id": "req_01MAB3P8A3FC8RR9NWT5E3JTQP"
+    },
+    "body": {
+      "id": "task_01MAB3P8A4EHQ9SJ7D7PVR0Z8S",
+      "object": "task",
+      "model": "seedance-1-0-pro-fast",
+      "status": "queued",
+      "queue_position": 1,
+      "progress": 0,
+      "output": null,
+      "output_expired": false,
+      "error": null,
+      "cost": null,
+      "cost_estimate": "0.0472",
+      "max_cost": null,
+      "currency": "USD",
+      "usage": null,
+      "created_at": 1797816787,
+      "queued_at": null,
+      "started_at": null,
+      "completed_at": null,
+      "expires_at": 1798421587,
+      "metadata": {
+        "order_id": "42"
+      }
+    }
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/tasks",
+    "body": {
+      "model": "seedance-1-0-pro-fast",
+      "input": {
+        "prompt": "A fox",
+        "duration": 99
+      }
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Ratelimit-Limit": "3000",
+      "X-Ratelimit-Remaining": "2988",
+      "X-Ratelimit-Reset": "1",
+      "X-Request-Id": "req_01MAB3PDH3FNGA2TYWQKBHNF0M"
+    },
+    "body": {
+      "error": {
+        "type": "invalid_request_error",
+        "code": "invalid_parameter",
+        "message": "Invalid value for duration: maximum: got 99, want 12.",
+        "param": "duration",
+        "request_id": "req_01MAB3PDH3FNGA2TYWQKBHNF0M"
+      }
+    }
+  }
+}

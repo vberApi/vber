@@ -1,0 +1,38 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/files",
+    "body": {
+      "filename": "fox.png",
+      "content_type": "image/png",
+      "size": 68
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Cache-Control": "private, no-store",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Request-Id": "req_01MAB3PDGTFFQA4KNS2HH5N3ZY"
+    },
+    "body": {
+      "id": "file_01MAB3PDGVF13BC6QRF30W7B7G",
+      "object": "file",
+      "filename": "fox.png",
+      "content_type": "image/png",
+      "size": 68,
+      "status": "pending",
+      "url": null,
+      "created_at": 1797816792,
+      "expires_at": 1797903192,
+      "upload": {
+        "url": "https://storage.vber.ai/uploads/quarantine/51421875277a872616ab5ab8b5bd0d0d/fox.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=EXAMPLEKEY%2F20261221%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261221T013312Z&X-Amz-Expires=900&X-Amz-SignedHeaders=content-length%3Bcontent-type%3Bhost&X-Amz-Signature=e2650d594b1265d81749f1438e79c197bbd19b4555a5284c246660b44fe614e8",
+        "method": "PUT",
+        "headers": {
+          "Content-Type": "image/png"
+        },
+        "expires_at": 1797817692
+      }
+    }
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/videos?limit=1"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Cache-Control": "private, no-store",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Ratelimit-Limit": "3000",
+      "X-Ratelimit-Remaining": "2992",
+      "X-Ratelimit-Reset": "1",
+      "X-Request-Id": "req_01MAB3PDGMEGJR7A5ZGE85FC1V"
+    },
+    "body": {
+      "object": "list",
+      "data": [
+        {
+          "id": "task_01MAB3PDGFF2J8T98WVKR8FJTR",
+          "object": "video",
+          "model": "seedance-1-0-pro-fast",
+          "status": "queued",
+          "progress": 0,
+          "created_at": 1797816792,
+          "completed_at": null,
+          "expires_at": 1798421592,
+          "prompt": null,
+          "seconds": null,
+          "size": null,
+          "error": null,
+          "cost": null,
+          "cost_estimate": "0.2375",
+          "currency": "USD"
+        }
+      ],
+      "first_id": "task_01MAB3PDGFF2J8T98WVKR8FJTR",
+      "last_id": "task_01MAB3PDGFF2J8T98WVKR8FJTR",
+      "has_more": true
+    }
+  }
+}

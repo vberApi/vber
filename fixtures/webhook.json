@@ -1,0 +1,10 @@
+{
+  "secret": "whsec_sdk_fixture_secret_0001",
+  "retired_secret": "whsec_sdk_fixture_secret_0000",
+  "timestamp": 1797000072,
+  "event_id": "evt_01MAB3R4Q4EXVA8Q470QY0JBW1",
+  "body": "{\"id\":\"evt_01MAB3R4Q4EXVA8Q470QY0JBW1\",\"object\":\"event\",\"type\":\"task.succeeded\",\"created_at\":1797816849,\"data\":{\"id\":\"task_01MAB3PDHBENQTBQBTSRY9KA41\",\"object\":\"task\",\"model\":\"seedance-1-0-pro-fast\",\"status\":\"succeeded\",\"queue_position\":null,\"progress\":100,\"output\":{\"video_url\":\"https://cdn.vber.ai/r7d/bf2b025a826666fd67ba58cde8b23336/output.mp4\"},\"output_expired\":false,\"error\":null,\"cost\":\"0.0483\",\"cost_estimate\":\"0.0472\",\"max_cost\":null,\"currency\":\"USD\",\"usage\":{\"output_tokens\":40176,\"output_seconds\":4},\"created_at\":1797816792,\"queued_at\":1797816792,\"started_at\":1797816846,\"completed_at\":1797816849,\"expires_at\":1798421648,\"metadata\":{}}}",
+  "signature": "t=1797000072,v1=e78b215cd3d1e730c0dc2eefc931a4d76966809fc9ee568076625330b6d29572",
+  "signature_rotating": "t=1797000072,v1=9d7db4f017f81256fc142a9cf6606606fe60f51cff304e624034e03f13ed40d0,v1=e78b215cd3d1e730c0dc2eefc931a4d76966809fc9ee568076625330b6d29572",
+  "signature_tampered": "t=1797000072,v1=e78b215cd3d1e730c0dc2eefc931a4d76966809fc9ee568076625330b6d29500"
+}

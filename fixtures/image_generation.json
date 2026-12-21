@@ -1,0 +1,38 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/images/generations",
+    "body": {
+      "model": "seedream-4-0",
+      "prompt": "A red fox in fresh snow",
+      "size": "1024x1024"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Concurrency-Limit": "10",
+      "X-Concurrency-Remaining": "9",
+      "X-Cost": "0.0360",
+      "X-Ratelimit-Limit": "3000",
+      "X-Ratelimit-Remaining": "2995",
+      "X-Ratelimit-Reset": "1",
+      "X-Request-Id": "req_01MAB3P88JFGCARD3QT9C9KB6R"
+    },
+    "body": {
+      "created": 1797816787,
+      "data": [
+        {
+          "url": "https://cdn.vber.ai/r7d/ba9a7b8106c7af58b54d5fb425f14cb9/output.jpg"
+        }
+      ],
+      "usage": {
+        "images": 1
+      },
+      "cost": "0.0360",
+      "currency": "USD"
+    }
+  }
+}

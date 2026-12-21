@@ -1,0 +1,34 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "body": {
+      "model": "no-such-model",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Write a one-line tagline about red foxes."
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Ratelimit-Limit": "3000",
+      "X-Ratelimit-Remaining": "2990",
+      "X-Ratelimit-Reset": "1",
+      "X-Request-Id": "req_01MAB3PDH0E8DBT29NW4RR7Z7E"
+    },
+    "body": {
+      "error": {
+        "type": "not_found_error",
+        "code": "model_not_found",
+        "message": "The model does not exist.",
+        "request_id": "req_01MAB3PDH0E8DBT29NW4RR7Z7E"
+      }
+    }
+  }
+}

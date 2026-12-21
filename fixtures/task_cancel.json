@@ -1,0 +1,42 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/tasks/task_01MAB3PDFXEC0BTW051JBMSF67/cancel"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Cache-Control": "private, no-store",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Cost": "0.0000",
+      "X-Ratelimit-Limit": "3000",
+      "X-Ratelimit-Remaining": "2994",
+      "X-Ratelimit-Reset": "1",
+      "X-Request-Id": "req_01MAB3PDG8EYNSSMF5HXJWJTP4"
+    },
+    "body": {
+      "id": "task_01MAB3PDFXEC0BTW051JBMSF67",
+      "object": "task",
+      "model": "seedance-1-0-pro-fast",
+      "status": "canceled",
+      "queue_position": null,
+      "progress": 0,
+      "output": null,
+      "output_expired": false,
+      "error": null,
+      "cost": "0.0000",
+      "cost_estimate": "0.0472",
+      "max_cost": null,
+      "currency": "USD",
+      "usage": null,
+      "created_at": 1797816792,
+      "queued_at": 1797816792,
+      "started_at": null,
+      "completed_at": 1797816792,
+      "expires_at": 1798421592,
+      "metadata": {
+        "order_id": "42"
+      }
+    }
+  }
+}

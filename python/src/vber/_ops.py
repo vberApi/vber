@@ -1,0 +1,149 @@
+"""Multi-step operations written once for the sync and the async client (see ``_http.drive``)."""
+
+from __future__ import annotations
+
+import hashlib
+import time
+from typing import Any, Callable, Dict, Optional, Union
+from urllib.parse import quote, urljoin, urlparse
+
+from ._errors import FileRejectedError, NotFoundError, TaskFailedError, VberError, WaitTimeoutError
+from ._http import Op, Request, Sleep
+from ._models import FileObject, Task
+
+TERMINAL = frozenset({"succeeded", "failed", "canceled"})
+
+
+def enc(id: str) -> str:
+    if not id:
+        raise ValueError("an id is required")
+    return quote(id, safe="")
+
+
+def prefer_wait(wait: Optional[float], opts: Dict[str, Any], default_timeout: float) -> Dict[str, str]:
+    """``Prefer: wait=N`` (1 ≤ N ≤ 60), stretching the call's timeout to cover the wait."""
+    if not wait or wait <= 0:
+        return {}
+    n = min(60, max(1, int(round(wait))))
+    opts["timeout"] = max(opts.get("timeout") or default_timeout, n + 15)
+    return {"prefer": f"wait={n}"}
+
+
+OnUpdate = Optional[Callable[[Task], Any]]
+"""Called with every task state a wait sees (the first one included); an exception it raises ends
+the wait with it."""
+
+
+def wait_task(
+    task: Union[str, Task], *, timeout: float, poll_interval: float, max_poll_interval: float, opts: Dict[str, Any], on_update: OnUpdate = None
+) -> Op:
+    deadline = time.monotonic() + timeout
+    current: Task = task if isinstance(task, Task) else (yield Request("GET", f"/v1/tasks/{enc(task)}", cast=Task, options=opts))
+    if on_update is not None:
+        on_update(current)
+    interval = max(0.1, poll_interval)
+    while current.status not in TERMINAL:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise WaitTimeoutError(current)
+        yield Sleep(min(interval, left))
+        interval = min(max(max_poll_interval, poll_interval), interval * 1.5)
+        current = yield Request("GET", f"/v1/tasks/{enc(current.id)}", cast=Task, options=opts)
+        if on_update is not None:
+            on_update(current)
+    return current
+
+
+def run_task(
+    body: Dict[str, Any],
+    *,
+    timeout: float,
+    poll_interval: float,
+    max_poll_interval: float,
+    opts: Dict[str, Any],
+    default_timeout: float,
+    on_update: OnUpdate = None,
+) -> Op:
+    started = time.monotonic()
+    create_opts = dict(opts)
+    headers = prefer_wait(min(60.0, max(1.0, timeout)), create_opts, default_timeout)
+    task: Task = yield Request("POST", "/v1/tasks", json=body, headers=headers, cast=Task, options=create_opts)
+    if task.status in TERMINAL:
+        if on_update is not None:
+            on_update(task)
+    else:
+        get_opts = {k: v for k, v in opts.items() if k != "idempotency_key"}
+        task = yield from wait_task(
+            task,
+            timeout=max(0.0, timeout - (time.monotonic() - started)),
+            poll_interval=poll_interval,
+            max_poll_interval=max_poll_interval,
+            opts=get_opts,
+            on_update=on_update,
+        )
+    if task.status != "succeeded":
+        raise TaskFailedError(task)
+    return task
+
+
+def result_url(task: Task, index: int) -> str:
+    if task.status != "succeeded":
+        raise VberError(f"task {task.id} is {task.status}; only succeeded tasks have results")
+    urls = task.output_urls()
+    if index >= len(urls) or index < 0:
+        raise VberError(f"task {task.id} has no result file at index {index}")
+    return check_url(urls[index])
+
+
+def check_url(url: str) -> str:
+    if urlparse(url).scheme not in ("http", "https"):
+        raise VberError(f"refusing to download a non-HTTP URL: {url}")
+    return url
+
+
+def download_task(task: Union[str, Task], *, index: int, save_to: Any, opts: Dict[str, Any]) -> Op:
+    t: Task = task if isinstance(task, Task) else (yield Request("GET", f"/v1/tasks/{enc(task)}", cast=Task, options=opts))
+    url = result_url(t, index)
+    kind = "none" if save_to is not None else "binary"
+    return (yield Request("GET", url, external=True, kind=kind, save_to=save_to, options=opts))
+
+
+def download_video(id: str, *, variant: Optional[str], save_to: Any, base_url: str, opts: Dict[str, Any]) -> Op:
+    location = yield Request(
+        "GET",
+        f"/v1/videos/{enc(id)}/content",
+        query={"variant": variant if variant and variant != "video" else None},
+        kind="redirect",
+        options=opts,
+    )
+    if not location:
+        raise NotFoundError("no file for this video", status=404)
+    url = check_url(urljoin(base_url + "/", location))
+    kind = "none" if save_to is not None else "binary"
+    return (yield Request("GET", url, external=True, kind=kind, save_to=save_to, options=opts))
+
+
+def upload_file(data: bytes, *, filename: str, content_type: str, wait_ready: bool, ready_timeout: float, opts: Dict[str, Any]) -> Op:
+    body = {"filename": filename, "content_type": content_type, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    file: FileObject = yield Request("POST", "/v1/files", json=body, cast=FileObject, options=opts)
+    if file.upload is None:
+        raise VberError("the file has no upload instructions")
+    put_opts = {k: v for k, v in opts.items() if k in ("timeout", "max_retries")}
+    # The HTTP stack sets the transport headers itself; a pre-signed upload must not override them.
+    headers = {k: v for k, v in file.upload.headers.items() if k.lower() not in ("host", "content-length", "connection", "expect", "upgrade", "transfer-encoding")}
+    yield Request(file.upload.method, file.upload.url, content=data, headers=headers, external=True, kind="none", options=put_opts)
+    if not wait_ready:
+        return file
+    get_opts = {k: v for k, v in opts.items() if k != "idempotency_key"}
+    deadline = time.monotonic() + ready_timeout
+    interval = 0.25
+    while True:
+        current: FileObject = yield Request("GET", f"/v1/files/{enc(file.id)}", cast=FileObject, options=get_opts)
+        if current.status == "ready":
+            return current
+        if current.status == "rejected":
+            raise FileRejectedError(f"file {current.id} was rejected by validation")
+        if time.monotonic() > deadline:
+            raise VberError(f"file {current.id} is still {current.status} after the wait")
+        yield Sleep(interval)
+        interval = min(2.0, interval * 2)

@@ -1,0 +1,17 @@
+{
+  "note": "No speech model on the test deployment; shape from the OpenAPI contract.",
+  "synthetic": true,
+  "request": {
+    "method": "POST",
+    "path": "/v1/audio/speech"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "audio/mpeg",
+      "X-Request-Id": "req_01M9T0SYNTHETIC0000000000AB",
+      "X-Cost": "0.0012"
+    },
+    "body_base64": "SUQzBAAAAAAAAAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"
+  }
+}

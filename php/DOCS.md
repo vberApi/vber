@@ -1,0 +1,373 @@
+---
+title: PHP SDK
+description: The official PHP client — PSR-18 compatible, PHP 8.1+, Composer.
+sdk: php
+package: vber/sdk
+version: 0.1.0
+install: composer require vber/sdk
+order: 4
+---
+
+# PHP SDK
+
+`vber/sdk` wraps the whole public API for PHP 8.1+ on top of any PSR-18 HTTP client and PSR-17
+factories. Responses are read-only objects: read fields as properties (`$task->status`) or array
+keys (`$task['status']`). 繁體中文版：[`DOCS.zh-TW.md`](DOCS.zh-TW.md).
+
+## Install
+
+```sh
+composer require vber/sdk symfony/http-client nyholm/psr7
+```
+
+With Symfony HttpClient (or Guzzle) installed the client configures it itself — timeouts on,
+redirects off. Any other PSR-18 client is found through `php-http/discovery`, or passed explicitly.
+
+## Configure
+
+```php
+$client = new Vber\Client([
+    'timeout' => 120,     // seconds, for the client the SDK builds
+    'max_retries' => 3,
+]);
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `api_key` | `VBER_API_KEY` | Your key (`sk-vb-…`). Pass `null` to read the public catalogue anonymously. |
+| `base_url` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
+| `timeout` | `600` | Seconds, applied to the Symfony or Guzzle client the SDK creates. |
+| `max_retries` | `2` | Retries after connection errors, timeouts, `409`, `429` and `503`. |
+| `max_retry_delay` | `60` | Longest `Retry-After` waited out automatically; a longer one is thrown at once. |
+| `default_headers` | — | Extra headers on every API request (never sent to result downloads). |
+| `http_client` | auto | Any `Psr\Http\Client\ClientInterface`. Configure it **not** to follow redirects. |
+| `request_factory`, `stream_factory` | auto | PSR-17 factories. |
+| `webhook_secret` | `VBER_WEBHOOK_SECRET` | Secret(s) for `$client->webhooks`. |
+
+Every method takes its parameters as an array (unknown members, such as model parameters from the
+model's `input_schema`, are sent as they are) and an optional `$options` array:
+`idempotency_key`, `max_retries`, `headers`, and `wait` on task and video creation.
+
+## Chat
+
+```php
+$completion = $client->chat->completions->create([
+    'model' => 'seed-2-1-turbo',
+    'messages' => [
+        ['role' => 'system', 'content' => 'You are a concise copywriter.'],
+        ['role' => 'user', 'content' => 'Write a one-line tagline for a documentary about red foxes.'],
+    ],
+]);
+$completion->text();
+$completion->usage->cost; // "0.0001" — the final charge, 4 decimals
+```
+
+Stream with `stream()`; the final chunk carries the usage and the charge, `finalCompletion()` joins
+everything into one completion and `text()` yields only the text:
+
+```php
+$stream = $client->chat->completions->stream(['model' => 'seed-2-1-turbo', 'messages' => $messages]);
+foreach ($stream->text() as $delta) {
+    echo $delta;
+}
+echo $stream->usage['cost'];
+```
+
+`$stream->close()` cancels the request; the tokens produced so far are charged. Streaming needs a
+client that streams response bodies (Symfony HttpClient does; Guzzle buffers by default).
+
+## Quotes
+
+Every generating resource has `quote()`: the request is validated and priced (`dry_run`), nothing
+runs and nothing is charged.
+
+```php
+$quote = $client->tasks->quote(['model' => 'seedance-2-5', 'input' => ['prompt' => $prompt, 'duration' => 5]]);
+$quote->cost_estimate; // "1.4071": a conservative estimate, not a cap
+$quote->charge_basis;  // "actual_usage": the charge is the price of what the model actually used
+```
+
+The quote is not a cap: the final charge follows the actual usage (tokens, images, output
+seconds …), usually below the quote, and above it only when the model used more than estimated —
+unless the call carries `max_cost`, which the charge never exceeds.
+
+## Max cost
+
+Every billable call takes `max_cost`, the most it may charge in USD (a string with at most 4
+decimals). A request whose estimate is above it throws `MaxCostExceededException` (402) before any
+work; a stream stops where the next output would pass it (finish reason `length`); the charge never
+exceeds it. Set it on every call an agent or a batch job makes.
+
+```php
+try {
+    $task = $client->tasks->run(['model' => 'seedance-2-5', 'input' => ['prompt' => $prompt, 'duration' => 10], 'max_cost' => '3.0000']);
+} catch (\Vber\Exception\MaxCostExceededException $e) {
+    echo $e->getMessage(); // nothing ran, nothing was charged
+}
+```
+
+`quote()` with `max_cost` returns the quote of the capped request (`$quote->max_cost`), or throws the
+same exception when the estimate is above it.
+
+## Video and other long-running tasks
+
+`tasks->run()` creates the task with `Prefer: wait` (tasks that finish within a minute come back in
+the same call), polls with a growing interval otherwise, and returns the succeeded task:
+
+```php
+use Vber\Exception\TaskFailedException;
+use Vber\Exception\WaitTimeoutException;
+
+try {
+    $task = $client->tasks->run(
+        ['model' => 'seedance-2-5', 'input' => ['prompt' => 'A red fox running through snow', 'duration' => 5]],
+        ['max_wait' => 600],
+    );
+    $task->outputUrls(); // every result URL, main artefact first
+} catch (TaskFailedException $e) {
+    echo $e->errorCode, ' ', $e->task->cost; // "0.0000" when refunded
+} catch (WaitTimeoutException $e) {
+    echo $e->task->status;
+}
+```
+
+The building blocks:
+
+```php
+$created = $client->tasks->create(['model' => $model, 'input' => $input, 'webhook_url' => $url], ['wait' => 30]);
+$done = $client->tasks->wait($created->id, ['max_wait' => 300, 'poll_interval' => 2]);
+$client->tasks->cancel($created->id);
+$client->tasks->retrieve($created->id);
+```
+
+Download results without handing your key to the CDN:
+
+```php
+$client->tasks->downloadTo($task, 'fox.mp4');          // streams to disk
+$bytes = $client->tasks->download($task, 1)->contents(); // any result, in memory
+```
+
+## Queue and cancellation
+
+Your account has a concurrency limit per model category (`text`, `image`, `video`, `audio`,
+`embedding`), and some models have a limit of their own; every request to a model counts in exactly
+one pool. A task over its pool's limit is not refused: it is accepted as `queued` with a queue
+position, `queue_position` (1 = next to start), and starts in creation order as slots free. Its
+price is fixed and its amount authorized when it is created; while it waits it holds no slot.
+`on_update` sees every state the SDK polls:
+
+```php
+$task = $client->tasks->run(
+    ['model' => 'seedance-2-5', 'input' => ['prompt' => 'A red fox running through snow']],
+    ['max_wait' => 1800, 'on_update' => function (Vber\Object\Task $t): void {
+        echo $t->status === 'queued' ? "queued, position {$t->queue_position}\n" : "{$t->status}\n";
+    }],
+);
+```
+
+Only a task that is still `queued` can be canceled: it is free and the authorized amount is released
+in full. Once the task has started (`processing`), canceling throws `TaskNotCancellableException`
+(409 `task_not_cancellable`) and the task is not affected; it is charged only for what it produces.
+A running task can return to `queued` (its place kept) and is then cancelable again, free. A
+canceled task carries its `cost`: free when it was canceled while queued, possibly charged when
+support stopped it after it started:
+
+```php
+if ($created->isCancellable()) {
+    try {
+        $client->tasks->cancel($created->id); // status "canceled", cost "0.0000"
+    } catch (Vber\Exception\TaskNotCancellableException $e) {
+        // it started in the meantime
+    }
+}
+```
+
+- `queue_position` is a place in your own queue, not a time estimate; `queued_at` and `started_at`
+  tell when the task began waiting and when it started.
+- A full queue refuses the create with `QueueFullException` (429 `queue_full`): nothing is created
+  or charged, and `details` (`category`, `model`, `queued`, `queue_limit`) names the pool. A task
+  that waits longer than the maximum queue time fails with `queue_timeout` and is not charged.
+- `max_wait` bounds only your wait: after it, `WaitTimeoutException` carries the last state and the
+  task carries on, queued or running.
+- Synchronous requests never queue: over the limit they are refused with `RateLimitException`
+  (`concurrency_limit_exceeded`). Their responses report the pool in `meta()->concurrency`: `limit` is
+  the pool's limit, `remaining` how many more requests you can start now — the pool's free slots, or
+  fewer when your API key's own concurrency limit leaves fewer. A refusal by the key's own limit names
+  no pool (`details` has the key's `limit` and `in_use`, no `category`) and sends no `X-Concurrency-*`
+  headers. Synchronous requests share the pool with your tasks, so heavy synchronous traffic delays
+  the queued tasks of the same pool.
+- `account->retrieve()` lists each pool's limit with what is in use and queued. A model listed in
+  `concurrency->models` has a pool of its own; every other model counts in its category's pool.
+
+## Lists and pagination
+
+```php
+$page = $client->tasks->list(['status' => 'succeeded', 'limit' => 50]);
+$page->data;           // this page; $page->hasNextPage(), $page->nextPage()
+foreach ($page as $task) {
+    // every task, fetching the next pages lazily
+}
+```
+
+## Images, embeddings, audio
+
+```php
+use Vber\FileInput;
+
+$images = $client->images->generate(['model' => 'seedream-5-5', 'prompt' => 'A red fox in fresh snow', 'size' => '1024x1024']);
+$images->data[0]->url;
+
+$edited = $client->images->edit(['model' => $model, 'prompt' => 'Snowy pine forest background', 'image' => FileInput::fromPath('fox.png')]);
+// image / mask: URL strings go as JSON, FileInput values as multipart
+
+$vectors = $client->embeddings->create(['model' => $model, 'input' => ['red fox', 'arctic fox']]);
+
+$speech = $client->audio->speech->create(['model' => $model, 'input' => 'Red foxes hunt by sound.', 'voice' => $voice]);
+$speech->meta->cost; // charge from X-Cost
+$speech->saveTo('fox.mp3');
+
+$text = $client->audio->transcriptions->create(['model' => $model, 'file' => FileInput::fromPath('clip.mp3')]);
+```
+
+## Files
+
+```php
+$file = $client->files->upload(FileInput::fromPath('first-frame.png'));
+$client->tasks->run(['model' => 'seedance-2-5', 'input' => ['prompt' => $prompt, 'image_url' => $file->url]]);
+```
+
+The SDK registers the file with its SHA-256, uploads the bytes to the pre-signed URL (without your
+key) and waits until the file is `ready`.
+
+## Account and models
+
+```php
+$account = $client->account->retrieve();
+$account->available;
+$account->concurrency->categories; // per category: limit, in_use, queued, next_tier
+$account->concurrency->models;     // models with a pool of their own
+
+$models = $client->models->list(['modality' => 'video']);
+$detail = $client->models->retrieve('seedance-2-5'); // input_schema, output_schema, pricing
+```
+
+## Compatibility surfaces
+
+OpenAI Videos, Anthropic Messages and OpenAI Responses are available too, for code that already speaks them:
+
+```php
+$video = $client->videos->create(['model' => 'seedance-2-5', 'prompt' => $prompt, 'seconds' => '5'], ['wait' => 30]);
+$mp4 = $client->videos->downloadContent($video->id);   // or 'thumbnail'
+
+$message = $client->messages->create(['model' => $model, 'max_tokens' => 1024, 'messages' => $messages]);
+foreach ($client->messages->stream(['model' => $model, 'max_tokens' => 1024, 'messages' => $messages]) as $event) {
+    echo $event->type, PHP_EOL;
+}
+
+$response = $client->responses->create(['model' => $model, 'input' => 'Write a tagline.']);
+$response->outputText();
+```
+
+## Errors
+
+API errors are `Vber\Exception\ApiException` with `status`, `type`, `errorCode`, `param`,
+`requestId`, `retryAfter` and `details` (the platform code is `errorCode`: PHP reserves `getCode()`).
+The class follows the error code:
+
+| Class | HTTP | Codes |
+|---|---|---|
+| `BadRequestException` | 400 | `invalid_parameter`, `missing_parameter`, `unsupported_parameter`, `invalid_json` |
+| `AuthenticationException` | 401 | `invalid_api_key`, `revoked_api_key` |
+| `BillingException` | 402 | `insufficient_balance`, `spend_limit_exceeded`, `account_restricted` |
+| `MaxCostExceededException` | 402 | `max_cost_exceeded` |
+| `PermissionDeniedException` | 403 | `account_suspended`, `ip_not_allowed`, `scope_not_allowed` |
+| `NotFoundException` | 404 | `model_not_found`, `resource_not_found` |
+| `ConflictException` | 409 | `request_in_progress` |
+| `TaskNotCancellableException` | 409 | `task_not_cancellable` |
+| `IdempotencyKeyReusedException` | 422 | `idempotency_key_reused` |
+| `ContentRejectedException` | 422 | `content_rejected` |
+| `InputUnprocessableException` | 422 | `input_unprocessable` |
+| `RateLimitException` | 429 | `concurrency_limit_exceeded`, `rate_limit_exceeded`, `rejection_rate_exceeded` |
+| `QueueFullException` | 429 | `queue_full` |
+| `InternalServerException` | 500 | `internal_error` |
+| `GenerationFailedException` | 502 | `generation_failed` |
+| `ServiceUnavailableException` | 503 | `service_unavailable` |
+| `GatewayTimeoutException` | 504 | `timeout` |
+
+`MaxCostExceededException` extends `BillingException`, the 422 classes `UnprocessableEntityException`,
+the 5xx classes `ServerException`. Transport
+failures are `ConnectionException` and `TimeoutException`; everything extends `VberException`.
+
+`TaskNotCancellableException` extends `ConflictException` and `QueueFullException` extends
+`RateLimitException`. `queue_timeout` is never thrown by a call: it is the `errorCode` of the
+`TaskFailedException` of a task that waited longer than the maximum queue time (not charged).
+
+```php
+try {
+    $client->tasks->create(['model' => $model, 'input' => $input]);
+} catch (Vber\Exception\QueueFullException $e) {
+    echo "{$e->details['queued']} tasks already queued; retry in {$e->retryAfter}s or cancel some";
+} catch (Vber\Exception\ApiException $e) {
+    error_log("{$e->errorCode}: {$e->getMessage()} ({$e->requestId})");
+}
+```
+
+## Retries and idempotency
+
+Connection errors, timeouts, `409 request_in_progress`, `429` and `503` are retried with exponential
+backoff, waiting exactly `Retry-After` when sent (a longer one than `max_retry_delay` is thrown at
+once). Never retried: `409 task_not_cancellable`, and a `429 concurrency_limit_exceeded` whose
+`details['limit']` is `0` (the model is not available to your account, or your API key's own
+concurrency limit is 0). Every POST carries an `Idempotency-Key` (`sdk-<uuid>`), the same on every
+retry; pass `idempotency_key` to make a request safe to repeat across processes (keys are kept for 24
+hours).
+
+## Webhooks
+
+Verify every delivery over the **raw** body before trusting it:
+
+```php
+use Vber\Webhooks;
+use Vber\Exception\WebhookVerificationException;
+
+$payload = file_get_contents('php://input');
+try {
+    $event = Webhooks::verifyPayload($payload, $_SERVER['HTTP_X_VBER_SIGNATURE'] ?? ''); // secret: VBER_WEBHOOK_SECRET
+} catch (WebhookVerificationException) {
+    http_response_code(400);
+    exit;
+}
+if ($event->type === 'task.succeeded') {
+    deliver($event->task()); // the full task snapshot
+}
+http_response_code(204);
+```
+
+- `X-Vber-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`; during a rotation the
+  header carries one `v1` per active secret, and several secrets may be passed.
+- Signatures older than `tolerance` seconds (default 300) are refused, against replays.
+- Delivery is at least once and unordered: de-duplicate on `$event->id` (the `X-Event-Id` header).
+- `Webhooks::sign($payload, $secret, $timestamp)` produces a header for testing your own handler.
+
+## Money
+
+Money is a USD decimal string, never a float. Amounts (`cost`, `cost_estimate`, `balance`,
+`available`, `min_charge`, limits) have exactly four places (`"1.3955"`); catalogue unit prices
+(`$model->pricing->items[$i]->price`) have 4 to 9 (`"0.2790924"`) and are never rounded: a charge sums quantity × unit
+price and rounds up once to $0.0001. The helpers parse both exactly:
+
+```php
+use Vber\Money;
+
+$total = array_sum(array_map(fn ($t) => Money::toNanoUsd($t->cost ?? '0'), $page->data));
+Money::formatUsd($total); // "12.4310"
+Money::formatUsd(30 * Money::toNanoUsd('0.2790924')); // "8.3728": 30 s, rounded up once
+```
+
+## Response metadata
+
+Every response object has `meta()` (`requestId`, `cost` from `X-Cost`, `rateLimit`, `concurrency` —
+from `X-Concurrency-*` on a synchronous generation response: the `limit` of the pool it counted in and
+`remaining`, how many more requests you can start now (the pool's free slots, or fewer when your API
+key's own concurrency limit leaves fewer); null when the pool is unlimited — `idempotencyKey`,
+`headers`) and `toArray()` with the JSON exactly as received.

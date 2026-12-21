@@ -1,0 +1,30 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "body": {
+      "model": "dev-chat",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Write a one-line tagline about red foxes."
+        }
+      ],
+      "stream": true
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "X-Concurrency-Limit": "50",
+      "X-Concurrency-Remaining": "49",
+      "X-Ratelimit-Limit": "3000",
+      "X-Ratelimit-Remaining": "2997",
+      "X-Ratelimit-Reset": "1",
+      "X-Request-Id": "req_01MAB3P87ZFQAR6NZCSHRBVBCG"
+    },
+    "body_text": "data: {\"id\":\"req_01MAB3P87ZFQAR6NZCSHRBVBCG\",\"object\":\"chat.completion.chunk\",\"created\":1797816787,\"model\":\"dev-chat\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"req_01MAB3P87ZFQAR6NZCSHRBVBCG\",\"object\":\"chat.completion.chunk\",\"created\":1797816787,\"model\":\"dev-chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Mock\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"req_01MAB3P87ZFQAR6NZCSHRBVBCG\",\"object\":\"chat.completion.chunk\",\"created\":1797816787,\"model\":\"dev-chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" answer\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"req_01MAB3P87ZFQAR6NZCSHRBVBCG\",\"object\":\"chat.completion.chunk\",\"created\":1797816787,\"model\":\"dev-chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" to:\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"req_01MAB3P87ZFQAR6NZCSHRBVBCG\",\"object\":\"chat.completion.chunk\",\"created\":1797816787,\"model\":\"dev-chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" Write\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"req_01MAB3P87ZFQAR6NZCSHRBVBCG\",\"object\":\"chat.completion.chunk\",\"created\":1797816787,\"model\":\"dev-chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" a\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"req_01MAB3P87ZFQAR6NZCSHRBVBCG\",\"object\":\"chat.completion.chunk\",\"created\":1797816787,\"model\":\"dev-chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" one-line\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"req_01MAB3P87ZFQAR6NZCSHRBVBCG\",\"object\":\"chat.completion.chunk\",\"created\":1797816787,\"model\":\"dev-chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" tagline\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"req_01MAB3P87ZFQAR6NZCSHRBVBCG\",\"object\":\"chat.completion.chunk\",\"created\":1797816787,\"model\":\"dev-chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" about\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"req_01MAB3P87ZFQAR6NZCSHRBVBCG\",\"object\":\"chat.completion.chunk\",\"created\":1797816787,\"model\":\"dev-chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" red\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"req_01MAB3P87ZFQAR6NZCSHRBVBCG\",\"object\":\"chat.completion.chunk\",\"created\":1797816787,\"model\":\"dev-chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" foxes.\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"req_01MAB3P87ZFQAR6NZCSHRBVBCG\",\"object\":\"chat.completion.chunk\",\"created\":1797816787,\"model\":\"dev-chat\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"req_01MAB3P87ZFQAR6NZCSHRBVBCG\",\"object\":\"chat.completion.chunk\",\"created\":1797816787,\"model\":\"dev-chat\",\"choices\":[],\"usage\":{\"prompt_tokens\":15,\"completion_tokens\":10,\"total_tokens\":25,\"cost\":\"0.0001\",\"currency\":\"USD\"}}\n\ndata: [DONE]\n\n"
+  }
+}

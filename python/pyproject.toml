@@ -1,0 +1,47 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "vber"
+version = "0.1.0"
+description = "Official Python SDK for the vber.ai API: chat, embeddings, images, audio, video and async tasks behind one key."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "vber.ai", email = "support@vberai.com" }]
+requires-python = ">=3.10"
+dependencies = ["httpx>=0.27,<1", "typing_extensions>=4.7"]
+keywords = ["vber", "ai", "api", "sdk", "llm", "video", "image"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://www.vber.ai"
+Documentation = "https://www.vber.ai/developers/sdks?language=python"
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "mypy>=1.13"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/vber"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]
+addopts = "-q"
+
+[tool.mypy]
+strict = true
+files = ["src/vber"]
+python_version = "3.10"
+
+[[tool.mypy.overrides]]
+# Resource methods return what the transport decoded for the declared model class.
+module = ["vber._resources", "vber._http"]
+warn_return_any = false

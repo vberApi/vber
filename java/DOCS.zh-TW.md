@@ -1,0 +1,354 @@
+---
+title: Java SDK
+description: 官方 Java 用戶端：支援 Java 11+，以 java.net.http 實作，透過 Maven 發布。
+sdk: java
+package: ai.vber:vber-sdk
+version: 0.1.0
+install: Maven dependency ai.vber:vber-sdk:0.1.0
+order: 5
+---
+
+# Java SDK
+
+`vber-sdk` 以 `java.net.http` 為 Java 11+ 包裝整個公開 API，唯一的相依套件是 Jackson。用戶端是
+不可變且執行緒安全的：建立一個，到處共用即可。所有錯誤都是 unchecked 的 `VberException`。
+English: [`DOCS.md`](DOCS.md)。
+
+## 安裝
+
+```xml
+<dependency>
+  <groupId>ai.vber</groupId>
+  <artifactId>vber-sdk</artifactId>
+  <version>0.1.0</version>
+</dependency>
+```
+
+Gradle：`implementation("ai.vber:vber-sdk:0.1.0")`。
+
+## 設定
+
+```java
+VberClient client = VberClient.builder()
+        .timeout(Duration.ofMinutes(2))
+        .maxRetries(3)
+        .build();
+```
+
+| Builder 方法 | 預設值 | 說明 |
+|---|---|---|
+| `apiKey` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。`anonymous()` 不帶金鑰讀取公開的模型目錄。 |
+| `baseUrl` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
+| `timeout` | 10 分鐘 | 單次嘗試；串流與下載則限制到收到標頭為止。 |
+| `maxRetries` | 2 | 連線錯誤、逾時、`409`、`429` 與 `503` 之後的重試次數。 |
+| `maxRetryDelay` | 60 秒 | 自動等待的 `Retry-After` 上限；更長的會立即拋出。 |
+| `header` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
+| `httpClient` | 不跟隨重新導向 | 你自己的 `java.net.http.HttpClient`（請維持 `Redirect.NEVER`）。 |
+| `webhookSecret` | `VBER_WEBHOOK_SECRET` | `client.webhooks()` 使用的密鑰（可多組）。 |
+
+單次呼叫的 `RequestOptions`：`idempotencyKey`、`timeout`、`maxRetries`、`header`，以及建立任務與影片時的
+`wait`。參數 builder 為文件記載的欄位提供有型別的 setter，其他內容則用 `put(name, value)`，例如模型
+`input_schema` 中的模型參數。
+
+## 對話
+
+```java
+ChatCompletion completion = client.chat().completions().create(ChatCompletionParams.of("seed-2-1-turbo")
+        .message("system", "You are a concise copywriter.")
+        .message("user", "Write a one-line tagline for a documentary about red foxes.")
+        .temperature(0.7));
+completion.text();
+completion.usage().cost(); // "0.0001" — the final charge, 4 decimals
+```
+
+串流同時是 `Iterable` 與 `AutoCloseable`；最後一個 chunk 帶有用量與扣費金額，`finalCompletion()` 會把
+所有內容合併成一個完整的 completion：
+
+```java
+try (ChatCompletionStream stream = client.chat().completions().stream(params)) {
+    for (ChatCompletionChunk chunk : stream) {
+        if (!chunk.choices().isEmpty() && chunk.choices().get(0).delta().content() != null) {
+            System.out.print(chunk.choices().get(0).delta().content());
+        }
+    }
+    System.out.println(stream.usage().cost());
+}
+```
+
+關閉串流會取消請求，已產生的 token 照常扣費。輸出開始之後才發生的錯誤，會以有型別的例外從迴圈中拋出。
+
+## 報價
+
+每個生成類資源都有 `quote()`：請求會經過驗證並計價（`dry_run`），但不會執行，也不會扣費。
+
+```java
+Quote quote = client.tasks().quote(TaskCreateParams.of("seedance-2-5", Map.of("prompt", prompt, "duration", 5)));
+quote.costEstimate(); // "1.4071": a conservative estimate, not a cap
+quote.chargeBasis();  // "actual_usage": the charge is the price of what the model actually used
+```
+
+報價並非上限：最終扣費依實際用量（token、圖片、輸出秒數……）計算，通常低於報價，只有在模型用量超過
+預估時才會高於報價——除非這次呼叫帶有 `max_cost`，扣費絕不超過它。
+
+## 費用上限
+
+每個計費的參數 builder 都有 `maxCost(String)`，也就是這次呼叫最多可以扣多少美元（最多四位小數）。
+預估高於它的請求會在任何工作開始之前拋出 `MaxCostExceededException`（402）；串流會在下一段輸出將超過它時
+停止（finish reason 為 `length`）；扣費絕不超過它。由 Agent 或批次作業發出的每個呼叫都應設定它。
+
+```java
+try {
+    Task task = client.tasks().run(TaskCreateParams.of("seedance-2-5", Map.of("prompt", prompt, "duration", 10)).maxCost("3.0000"), null);
+} catch (MaxCostExceededException e) {
+    System.out.println(e.getMessage()); // nothing ran, nothing was charged
+}
+```
+
+帶有 `maxCost` 的 `quote()` 會回傳設了上限之請求的報價（`quote.maxCost()`）；預估高於上限時則拋出同一個例外。
+
+## 影片與其他長時間任務
+
+`tasks().run()` 以 `Prefer: wait` 建立任務（一分鐘內完成的任務會在同一個呼叫中回傳），否則以逐漸拉長的
+間隔輪詢，最後回傳成功的任務：
+
+```java
+try {
+    Task task = client.tasks().run(
+            TaskCreateParams.of("seedance-2-5", Map.of("prompt", "A red fox running through snow", "duration", 5)),
+            WaitOptions.defaults().maxWait(Duration.ofMinutes(10)));
+    task.outputUrls(); // every result URL, main artefact first
+} catch (TaskFailedException e) {
+    System.out.println(e.code() + " " + e.task().cost()); // "0.0000" when refunded
+} catch (WaitTimeoutException e) {
+    System.out.println(e.task().status());
+}
+```
+
+各個步驟：
+
+```java
+Task created = client.tasks().create(params.webhookUrl(url), RequestOptions.builder().wait(Duration.ofSeconds(30)).build());
+Task done = client.tasks().await(created.id(), WaitOptions.defaults().pollInterval(Duration.ofSeconds(2)));
+client.tasks().cancel(created.id());
+client.tasks().retrieve(created.id());
+```
+
+下載結果時不必把金鑰交給 CDN：
+
+```java
+client.tasks().downloadTo(task, Path.of("fox.mp4"));   // streams to disk
+byte[] still = client.tasks().download(task, 1).bytes(); // any result
+```
+
+## 排隊與取消
+
+你的帳戶在每個模型類別（`text`、`image`、`video`、`audio`、`embedding`）各有一個並行上限，部分模型另
+有自己的上限；每個對模型的請求都只計入一個名額池。超過名額池上限的任務不會被拒絕：它會以 `queued` 狀
+態被接受並帶有排隊位置 `queuePosition()`（1 表示下一個開始），名額空出時依建立順序開始。任務的價格在
+建立時即已固定、金額即已預授權；排隊期間不佔用名額。`onUpdate` 會收到 SDK 輪詢到的每個狀態：
+
+```java
+Task task = client.tasks().run(params, WaitOptions.defaults()
+        .maxWait(Duration.ofMinutes(30))
+        .onUpdate(t -> System.out.println("queued".equals(t.status()) ? "queued, position " + t.queuePosition() : t.status())));
+```
+
+只有仍在 `queued` 的任務可以取消：取消免費，預授權的金額全額釋放。任務一旦開始（`processing`），
+取消會拋出 `TaskNotCancellableException`（409 `task_not_cancellable`），
+任務不受影響，只依實際產出收費。執行中的任務可能退回 `queued`（保留原本的位置），
+此時可再免費取消。已取消的任務帶有其 `cost`：排隊中取消的不收費；開始後由客服停止的可能有費用：
+
+```java
+if (created.isCancellable()) {
+    try {
+        client.tasks().cancel(created.id()); // status "canceled", cost "0.0000"
+    } catch (TaskNotCancellableException e) {
+        // it started in the meantime
+    }
+}
+```
+
+- `queuePosition()` 是你自己佇列中的位置，不是預估時間；`queuedAt()` 與 `startedAt()` 分別說明任務何
+  時開始排隊、何時開始執行。
+- 佇列已滿時，建立任務會以 `QueueFullException`（429 `queue_full`）拒絕：不會建立任務、不會扣費，
+  `details()`（`category`、`model`、`queued`、`queue_limit`）會指出是哪個名額池。排隊超過最長排隊時
+  間的任務會以 `queue_timeout` 失敗，且不收費。
+- `maxWait` 只限制你等待的時間：超過後 `WaitTimeoutException` 會帶著最後一次取得的狀態，而任務仍會繼
+  續排隊或執行。
+- 同步請求從不排隊：超過上限時會以 `RateLimitException`（`concurrency_limit_exceeded`）拒絕。其回應會
+  回報名額池：`meta().concurrencyLimit()` 為名額池的上限，`concurrencyRemaining()` 為此刻還能再發起的
+  請求數——即名額池的剩餘名額；若你的 API 金鑰自身的並行上限剩下的更少，則為金鑰剩下的名額。因金鑰自身
+  的上限而被拒時不指明名額池（`details()` 只有金鑰的 `limit` 與 `in_use`，沒有 `category`），也不帶
+  `X-Concurrency-*` 標頭。同步請求與你的任務共用名額池，因此大量的同步請求會延後同一名額池中排隊任務的
+  開始時間。
+- `account().retrieve()` 會列出每個名額池的上限，以及使用中與排隊中的數量。列在
+  `concurrency().models()` 中的模型有自己的名額池；其他模型都計入其類別的名額池。
+
+## 列表與分頁
+
+```java
+Page<Task> page = client.tasks().list(new TaskListParams().status("succeeded").limit(50));
+page.data(); // this page; hasNextPage(), nextPage()
+for (Task t : page) {
+    // every task, fetching the next pages lazily
+}
+```
+
+## 圖片、向量與音訊
+
+```java
+ImagesResponse images = client.images().generate(ImageGenerateParams.of("seedream-5-5", "A red fox in fresh snow").size("1024x1024"));
+images.data().get(0).url();
+
+client.images().edit(ImageEditParams.of(model, "Snowy pine forest background").image(FileInput.of(Path.of("fox.png"))));
+// image / mask: URL strings go as JSON, FileInput values as multipart
+
+EmbeddingsResponse vectors = client.embeddings().create(EmbeddingParams.of(model, List.of("red fox", "arctic fox")));
+
+try (BinaryResponse speech = client.audio().speech().create(SpeechParams.of(model, "Red foxes hunt by sound.", voice))) {
+    speech.meta().cost(); // charge from X-Cost
+    speech.saveTo(Path.of("fox.mp3"));
+}
+
+TranscriptionResponse text = client.audio().transcriptions().create(TranscriptionParams.of(model, FileInput.of(Path.of("clip.mp3"))));
+```
+
+## 檔案
+
+```java
+FileObject file = client.files().upload(FileInput.of(Path.of("first-frame.png")));
+client.tasks().run(TaskCreateParams.of("seedance-2-5", Map.of("prompt", prompt, "image_url", file.url())), null);
+```
+
+SDK 會以檔案的 SHA-256 登記它、把位元組上傳到預先簽署的網址（不附帶你的金鑰），並等到檔案狀態為
+`ready`。
+
+## 帳戶與模型
+
+```java
+Account account = client.account().retrieve();
+account.available();
+account.concurrency().categories(); // per category: limit() (null: unlimited), inUse(), queued()
+account.concurrency().models();     // models with a pool of their own
+
+ModelList models = client.models().list(new ModelListParams().modality("video"), RequestOptions.NONE);
+ModelDetail detail = client.models().retrieve("seedance-2-5"); // inputSchema(), outputSchema(), pricing()
+```
+
+## 相容介面
+
+也提供 OpenAI Videos、Anthropic Messages 與 OpenAI Responses，方便沿用既有的程式碼：
+
+```java
+Video video = client.videos().create(VideoCreateParams.of("seedance-2-5").prompt(prompt).seconds("5"),
+        RequestOptions.builder().wait(Duration.ofSeconds(30)).build());
+byte[] mp4 = client.videos().downloadContent(video.id(), null).bytes(); // or "thumbnail"
+
+Message message = client.messages().create(MessageParams.of(model, 1024).message("user", "Hello"));
+try (Stream<StreamEvent> events = client.messages().stream(MessageParams.of(model, 1024).message("user", "Hello"))) {
+    for (StreamEvent e : events) {
+        System.out.println(e.type());
+    }
+}
+
+Response response = client.responses().create(ResponseParams.of(model, "Write a tagline."));
+response.outputText();
+```
+
+## 錯誤
+
+API 錯誤是 `ApiException`（`status()`、`type()`、`code()`、`param()`、`requestId()`、`retryAfter()`、
+`details()`），其類別依錯誤碼而定：
+
+| 類別 | HTTP | 錯誤碼 |
+|---|---|---|
+| `BadRequestException` | 400 | `invalid_parameter`、`missing_parameter`、`unsupported_parameter`、`invalid_json` |
+| `AuthenticationException` | 401 | `invalid_api_key`、`revoked_api_key` |
+| `BillingException` | 402 | `insufficient_balance`、`spend_limit_exceeded`、`account_restricted` |
+| `MaxCostExceededException` | 402 | `max_cost_exceeded` |
+| `PermissionDeniedException` | 403 | `account_suspended`、`ip_not_allowed`、`scope_not_allowed` |
+| `NotFoundException` | 404 | `model_not_found`、`resource_not_found` |
+| `ConflictException` | 409 | `request_in_progress` |
+| `TaskNotCancellableException` | 409 | `task_not_cancellable` |
+| `IdempotencyKeyReusedException` | 422 | `idempotency_key_reused` |
+| `ContentRejectedException` | 422 | `content_rejected` |
+| `InputUnprocessableException` | 422 | `input_unprocessable` |
+| `RateLimitException` | 429 | `concurrency_limit_exceeded`、`rate_limit_exceeded`、`rejection_rate_exceeded` |
+| `QueueFullException` | 429 | `queue_full` |
+| `InternalServerException` | 500 | `internal_error` |
+| `GenerationFailedException` | 502 | `generation_failed` |
+| `ServiceUnavailableException` | 503 | `service_unavailable` |
+| `GatewayTimeoutException` | 504 | `timeout` |
+
+`MaxCostExceededException` 繼承 `BillingException`，422 類別繼承 `UnprocessableEntityException`，5xx
+類別繼承 `ServerException`。傳輸層的失敗是 `ConnectionException` 與 `ApiTimeoutException`；以上全部都
+繼承 `VberException`。
+
+`TaskNotCancellableException` 繼承 `ConflictException`，`QueueFullException` 繼承
+`RateLimitException`。呼叫本身從不拋出 `queue_timeout`：它是排隊超過最長排隊時間的任務（不收費）其
+`TaskFailedException` 的 `code()`。
+
+```java
+try {
+    client.tasks().create(params);
+} catch (QueueFullException e) {
+    System.out.println(e.details().get("queued") + " tasks already queued; retry after " + e.retryAfter());
+} catch (ApiException e) {
+    log.warn("{} {} ({})", e.code(), e.getMessage(), e.requestId()); // quote the request id to support
+}
+```
+
+## 重試與冪等
+
+連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 會以指數退避重試；API 送出 `Retry-After` 時
+則恰好等待該時間（長於 `maxRetryDelay` 的會立即拋出）。不會重試的有：`409 task_not_cancellable`，以及
+`details().get("limit")` 為 `0` 的 `429 concurrency_limit_exceeded`（該模型不對你的帳戶開放，或你的
+API 金鑰自身的並行上限為 0）。每個 POST 都帶有 `Idempotency-Key`（`sdk-<uuid>`），每次重試都相同；設定
+`idempotencyKey`，就能讓請求跨行程安全地重複送出（鍵保留 24 小時）。
+
+## Webhook
+
+信任每次投遞之前，先以**原始**請求主體驗證它：
+
+```java
+WebhookEvent event;
+try {
+    event = client.webhooks().verify(rawBody, headers); // headers: Map<String, String or List<String>>
+} catch (WebhookVerificationException e) {
+    return 400;
+}
+if ("task.succeeded".equals(event.type())) {
+    deliver(Webhooks.task(event)); // the full task snapshot
+}
+```
+
+- `X-Vber-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`；輪替密鑰期間，標頭會為
+  每一組有效的密鑰各帶一個 `v1`，也可以設定多組密鑰。
+- 超過五分鐘的舊簽章一律拒絕，以防重送攻擊（`Webhooks.verify(body, header, secrets, tolerance, now)`
+  可設定其他容許時間）。
+- 投遞至少一次且不保證順序：請以 `event.id()`（`X-Event-Id` 標頭）去除重複。
+- `Webhooks.sign(body, secret, Instant.now())` 會產生一個標頭，方便測試你自己的處理程式。
+
+## 金額
+
+金額是美元十進位字串，絕不使用浮點數。金額欄位（`cost`、`cost_estimate`、`balance`、`available`、
+`min_charge`、各項限額）恰有四位小數（`"1.3955"`）；目錄的單位價格（`PriceItem.price()`）有 4 到 9 位
+小數（`"0.2790924"`），且從不逐項取整：一次扣費是各項「數量 × 單位價格」的總和，最後只無條件進位一次
+到 $0.0001。以下輔助函式可精確解析這兩種格式：
+
+```java
+long total = 0;
+for (Task t : page.data()) {
+    total += Money.toNanoUsd(t.cost() == null ? "0" : t.cost());
+}
+Money.formatUsd(total); // "12.4310"
+Money.formatUsd(30 * Money.toNanoUsd("0.2790924")); // "8.3728": 30 s, rounded up once
+```
+
+## 回應中繼資料與未知欄位
+
+每個回應都有 `meta()`（`requestId()`、來自 `X-Cost` 的 `cost()`、速率限制數值、`concurrencyLimit()` 與
+`concurrencyRemaining()`——來自同步生成回應的 `X-Concurrency-*`：前者為該請求所屬名額池的上限，後者為此
+刻還能再發起的請求數（名額池的剩餘名額；若 API 金鑰自身的並行上限剩下的更少，則為金鑰剩下的名額）；名
+額池不設上限時為 null——`idempotencyKey()`、`headers()`）。在這個 SDK 版本之後才加入 API 的欄位，可以透
+過 `extra()` 與 `get(name)` 讀取。
