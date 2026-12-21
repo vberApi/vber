@@ -3,7 +3,7 @@ title: Go SDK
 description: 官方 Go 用戶端：只用標準函式庫、支援 context、以迭代器處理分頁。
 sdk: go
 package: go.vber.ai/sdk
-version: 0.1.5
+version: 0.1.6
 install: go get go.vber.ai/sdk
 order: 3
 ---
@@ -261,6 +261,56 @@ file, err := client.Files.Upload(ctx, "first-frame.png", "image/png", data)
 task, err := client.Tasks.Run(ctx, vber.TaskCreateParams{Model: "seedance-2-5", Input: map[string]any{"prompt": prompt, "image_url": *file.URL}}, vber.WaitOptions{})
 ```
 
+## 資源庫
+
+以 `Purpose: vber.FilePurposeLibrary`（`Files.UploadWith`）上傳的檔案會保留在帳戶的資源庫中，直到你刪除為止
+（一次性的輸入檔會在一天後過期）。資源庫以 SHA-256 去除重複：上傳資源庫已有的內容時，會直接回傳既有的檔案，
+不會再次傳送。凡是接受 URL 的輸入參數，都可以直接填入資源庫檔案的 id（`file_…`）。`Files.List` / `Files.ListAll`
+可依資料夾、類型、標籤與檔名篩選；`Files.Update` 可重新命名、搬移與更換標籤；`Files.Delete` 會釋出空間；
+`Files.DownloadContent` 會下載內容；`Files.Usage` 會回報配額（`BytesUsed` 與 `BytesLimit`）以及各資料夾的用量。
+在 `FileListParams` 與 `FileUpdateParams` 中，`Folder: vber.Ptr("")` 代表最上層，`Folder` 為 nil 則代表
+「所有資料夾」／「不變更」。
+
+**資源庫需要先開通一次。** 帳戶開通資源庫之前，無法加入任何檔案：到主控台的「資源庫」頁面開通，或呼叫
+`client.Files.Enable(ctx)`。開通免費，每個帳戶只需一次；平台可能要求帳戶的累計儲值金額先達到門檻（`MinPaid`；
+`"0.0000"` 代表沒有條件）。`Files.Usage` 會告訴你帳戶目前的狀態：`Enabled`，以及尚未開通時的 `MinPaid`、`Paid`
+與 `Eligible`（現在開通是否會成功）。門檻未達到時，開通會以 `vber.ErrBadRequest` 類的錯誤（`invalid_parameter`）失敗，訊息中會寫明這兩個金額；
+上傳到尚未開通的資源庫則會收到 `purpose` 上的 `invalid_parameter`。`Files.Upload` 與 `Files.UploadWith` 不會替你開通資源庫。
+
+```go
+library, err := client.Files.Usage(ctx)
+if err != nil {
+	return err
+}
+if !library.Enabled {
+	if !library.Eligible {
+		return fmt.Errorf("the library opens at %s paid in total; %s so far", library.MinPaid, library.Paid)
+	}
+	if _, err := client.Files.Enable(ctx); err != nil { // once per account, free
+		return err
+	}
+}
+```
+
+```go
+data, _ := os.ReadFile("fox.png")
+file, err := client.Files.UploadWith(ctx, vber.FileUploadParams{
+	Filename: "fox.png", ContentType: "image/png", Data: data,
+	Purpose: vber.FilePurposeLibrary, Folder: "characters/fox", Tags: []string{"reference"},
+})
+task, err := client.Tasks.Run(ctx, vber.TaskCreateParams{Model: "seedance-2-5", Input: map[string]any{"prompt": prompt, "image_url": file.ID}}, vber.WaitOptions{})
+
+for f, err := range client.Files.ListAll(ctx, vber.FileListParams{Folder: vber.Ptr("characters/fox")}) {
+	if err != nil {
+		return err
+	}
+	fmt.Println(f.ID, f.Filename, f.Tags)
+}
+
+usage, err := client.Files.Usage(ctx)
+fmt.Println(usage.BytesUsed, "of", usage.BytesLimit)
+```
+
 ## 帳戶與模型
 
 ```go
@@ -272,6 +322,10 @@ acct.Concurrency.Models     // models with a pool of their own
 models, err := client.Models.List(ctx, vber.ModelListParams{Modality: "video"})
 detail, err := client.Models.Get(ctx, "seedance-2-5", "") // InputSchema, OutputSchema, Pricing
 ```
+
+即將下架的模型，`Status` 為 `"deprecated"`，仍可正常呼叫。`RetiresAt`（Unix 秒；未設定結束時間時為 `0`）
+是它停止服務的時間：屆時模型會從清單移除，呼叫它在 90 天內會得到 `model_retired`，之後則是 `model_not_found`。`Replacement` 是建議改用的模型 ID，
+有指定時才會出現。
 
 ## 相容介面
 
@@ -301,6 +355,7 @@ API 錯誤是 `*vber.APIError`（`Status`、`Type`、`Code`、`Message`、`Param
 | `ErrMaxCostExceeded` | 402 | `max_cost_exceeded` |
 | `ErrPermissionDenied` | 403 | `account_suspended`、`ip_not_allowed`、`scope_not_allowed` |
 | `ErrNotFound` | 404 | `model_not_found`、`resource_not_found` |
+| `ErrModelRetired` | 404 | `model_retired` |
 | `ErrConflict` | 409 | `request_in_progress` |
 | `ErrTaskNotCancellable` | 409 | `task_not_cancellable` |
 | `ErrIdempotencyKeyReused` | 422 | `idempotency_key_reused` |
@@ -333,6 +388,20 @@ case errors.Is(err, vber.ErrBilling):
 	// top up
 case errors.As(err, &apiErr):
 	log.Printf("%s: %s (request %s)", apiErr.Code, apiErr.Message, apiErr.RequestID) // quote the request id to support
+}
+```
+
+曾經上架、在最近 90 天內下架的模型，會回 `model_retired` 而不是 `model_not_found`。`ErrModelRetired` 同時符合 `ErrNotFound`，
+原本處理模型不存在的程式碼仍會接到它；它不會重試，也不收費。`Details.RetiredAt` 是模型下架的時間（Unix 秒），`Details.Replacement`
+是替代模型的 ID；沒有指定替代模型或替代模型已不再販售時為 `""`。超過 90 天後，這個 ID 會和任何不存在的名稱一樣回
+`model_not_found`。替代模型接受的輸入與價格可能不同：改用之前先讀取它的模型詳情。
+
+```go
+var apiErr *vber.APIError
+if errors.Is(err, vber.ErrModelRetired) && errors.As(err, &apiErr) && apiErr.Details != nil {
+	// RetiredAt is Unix seconds; Replacement is "" when no model is named
+	retired := time.Unix(apiErr.Details.RetiredAt, 0).UTC().Format(time.DateOnly)
+	log.Printf("retired on %s; switch to %q", retired, apiErr.Details.Replacement)
 }
 ```
 

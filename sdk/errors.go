@@ -18,6 +18,7 @@ var (
 	ErrMaxCostExceeded      = errors.New("vber: max cost exceeded")      // 402 max_cost_exceeded (nothing ran or was charged)
 	ErrPermissionDenied     = errors.New("vber: permission denied")      // 403
 	ErrNotFound             = errors.New("vber: not found")              // 404
+	ErrModelRetired         = errors.New("vber: model retired")          // 404 model_retired (retired in the last 90 days; never retried)
 	ErrConflict             = errors.New("vber: conflict")               // 409 conflict_error
 	ErrTaskNotCancellable   = errors.New("vber: task not cancellable")   // 409 task_not_cancellable (started or finished; never retried)
 	ErrUnprocessable        = errors.New("vber: unprocessable request")  // 422
@@ -52,15 +53,16 @@ type APIError struct {
 	RequestID string
 	// RetryAfter from the Retry-After header (429, 503); 0 when absent.
 	RetryAfter time.Duration
-	// Details is set for concurrency_limit_exceeded, queue_full and spend_limit_exceeded.
+	// Details is set for concurrency_limit_exceeded, queue_full, spend_limit_exceeded and
+	// model_retired.
 	Details *ErrorDetails
 	Header  http.Header
 	Body    []byte
 	class   error
 }
 
-// ErrorDetails accompanies concurrency_limit_exceeded and queue_full (the refusing pool) and
-// spend_limit_exceeded (the refusing spend limit).
+// ErrorDetails accompanies concurrency_limit_exceeded and queue_full (the refusing pool),
+// spend_limit_exceeded (the refusing spend limit) and model_retired (when, and what replaces it).
 type ErrorDetails struct {
 	// Limit is the concurrency limit of the pool that refused (the API key's own limit when that
 	// refused); InUse its slots in use.
@@ -78,6 +80,10 @@ type ErrorDetails struct {
 	SpendLimit Money  `json:"spend_limit,omitempty"`
 	Remaining  Money  `json:"remaining,omitempty"`
 	ResetsAt   int64  `json:"resets_at,omitempty"`
+	// model_retired: when the model was retired (Unix seconds) and the model to use instead;
+	// Replacement is empty when none is named or it is no longer on sale.
+	RetiredAt   int64  `json:"retired_at,omitempty"`
+	Replacement string `json:"replacement,omitempty"`
 }
 
 func (e *APIError) Error() string {
@@ -107,6 +113,7 @@ func (e *APIError) Is(target error) bool {
 }
 
 var parentClass = map[error]error{
+	ErrModelRetired:         ErrNotFound,
 	ErrMaxCostExceeded:      ErrBilling,
 	ErrTaskNotCancellable:   ErrConflict,
 	ErrQueueFull:            ErrRateLimit,
@@ -134,6 +141,7 @@ var classByCode = map[string]error{
 	"ip_not_allowed":             ErrPermissionDenied,
 	"scope_not_allowed":          ErrPermissionDenied,
 	"model_not_found":            ErrNotFound,
+	"model_retired":              ErrModelRetired,
 	"resource_not_found":         ErrNotFound,
 	"request_in_progress":        ErrConflict,
 	"task_not_cancellable":       ErrTaskNotCancellable,

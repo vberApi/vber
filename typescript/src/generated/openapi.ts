@@ -102,11 +102,15 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List the asset library
+         * @description The files the account keeps in its asset library, newest first. Files uploaded as one-off inputs are not listed.
+         */
+        get: operations["listFiles"];
         put?: never;
         /**
          * Create an upload
-         * @description Registers a file and returns a pre-signed URL. Upload the bytes with the given method and headers, then use `GET /v1/files/{id}` until `status` is `ready`. Not billable.
+         * @description Registers a file and returns a pre-signed URL. Upload the bytes with the given method and headers, then use `GET /v1/files/{id}` until `status` is `ready`. Not billable. With `purpose: library` the file is kept in the account's asset library until it is deleted, and `sha256` is required: when the library already holds the same bytes, that file is returned and nothing is uploaded (`upload` is absent). A library that cannot take the file answers 400 `invalid_parameter` on `size`; one the account has not opened yet (`POST /v1/files/enable`) answers 400 `invalid_parameter` on `purpose`.
          */
         post: operations["createFile"];
         delete?: never;
@@ -124,6 +128,74 @@ export type paths = {
         };
         /** Retrieve a file */
         get: operations["getFile"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a file
+         * @description Deletes a file and its content at once; the space of a library file is free again. A task that was created with the file and has not read it yet fails with `input_unprocessable`.
+         */
+        delete: operations["deleteFile"];
+        options?: never;
+        head?: never;
+        /**
+         * Rename, move or tag a library file
+         * @description Changes the name, folder or tags of a file in the asset library. The content of a file never changes; `404` for a file that is not in the library.
+         */
+        patch: operations["updateFile"];
+        trace?: never;
+    };
+    "/v1/files/{id}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download a library file
+         * @description Redirects to a short-lived link to the content of a file in the asset library. HTTP clients follow the redirect and drop the API key on the way. `404` until the file is `ready`, and for a file that is not in the library.
+         */
+        get: operations["downloadFile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/files/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Open the asset library
+         * @description Opens the account's asset library; files can be added to it from then on. An account may open its library once it has paid `min_paid` in total (see `GET /v1/files/usage`); until then this answers 400 `invalid_parameter` with the two amounts in the message. Opening a library that is open changes nothing. Free of charge.
+         */
+        post: operations["enableFileLibrary"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/files/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Retrieve the asset library usage
+         * @description What the asset library holds against what it may hold, with its folders, and whether the account has opened it. `min_paid` is the total the account must have paid before it can open its library (`0.0000` when there is no condition) and `paid` what it has paid so far, net of refunds. For an open library `min_paid` is the condition it was opened under, and it keeps applying to adding files — a library whose account's `paid` falls below it again keeps its files and takes no new ones until `paid` is back.
+         */
+        get: operations["getFileUsage"];
         put?: never;
         post?: never;
         delete?: never;
@@ -912,7 +984,7 @@ export type components = {
         };
         Error: {
             code: components["schemas"]["ErrorCode"];
-            /** @description Present for `concurrency_limit_exceeded` (`limit`, `in_use`, and `category`, `model` unless the API key's own limit refused), `queue_full` (`category`, `model`, `limit`, `in_use`, `queued`, `queue_limit`) and `spend_limit_exceeded` (`scope`, `spend_limit`, `remaining`, `resets_at`). */
+            /** @description Present for `concurrency_limit_exceeded` (`limit`, `in_use`, and `category`, `model` unless the API key's own limit refused), `queue_full` (`category`, `model`, `limit`, `in_use`, `queued`, `queue_limit`) and `spend_limit_exceeded` (`scope`, `spend_limit`, `remaining`, `resets_at`), and `model_retired` (`retired_at`, `replacement`). */
             details?: {
                 /** @description Category of the pool that refused (`concurrency_limit_exceeded`, `queue_full`); absent when the API key's own limit refused. */
                 category?: components["schemas"]["Modality"];
@@ -929,11 +1001,22 @@ export type components = {
                 /** @description What is left of it in the current period (`spend_limit_exceeded`). */
                 remaining?: components["schemas"]["Money"];
                 /**
+                 * @description The model to use instead, or `null` when none is named or it is no longer on sale (`model_retired`).
+                 * @example seedance-2-5
+                 */
+                replacement?: string | null;
+                /**
                  * Format: int64
                  * @description When its period starts again, 00:00 UTC of the next day or month (`spend_limit_exceeded`). Unix time in seconds.
                  * @example 1797033600
                  */
                 resets_at?: number;
+                /**
+                 * Format: int64
+                 * @description When the model was retired (`model_retired`). Unix time in seconds.
+                 * @example 1799000000
+                 */
+                retired_at?: number;
                 /**
                  * @description The spend limit that refused the request (`spend_limit_exceeded`): the account's monthly limit, the daily limit of a new account (the first days after its first payment), or the API key's daily or monthly limit.
                  * @enum {string}
@@ -957,7 +1040,7 @@ export type components = {
          * @description Fixed error code vocabulary.
          * @enum {string}
          */
-        ErrorCode: "invalid_parameter" | "missing_parameter" | "unsupported_parameter" | "invalid_json" | "invalid_api_key" | "revoked_api_key" | "insufficient_balance" | "spend_limit_exceeded" | "max_cost_exceeded" | "account_restricted" | "account_suspended" | "ip_not_allowed" | "scope_not_allowed" | "model_not_found" | "resource_not_found" | "request_in_progress" | "task_not_cancellable" | "idempotency_key_reused" | "content_rejected" | "input_unprocessable" | "concurrency_limit_exceeded" | "rate_limit_exceeded" | "rejection_rate_exceeded" | "queue_full" | "queue_timeout" | "internal_error" | "generation_failed" | "service_unavailable" | "timeout";
+        ErrorCode: "invalid_parameter" | "missing_parameter" | "unsupported_parameter" | "invalid_json" | "invalid_api_key" | "revoked_api_key" | "insufficient_balance" | "spend_limit_exceeded" | "max_cost_exceeded" | "account_restricted" | "account_suspended" | "ip_not_allowed" | "scope_not_allowed" | "model_not_found" | "model_retired" | "resource_not_found" | "request_in_progress" | "task_not_cancellable" | "idempotency_key_reused" | "content_rejected" | "input_unprocessable" | "concurrency_limit_exceeded" | "rate_limit_exceeded" | "rejection_rate_exceeded" | "queue_full" | "queue_timeout" | "internal_error" | "generation_failed" | "service_unavailable" | "timeout";
         /** @description Error envelope returned with every non-2xx response. */
         ErrorResponse: {
             error: components["schemas"]["Error"];
@@ -977,18 +1060,25 @@ export type components = {
             created_at: number;
             /**
              * Format: int64
-             * @description Time the file is deleted (default 1 day after creation). Unix time in seconds.
+             * @description Time the file is deleted (default 1 day after creation). Unix time in seconds. `null` for a library file, which is kept until it is deleted.
              * @example 1797000000
              */
-            expires_at: number;
+            expires_at: number | null;
             filename: string;
+            /** @description Library files only. Folder path; `""` is the top level. */
+            folder?: string;
             /**
              * @description File ID (`file_` + UUIDv7).
              * @example file_0193f3a1c7e87b3e9d0a5c2f4b6d8e1a
              */
             id: string;
+            media?: components["schemas"]["FileMedia"];
             /** @enum {string} */
             object: "file";
+            /** @enum {string} */
+            purpose?: "input" | "library";
+            /** @description Hex SHA-256 of the content. Library files only. */
+            sha256?: string;
             /** Format: int64 */
             size: number;
             /**
@@ -996,7 +1086,9 @@ export type components = {
              * @enum {string}
              */
             status: "pending" | "ready" | "rejected";
-            /** @description Direct-upload instructions. Present only in the `POST /v1/files` response. */
+            /** @description Library files only. */
+            tags?: string[];
+            /** @description Direct-upload instructions. Present only in the `POST /v1/files` response, and absent there when the library already holds the same content. */
             upload?: {
                 /**
                  * Format: int64
@@ -1018,7 +1110,7 @@ export type components = {
             };
             /**
              * Format: uri
-             * @description Reference URL accepted by any URL input parameter of this account. `null` until `ready`.
+             * @description Reference URL accepted by any URL input parameter of this account; the file `id` on its own is accepted the same way. `null` until `ready`.
              */
             url: string | null;
         };
@@ -1026,13 +1118,89 @@ export type components = {
             /** @description MIME type, e.g. `image/png`. */
             content_type: string;
             filename: string;
-            /** @description Hex SHA-256 of the content; verified after upload when provided. */
+            /**
+             * @description Library only. Folder path, segments separated by `/`, at most 8 levels; omit for the top level.
+             * @example characters/fox
+             */
+            folder?: string;
+            /**
+             * @description `input`: a one-off input that expires. `library`: kept in the asset library until deleted.
+             * @default input
+             * @enum {string}
+             */
+            purpose?: "input" | "library";
+            /** @description Hex SHA-256 of the content; verified after upload when provided. Required for `purpose` `library`. */
             sha256?: string;
             /**
              * Format: int64
              * @description Size in bytes. Limits depend on media type (image 20 MB, video 200 MB, audio 50 MB by default).
              */
             size: number;
+            /** @description Library only. Stored lower-case, without duplicates. */
+            tags?: string[];
+        };
+        FileDeleted: {
+            deleted: boolean;
+            id: string;
+            /** @enum {string} */
+            object: "file.deleted";
+        };
+        FileList: {
+            data: components["schemas"]["File"][];
+            /** @description Opaque cursor for the next page; `null` when there are no more results. */
+            next_cursor: string | null;
+            /** @enum {string} */
+            object: "list";
+        };
+        /** @description What was measured from the content when the file became `ready`; members that do not apply to the media type are absent. */
+        FileMedia: {
+            duration_seconds?: number;
+            fps?: number;
+            height?: number;
+            width?: number;
+        };
+        FileUpdateRequest: {
+            filename?: string;
+            /** @description The new folder path; `""` moves the file to the top level. */
+            folder?: string;
+            /** @description Replaces the tags of the file. */
+            tags?: string[];
+        };
+        FileUsage: {
+            /**
+             * Format: int64
+             * @description What the library may hold.
+             */
+            bytes_limit: number;
+            /**
+             * Format: int64
+             * @description Total size of the library, uploads that are still pending included.
+             */
+            bytes_used: number;
+            /** @description Whether `paid` has reached `min_paid`. An account that is not eligible cannot open its library, and an open library takes no new files while it is not; the files it holds stay usable. */
+            eligible: boolean;
+            /** @description Whether the account has opened its asset library. Files can be added only to an open library. */
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description Time the library was opened. Unix time in seconds.
+             */
+            enabled_at: number | null;
+            /** Format: int64 */
+            files: number;
+            /** @description Every folder that holds a file, with what it holds directly. */
+            folders: {
+                /** Format: int64 */
+                bytes: number;
+                /** Format: int64 */
+                files: number;
+                /** @description Folder path; `""` is the top level. */
+                path: string;
+            }[];
+            min_paid: components["schemas"]["Money"];
+            /** @enum {string} */
+            object: "file.usage";
+            paid: components["schemas"]["Money"];
         };
         /**
          * @description Normalized finish reason. `length` is also used when the output was cut at the authorized token cap.
@@ -1440,7 +1608,21 @@ export type components = {
             /** @enum {string} */
             object: "model";
             pricing: components["schemas"]["ModelPricing"];
-            /** @enum {string} */
+            /**
+             * @description ID of the model to move to. Present only for a `deprecated` model that has one.
+             * @example seedance-2-5
+             */
+            replacement?: string;
+            /**
+             * Format: int64
+             * @description Time the model stops working: from then on it leaves this list and calls to it fail with `model_retired` (for 90 days, then `model_not_found`). Unix time in seconds. Present only for a `deprecated` model with a set end.
+             * @example 1799000000
+             */
+            retires_at?: number;
+            /**
+             * @description `deprecated`: the model still works and is being retired; see `retires_at`.
+             * @enum {string}
+             */
             status: "active" | "deprecated";
             tags: string[];
             /**
@@ -1492,7 +1674,21 @@ export type components = {
                 [key: string]: unknown;
             };
             pricing: components["schemas"]["ModelPricing"];
-            /** @enum {string} */
+            /**
+             * @description ID of the model to move to. Present only for a `deprecated` model that has one.
+             * @example seedance-2-5
+             */
+            replacement?: string;
+            /**
+             * Format: int64
+             * @description Time the model stops working: from then on it leaves this list and calls to it fail with `model_retired` (for 90 days, then `model_not_found`). Unix time in seconds. Present only for a `deprecated` model with a set end.
+             * @example 1799000000
+             */
+            retires_at?: number;
+            /**
+             * @description `deprecated`: the model still works and is being retired; see `retires_at`.
+             * @enum {string}
+             */
             status: "active" | "deprecated";
             tags: string[];
             /**
@@ -2418,7 +2614,7 @@ export type components = {
                 "application/json": components["schemas"]["MessageErrorResponse"];
             };
         };
-        /** @description Not found. Resources owned by other accounts are indistinguishable from missing ones. `not_found_error`: `model_not_found`, `resource_not_found`. */
+        /** @description Not found. Resources owned by other accounts are indistinguishable from missing ones. `not_found_error`: `model_not_found`, `model_retired`, `resource_not_found`. */
         NotFound: {
             headers: {
                 "X-Request-Id": components["headers"]["X-Request-Id"];
@@ -2997,6 +3193,80 @@ export interface operations {
             504: components["responses"]["GatewayTimeout"];
         };
     };
+    listFiles: {
+        parameters: {
+            query?: {
+                /** @description `next_cursor` of the previous page. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description Only the files in this folder (`""` is the top level). Omit for every folder. */
+                folder?: string;
+                /** @description Page size. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Only files whose name contains this text (case-insensitive). */
+                q?: string;
+                /** @description With `folder`, include the folders below it. */
+                recursive?: boolean;
+                /** @description Only files that carry this tag. */
+                tag?: string;
+                /** @description Only files of this media type. */
+                type?: "image" | "video" | "audio";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    "X-RateLimit-Limit": components["headers"]["X-RateLimit-Limit"];
+                    "X-RateLimit-Remaining": components["headers"]["X-RateLimit-Remaining"];
+                    "X-RateLimit-Reset": components["headers"]["X-RateLimit-Reset"];
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "object": "list",
+                     *       "data": [
+                     *         {
+                     *           "id": "file_01JF8ZQ4W7X9Z1B3D5F7H9K1MN",
+                     *           "object": "file",
+                     *           "filename": "fox.png",
+                     *           "content_type": "image/png",
+                     *           "size": 482113,
+                     *           "status": "ready",
+                     *           "url": "https://api.vber.ai/v1/files/file_01JF8ZQ4W7X9Z1B3D5F7H9K1MN",
+                     *           "created_at": 1797000000,
+                     *           "expires_at": null,
+                     *           "purpose": "library",
+                     *           "folder": "characters/fox",
+                     *           "tags": [
+                     *             "reference"
+                     *           ],
+                     *           "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+                     *           "media": {
+                     *             "width": 1024,
+                     *             "height": 1024
+                     *           }
+                     *         }
+                     *       ],
+                     *       "next_cursor": null
+                     *     }
+                     */
+                    "application/json": components["schemas"]["FileList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     createFile: {
         parameters: {
             query?: never;
@@ -3100,6 +3370,242 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    deleteFile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description File ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    "X-RateLimit-Limit": components["headers"]["X-RateLimit-Limit"];
+                    "X-RateLimit-Remaining": components["headers"]["X-RateLimit-Remaining"];
+                    "X-RateLimit-Reset": components["headers"]["X-RateLimit-Reset"];
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "file_01JF8ZQ4W7X9Z1B3D5F7H9K1MN",
+                     *       "object": "file.deleted",
+                     *       "deleted": true
+                     *     }
+                     */
+                    "application/json": components["schemas"]["FileDeleted"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    updateFile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description File ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "folder": "characters/fox",
+                 *       "tags": [
+                 *         "reference",
+                 *         "approved"
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["FileUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    "X-RateLimit-Limit": components["headers"]["X-RateLimit-Limit"];
+                    "X-RateLimit-Remaining": components["headers"]["X-RateLimit-Remaining"];
+                    "X-RateLimit-Reset": components["headers"]["X-RateLimit-Reset"];
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "file_01JF8ZQ4W7X9Z1B3D5F7H9K1MN",
+                     *       "object": "file",
+                     *       "filename": "fox.png",
+                     *       "content_type": "image/png",
+                     *       "size": 482113,
+                     *       "status": "ready",
+                     *       "url": "https://api.vber.ai/v1/files/file_01JF8ZQ4W7X9Z1B3D5F7H9K1MN",
+                     *       "created_at": 1797000000,
+                     *       "expires_at": null,
+                     *       "purpose": "library",
+                     *       "folder": "characters/fox",
+                     *       "tags": [
+                     *         "reference",
+                     *         "approved"
+                     *       ],
+                     *       "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+                     *       "media": {
+                     *         "width": 1024,
+                     *         "height": 1024
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["File"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    downloadFile: {
+        parameters: {
+            query?: {
+                /** @description With `1`, the link makes a browser save the file under its name instead of showing it. */
+                download?: "1";
+            };
+            header?: never;
+            path: {
+                /** @description File ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redirect to the file. */
+            302: {
+                headers: {
+                    Location: components["headers"]["Location"];
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    enableFileLibrary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    "X-RateLimit-Limit": components["headers"]["X-RateLimit-Limit"];
+                    "X-RateLimit-Remaining": components["headers"]["X-RateLimit-Remaining"];
+                    "X-RateLimit-Reset": components["headers"]["X-RateLimit-Reset"];
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "object": "file.usage",
+                     *       "bytes_used": 0,
+                     *       "bytes_limit": 1073741824,
+                     *       "files": 0,
+                     *       "enabled": true,
+                     *       "enabled_at": 1797000000,
+                     *       "min_paid": "10.0000",
+                     *       "paid": "25.0000",
+                     *       "eligible": true,
+                     *       "folders": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["FileUsage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getFileUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    "X-RateLimit-Limit": components["headers"]["X-RateLimit-Limit"];
+                    "X-RateLimit-Remaining": components["headers"]["X-RateLimit-Remaining"];
+                    "X-RateLimit-Reset": components["headers"]["X-RateLimit-Reset"];
+                    "X-Request-Id": components["headers"]["X-Request-Id"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "object": "file.usage",
+                     *       "bytes_used": 73400320,
+                     *       "bytes_limit": 1073741824,
+                     *       "files": 42,
+                     *       "enabled": true,
+                     *       "enabled_at": 1797000000,
+                     *       "min_paid": "10.0000",
+                     *       "paid": "25.0000",
+                     *       "eligible": true,
+                     *       "folders": [
+                     *         {
+                     *           "path": "characters/fox",
+                     *           "files": 12,
+                     *           "bytes": 20971520
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["FileUsage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
             503: components["responses"]["ServiceUnavailable"];

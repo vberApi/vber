@@ -189,7 +189,9 @@ func (c *Client) do(ctx context.Context, cl call, opts []RequestOption) (*http.R
 	}
 
 	hc := *c.cfg.httpClient
-	if !cl.external {
+	if cl.external {
+		hc.CheckRedirect = transferRedirects(hc.CheckRedirect)
+	} else {
 		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
 
@@ -219,6 +221,12 @@ func (c *Client) do(ctx context.Context, cl call, opts []RequestOption) (*http.R
 			cancel()
 			if ctx.Err() != nil {
 				return nil, nil, ResponseMeta{}, nil, ctx.Err()
+			}
+			var refused *redirectError
+			if errors.As(err, &refused) {
+				// Not retried, and without the *url.Error around it: that names the full URL,
+				// signature included.
+				return nil, nil, ResponseMeta{}, nil, refused
 			}
 			cerr := &ConnectionError{Timeout: stopped || isTimeout(err), Err: err}
 			if !last {
@@ -347,6 +355,36 @@ func shownHost(u *url.URL) string {
 		host += ":" + p
 	}
 	return host
+}
+
+// maxRedirects is the most redirects a transfer to or from a CDN or storage host follows.
+const maxRedirects = 5
+
+// redirectError is a redirect a transfer refused: past maxRedirects, or from https to http.
+type redirectError struct{ msg string }
+
+func (e *redirectError) Error() string { return "vber: " + e.msg }
+
+// transferRedirects is the redirect policy of a transfer to or from a CDN or storage host: at most
+// maxRedirects, never from https to http, then the caller's own policy (WithHTTPClient), if any.
+func transferRedirects(next func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		prev := via[len(via)-1].URL
+		what := "downloading the file from "
+		if via[0].Method != http.MethodGet {
+			what = "uploading the file to "
+		}
+		if len(via) > maxRedirects {
+			return &redirectError{"too many redirects " + what + shownHost(prev)}
+		}
+		if strings.EqualFold(prev.Scheme, "https") && strings.EqualFold(req.URL.Scheme, "http") {
+			return &redirectError{"refusing a redirect from https to http " + what + shownHost(prev)}
+		}
+		if next != nil {
+			return next(req, via)
+		}
+		return nil
+	}
 }
 
 // downloadError is the error of a failed download from (or upload to) a CDN or storage host:

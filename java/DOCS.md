@@ -3,8 +3,8 @@ title: Java SDK
 description: The official Java client — Java 11+, java.net.http, Maven.
 sdk: java
 package: ai.vber:vber-sdk
-version: 0.1.5
-install: Maven dependency ai.vber:vber-sdk:0.1.5
+version: 0.1.6
+install: Maven dependency ai.vber:vber-sdk:0.1.6
 order: 5
 ---
 
@@ -20,11 +20,11 @@ unchecked `VberException`. 繁體中文版：[`DOCS.zh-TW.md`](DOCS.zh-TW.md).
 <dependency>
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.1.5</version>
+  <version>0.1.6</version>
 </dependency>
 ```
 
-Gradle: `implementation("ai.vber:vber-sdk:0.1.5")`.
+Gradle: `implementation("ai.vber:vber-sdk:0.1.6")`.
 
 ## Configure
 
@@ -266,6 +266,49 @@ The SDK registers the file with its SHA-256, uploads the bytes to the pre-signed
 key) and waits until the file is `ready`. Bytes in memory upload the same way, with
 `FileInput.of(bytes, filename, contentType)`; an upload needs a content type.
 
+## Asset library
+
+Files uploaded with `FileUploadParams.library()` (`purpose: "library"`) stay in the account's asset
+library until you delete them (one-off inputs expire after a day). The library is deduplicated by
+SHA-256: uploading bytes it already holds returns the existing file and sends nothing. A library file
+is usable as an input by its id (`file_…`) wherever a URL is accepted. `list` filters by folder, type,
+tag and name; `update` renames, moves and re-tags; `delete` frees the space; `downloadContent` fetches
+the bytes; `usage` reports the quota (`bytesUsed()` of `bytesLimit()`) with the folders.
+
+**The library is opened once.** Nothing can be added to the asset library before the account has
+opened it: in the console under Library, or with `client.files().enable()`. Opening is free and done once per
+account, and the platform may require the account to have paid a total amount first (`minPaid()`;
+`"0.0000"` means there is no condition). `usage` says where the account stands: `enabled()`, and
+while the library is not open `minPaid()`, `paid()` and `eligible()` (whether opening it would succeed now).
+Before that amount is reached, opening fails with a `BadRequestException` (`invalid_parameter`) whose message
+names both amounts, and a library upload fails with `invalid_parameter` on `purpose`. `upload`
+never opens the library for you.
+
+```java
+FileUsage library = client.files().usage();
+if (!library.enabled()) {
+    if (library.eligible()) {
+        client.files().enable(); // once per account, free
+    } else {
+        System.out.println("opens at " + library.minPaid() + " paid in total; " + library.paid() + " so far");
+    }
+}
+```
+
+```java
+FileObject ref = client.files().upload(FileInput.of(Path.of("fox.png")),
+        FileUploadParams.library().folder("characters/fox").tags(List.of("reference")));
+client.tasks().run(TaskCreateParams.of("seedance-2-5", Map.of("prompt", prompt, "image_url", ref.id())), null);
+
+for (FileObject f : client.files().list(new FileListParams().folder("characters/fox"))) {
+    System.out.println(f.filename() + " " + f.size());
+}
+FileUsage usage = client.files().usage();
+System.out.println(usage.bytesUsed() + " / " + usage.bytesLimit());
+```
+
+`expiresAt()` is `null` for a library file.
+
 ## Account and models
 
 ```java
@@ -277,6 +320,10 @@ account.concurrency().models();     // models with a pool of their own
 ModelList models = client.models().list(new ModelListParams().modality("video"));
 ModelDetail detail = client.models().retrieve("seedance-2-5"); // inputSchema(), outputSchema(), pricing()
 ```
+
+A model being retired has `status()` `"deprecated"` and keeps working. `retiresAt()` (Unix seconds; `null` when no
+end time is set) is when it stops: from then on it leaves the list and calls to it fail with
+`model_retired` for 90 days, then with `model_not_found`. `replacement()` is the ID of the model to move to, when one is named.
 
 ## Compatibility surfaces
 
@@ -311,6 +358,7 @@ API errors are `ApiException` (`status()`, `type()`, `code()`, `param()`, `reque
 | `MaxCostExceededException` | 402 | `max_cost_exceeded` |
 | `PermissionDeniedException` | 403 | `account_suspended`, `ip_not_allowed`, `scope_not_allowed` |
 | `NotFoundException` | 404 | `model_not_found`, `resource_not_found` |
+| `ModelRetiredException` | 404 | `model_retired` |
 | `ConflictException` | 409 | `request_in_progress` |
 | `TaskNotCancellableException` | 409 | `task_not_cancellable` |
 | `IdempotencyKeyReusedException` | 422 | `idempotency_key_reused` |
@@ -338,6 +386,22 @@ try {
     System.out.println(e.details().get("queued") + " tasks already queued; retry after " + e.retryAfter());
 } catch (ApiException e) {
     log.warn("{} {} ({})", e.code(), e.getMessage(), e.requestId()); // quote the request id to support
+}
+```
+
+A model that was on sale and was retired within the last 90 days answers `model_retired` instead of
+`model_not_found`. `ModelRetiredException` extends `NotFoundException`, so a handler for a missing model still catches it; it is
+never retried and nothing is charged. `retiredAt()` is when the model was retired (Unix seconds) and `replacement()`
+the ID of the model to use instead: `null` when none is named or it is no longer on sale. After 90 days the ID
+answers `model_not_found` like any unknown name. A replacement can take different input and has its own
+price: read its model detail before switching.
+
+```java
+try {
+    client.tasks().create(params);
+} catch (ModelRetiredException e) {
+    // retiredAt() is Unix seconds; replacement() is null when no model is named
+    System.out.println("retired at " + e.retiredAt() + "; switch to " + e.replacement());
 }
 ```
 

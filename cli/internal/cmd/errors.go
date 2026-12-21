@@ -414,16 +414,21 @@ func (a *App) describe(ctx context.Context, err error) (msg, hint, detail string
 	return capitalize(err.Error()), "", ""
 }
 
+// topUpHint says where to add funds.
+func (a *App) topUpHint() string {
+	if a.cfg != nil && a.baseURL() == build.DefaultBaseURL {
+		return "top up in the console: " + strings.TrimRight(build.ConsoleURL, "/") + "/billing"
+	}
+	return "top up under Billing in the console; check the balance with: " + brand.Binary + " account"
+}
+
 func (a *App) hintFor(ctx context.Context, e *api.Error) string {
 	bin := brand.Binary
 	switch e.Code {
 	case "invalid_api_key", "revoked_api_key":
 		return "log in with a valid key: " + bin + " auth login"
 	case "insufficient_balance":
-		if a.cfg != nil && a.baseURL() == build.DefaultBaseURL {
-			return "top up in the console: " + strings.TrimRight(build.ConsoleURL, "/") + "/billing"
-		}
-		return "top up under Billing in the console; check the balance with: " + bin + " account"
+		return a.topUpHint()
 	case "spend_limit_exceeded":
 		return "check your limits: " + bin + " usage"
 	case "max_cost_exceeded":
@@ -463,6 +468,13 @@ func (a *App) hintFor(ctx context.Context, e *api.Error) string {
 		return "retry in a moment"
 	case "model_not_found":
 		return "list models: " + bin + " models list"
+	case "model_retired":
+		// The message already says when it was retired; the hint is what to run instead.
+		if d := e.Details; d != nil && d.Replacement != nil && *d.Replacement != "" {
+			next := ui.Sanitize(*d.Replacement)
+			return "run the same command with " + next + "  (its inputs and price: " + bin + " models get " + next + ")"
+		}
+		return "no replacement is named; pick another model: " + bin + " models list"
 	case "scope_not_allowed":
 		return a.scopeHint(ctx, e)
 	case "idempotency_key_reused":

@@ -3,7 +3,7 @@ title: PHP SDK
 description: 官方 PHP 用戶端：相容 PSR-18、支援 PHP 8.1+，以 Composer 安裝。
 sdk: php
 package: vber/sdk
-version: 0.1.5
+version: 0.1.6
 install: composer require vber/sdk
 order: 4
 ---
@@ -236,6 +236,50 @@ $client->tasks->run(['model' => 'seedance-2-5', 'input' => ['prompt' => $prompt,
 SDK 會以檔案的 SHA-256 登記它、把位元組上傳到預先簽署的網址（不附帶你的金鑰），並等到檔案狀態為
 `ready`。
 
+## 資源庫
+
+以 `purpose` `"library"` 上傳的檔案會保留在帳戶的資源庫中，直到你刪除為止（一次性的輸入檔會在一天後過期）。
+資源庫以 SHA-256 去除重複：上傳資源庫已有的內容時，會直接回傳既有的檔案，不會再次傳送。凡是接受 URL
+的輸入參數，都可以直接填入資源庫檔案的 id（`file_…`）。`files->list` 可依資料夾、類型、標籤與檔名篩選；
+`files->update` 可重新命名、搬移與更換標籤；`files->delete` 會釋出空間；`files->downloadContent`
+會下載內容；`files->usage` 會回報配額（`bytes_used` 與 `bytes_limit`）以及各資料夾的用量。
+
+**資源庫需要先開通一次。** 帳戶開通資源庫之前，無法加入任何檔案：到主控台的「資源庫」頁面開通，或呼叫
+`$client->files->enable()`。開通免費，每個帳戶只需一次；平台可能要求帳戶的累計儲值金額先達到門檻（`min_paid`；
+`"0.0000"` 代表沒有條件）。`files->usage` 會告訴你帳戶目前的狀態：`enabled`，以及尚未開通時的 `min_paid`、`paid`
+與 `eligible`（現在開通是否會成功）。門檻未達到時，開通會以 `BadRequestException`（`invalid_parameter`）失敗，訊息中會寫明這兩個金額；
+上傳到尚未開通的資源庫則會收到 `purpose` 上的 `invalid_parameter`。`files->upload` 不會替你開通資源庫。
+
+```php
+$library = $client->files->usage();
+if (!$library->enabled) {
+    if ($library->eligible) {
+        $client->files->enable(); // once per account, free
+    } else {
+        echo "opens at {$library->min_paid} paid in total; {$library->paid} so far\n";
+    }
+}
+```
+
+```php
+$file = $client->files->upload(FileInput::fromPath('fox.png'), options: [
+    'purpose' => 'library',
+    'folder' => 'characters/fox',
+    'tags' => ['reference'],
+]);
+$client->tasks->run(['model' => 'seedance-2-5', 'input' => ['prompt' => $prompt, 'image_url' => $file->id]]);
+
+foreach ($client->files->list(['folder' => 'characters/fox']) as $item) {
+    echo $item->filename, ' ', $item->size, "\n";
+}
+
+$usage = $client->files->usage();
+echo $usage->bytes_used, ' / ', $usage->bytes_limit, "\n";
+```
+
+`purpose`、`folder` 與 `tags` 寫在 `files->upload` 的 `$options` 裡。在 `files->list` 與
+`files->update` 中，`folder` 為 `''` 代表最上層。
+
 ## 帳戶與模型
 
 ```php
@@ -247,6 +291,10 @@ $account->concurrency->models;     // models with a pool of their own
 $models = $client->models->list(['modality' => 'video']);
 $detail = $client->models->retrieve('seedance-2-5'); // input_schema, output_schema, pricing
 ```
+
+即將下架的模型，`status` 為 `"deprecated"`，仍可正常呼叫。`retires_at`（Unix 秒；未設定結束時間時為 `null`）
+是它停止服務的時間：屆時模型會從清單移除，呼叫它在 90 天內會得到 `model_retired`，之後則是 `model_not_found`。`replacement` 是建議改用的模型 ID，
+有指定時才會出現。
 
 ## 相容介面
 
@@ -278,6 +326,7 @@ API 錯誤是 `Vber\Exception\ApiException`，帶有 `status`、`type`、`errorC
 | `MaxCostExceededException` | 402 | `max_cost_exceeded` |
 | `PermissionDeniedException` | 403 | `account_suspended`、`ip_not_allowed`、`scope_not_allowed` |
 | `NotFoundException` | 404 | `model_not_found`、`resource_not_found` |
+| `ModelRetiredException` | 404 | `model_retired` |
 | `ConflictException` | 409 | `request_in_progress` |
 | `TaskNotCancellableException` | 409 | `task_not_cancellable` |
 | `IdempotencyKeyReusedException` | 422 | `idempotency_key_reused` |
@@ -305,6 +354,20 @@ try {
     echo "{$e->details['queued']} tasks already queued; retry in {$e->retryAfter}s or cancel some";
 } catch (Vber\Exception\ApiException $e) {
     error_log("{$e->errorCode}: {$e->getMessage()} ({$e->requestId})");
+}
+```
+
+曾經上架、在最近 90 天內下架的模型，會回 `model_retired` 而不是 `model_not_found`。`ModelRetiredException` 繼承 `NotFoundException`，
+原本處理模型不存在的程式碼仍會接到它；它不會重試，也不收費。`retiredAt()` 是模型下架的時間（Unix 秒），`replacement()`
+是替代模型的 ID；沒有指定替代模型或替代模型已不再販售時為 `null`。超過 90 天後，這個 ID 會和任何不存在的名稱一樣回
+`model_not_found`。替代模型接受的輸入與價格可能不同：改用之前先讀取它的模型詳情。
+
+```php
+try {
+    $client->tasks->create(['model' => $model, 'input' => $input]);
+} catch (Vber\Exception\ModelRetiredException $e) {
+    // retiredAt() is Unix seconds; replacement() is null when no model is named
+    echo "$model was retired; switch to " . ($e->replacement() ?? 'another model');
 }
 ```
 

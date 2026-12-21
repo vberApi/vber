@@ -49,7 +49,8 @@ public class ApiException extends VberException {
      * concurrency_limit_exceeded / queue_full: the refusing pool ({@code category}, {@code model},
      * {@code limit}, {@code in_use}, plus {@code queued} and {@code queue_limit}), or only {@code limit}
      * and {@code in_use} when the API key's own concurrency limit refused; spend_limit_exceeded:
-     * {@code scope}, {@code spend_limit}, {@code remaining}, {@code resets_at}.
+     * {@code scope}, {@code spend_limit}, {@code remaining}, {@code resets_at}; model_retired:
+     * {@code retired_at}, {@code replacement}.
      */
     public Map<String, Object> details() { return details; }
     /** Response headers, lower-case names. */

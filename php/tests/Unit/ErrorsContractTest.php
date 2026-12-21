@@ -18,8 +18,13 @@ final class ErrorsContractTest extends TestCase
         return [
             ['error_401', Exception\AuthenticationException::class, 401, 'authentication_error', 'invalid_api_key'],
             ['error_404_model', Exception\NotFoundException::class, 404, 'not_found_error', 'model_not_found'],
+            ['error_404_model_retired', Exception\ModelRetiredException::class, 404, 'not_found_error', 'model_retired'],
+            ['error_404_model_retired_no_replacement', Exception\ModelRetiredException::class, 404, 'not_found_error', 'model_retired'],
             ['error_404_task', Exception\NotFoundException::class, 404, 'not_found_error', 'resource_not_found'],
             ['error_400', Exception\BadRequestException::class, 400, 'invalid_request_error', 'invalid_parameter'],
+            ['error_400_library_full', Exception\BadRequestException::class, 400, 'invalid_request_error', 'invalid_parameter'],
+            ['error_400_library_not_open', Exception\BadRequestException::class, 400, 'invalid_request_error', 'invalid_parameter'],
+            ['error_400_library_not_eligible', Exception\BadRequestException::class, 400, 'invalid_request_error', 'invalid_parameter'],
             ['error_402_max_cost', Exception\MaxCostExceededException::class, 402, 'billing_error', 'max_cost_exceeded'],
             ['error_429', Exception\RateLimitException::class, 429, 'rate_limit_error', 'concurrency_limit_exceeded'],
             ['error_429_queue_full', Exception\QueueFullException::class, 429, 'rate_limit_error', 'queue_full'],
@@ -63,6 +68,7 @@ final class ErrorsContractTest extends TestCase
             'input_unprocessable' => Exception\InputUnprocessableException::class,
             'task_not_cancellable' => Exception\TaskNotCancellableException::class,
             'queue_full' => Exception\QueueFullException::class,
+            'model_retired' => Exception\ModelRetiredException::class,
         ];
         $n = 0;
         foreach ($spec['x-error-catalog'] as $row) {
@@ -77,11 +83,42 @@ final class ErrorsContractTest extends TestCase
                 $n++;
             }
         }
-        $this->assertSame(29, $n);
+        $this->assertSame(30, $n);
         $this->assertInstanceOf(Exception\BillingException::class, Errors::make(402, ['error' => ['code' => 'new', 'message' => 'x']]));
         $teapot = Errors::make(418, 'teapot');
         $this->assertSame(Exception\ApiException::class, $teapot::class);
         $this->assertSame('418: teapot', $teapot->getMessage());
+    }
+
+    /** @return list<array{string, ?string}> */
+    public static function retired(): array
+    {
+        return [['error_404_model_retired', 'seedance-2-5'], ['error_404_model_retired_no_replacement', null]];
+    }
+
+    #[DataProvider('retired')]
+    public function testModelRetiredNamesWhenAndWhatReplacesIt(string $name, ?string $replacement): void
+    {
+        [$c, $m] = Support::client(fn () => Support::respond(Support::fixture($name)), ['max_retries' => 2]);
+        try {
+            $c->tasks->create(['model' => 'seedance-1-0-pro-fast', 'input' => []]);
+            $this->fail('no exception');
+        } catch (Exception\NotFoundException $e) {
+            $this->assertInstanceOf(Exception\ModelRetiredException::class, $e);
+            $this->assertSame(1799625600, $e->retiredAt());
+            $this->assertSame($replacement, $e->replacement());
+            $this->assertSame(['retired_at' => 1799625600, 'replacement' => $replacement], $e->details);
+            $this->assertStringContainsString('was retired on 2027-01-11', $e->getMessage());
+        }
+        $this->assertCount(1, $m->calls, 'a 404 is not retried');
+    }
+
+    public function testModelRetiredWithoutDetailsReadsAsNull(): void
+    {
+        $bare = Errors::make(404, ['error' => ['type' => 'not_found_error', 'code' => 'model_retired', 'message' => 'm']]);
+        $this->assertInstanceOf(Exception\ModelRetiredException::class, $bare);
+        $this->assertNull($bare->retiredAt());
+        $this->assertNull($bare->replacement());
     }
 
     /** Every property of the schemas the SDK types is declared on its class (@property-read). */
@@ -94,7 +131,8 @@ final class ErrorsContractTest extends TestCase
             'EmbeddingsResponse' => 'EmbeddingsResponse', 'ImagesResponse' => 'ImagesResponse',
             'TranscriptionResponse' => 'TranscriptionResponse', 'Model' => 'Model', 'ModelList' => 'ModelList',
             'Account' => 'Account', 'ConcurrencyCategoryPool' => 'ConcurrencyPool', 'ConcurrencyModelPool' => 'ConcurrencyPool',
-            'File' => 'FileObject', 'Video' => 'Video', 'VideoList' => 'VideoList',
+            'File' => 'FileObject', 'FileMedia' => 'FileMedia', 'FileList' => 'FileList', 'FileDeleted' => 'FileDeleted',
+            'FileUsage' => 'FileUsage', 'Video' => 'Video', 'VideoList' => 'VideoList',
             'VideoDeleted' => 'VideoDeleted', 'TaskEvent' => 'WebhookEvent',
         ];
         foreach ($map as $schema => $class) {

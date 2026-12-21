@@ -38,6 +38,15 @@ func TransferClient() *http.Client {
 type UploadResult struct {
 	File *File
 	URL  string
+	// Existing: the asset library already held these bytes, so that file is returned and nothing
+	// was sent.
+	Existing bool
+}
+
+// LibraryOptions place an upload in the asset library.
+type LibraryOptions struct {
+	Folder string
+	Tags   []string
 }
 
 // ErrFileRejected means the platform refused the uploaded content.
@@ -89,22 +98,43 @@ func (c *Client) UploadFile(ctx context.Context, transfer *http.Client, path str
 	return c.Upload(ctx, transfer, lf, progress)
 }
 
-// Upload uploads an inspected file. The platform verifies the bytes against lf.SHA256, so a file
-// changed since InspectFile is rejected rather than stored under the wrong hash.
+// Upload uploads an inspected file as a one-off input. The platform verifies the bytes against
+// lf.SHA256, so a file changed since InspectFile is rejected rather than stored under the wrong hash.
 func (c *Client) Upload(ctx context.Context, transfer *http.Client, lf *LocalFile, progress Progress) (*UploadResult, error) {
+	return c.upload(ctx, transfer, lf, FileCreate{}, progress)
+}
+
+// UploadToLibrary uploads an inspected file to the asset library, where it is kept until it is
+// deleted. The library is deduplicated by SHA-256: when it already holds these bytes the API
+// answers with that file and no upload instructions, and nothing is sent (Existing).
+func (c *Client) UploadToLibrary(ctx context.Context, transfer *http.Client, lf *LocalFile, o LibraryOptions, progress Progress) (*UploadResult, error) {
+	return c.upload(ctx, transfer, lf, FileCreate{Purpose: "library", Folder: o.Folder, Tags: o.Tags}, progress)
+}
+
+func (c *Client) upload(ctx context.Context, transfer *http.Client, lf *LocalFile, fc FileCreate, progress Progress) (*UploadResult, error) {
 	f, err := os.Open(lf.Path)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	created, err := c.CreateFile(ctx, FileCreate{
-		Filename: SafeFilename(filepath.Base(lf.Path)), ContentType: lf.ContentType, Size: lf.Size, SHA256: lf.SHA256,
-	})
+	fc.Filename, fc.ContentType, fc.Size, fc.SHA256 = SafeFilename(filepath.Base(lf.Path)), lf.ContentType, lf.Size, lf.SHA256
+	created, err := c.CreateFile(ctx, fc)
 	if err != nil {
 		return nil, err
 	}
 	if created.Upload == nil {
-		return nil, errors.New("the API returned no upload instructions")
+		if fc.Purpose != "library" {
+			return nil, errors.New("the API returned no upload instructions")
+		}
+		if created.Status == "ready" && created.URL != nil && *created.URL != "" {
+			return &UploadResult{File: created, URL: *created.URL, Existing: true}, nil
+		}
+		res, err := c.waitFileReady(ctx, created.ID)
+		if err != nil {
+			return nil, err
+		}
+		res.Existing = true
+		return res, nil
 	}
 	if err := putUpload(ctx, transfer, created.Upload, io.LimitReader(f, lf.Size), lf.Size, progress); err != nil {
 		return nil, err

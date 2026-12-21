@@ -31,6 +31,18 @@ async fn recorded_errors() {
             "model_not_found",
         ),
         (
+            "error_404_model_retired",
+            ErrorKind::ModelRetired,
+            404,
+            "model_retired",
+        ),
+        (
+            "error_404_model_retired_no_replacement",
+            ErrorKind::ModelRetired,
+            404,
+            "model_retired",
+        ),
+        (
             "error_404_task",
             ErrorKind::NotFound,
             404,
@@ -96,6 +108,36 @@ async fn recorded_errors() {
     }
 }
 
+#[tokio::test]
+async fn model_retired_names_when_and_what_replaces_it() {
+    for (name, replacement) in [
+        ("error_404_model_retired", Some("seedance-2-5")),
+        ("error_404_model_retired_no_replacement", None),
+    ] {
+        let s = Server::fixture(name).await;
+        let c = s.client().max_retries(2).build().unwrap();
+        let err = c
+            .tasks()
+            .create(TaskCreateParams {
+                model: "seedance-1-0-pro-fast".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        let e = err.api().unwrap();
+        assert!(
+            e.is(ErrorKind::ModelRetired) && e.is(ErrorKind::NotFound),
+            "{name}"
+        );
+        assert_eq!(e.kind(), ErrorKind::ModelRetired, "{name}");
+        let d = e.details.as_ref().unwrap();
+        assert_eq!(d.retired_at, Some(1799625600), "{name}");
+        assert_eq!(d.replacement.as_deref(), replacement, "{name}");
+        assert!(e.message.contains("was retired on 2027-01-11"), "{name}");
+        assert_eq!(s.count(), 1, "{name}: a 404 is not retried");
+    }
+}
+
 #[test]
 fn every_catalogue_code_maps() {
     use ErrorKind::*;
@@ -120,6 +162,7 @@ fn every_catalogue_code_maps() {
         ("input_unprocessable", InputUnprocessable),
         ("task_not_cancellable", TaskNotCancellable),
         ("queue_full", QueueFull),
+        ("model_retired", ModelRetired),
     ]);
     let mut n = 0;
     for row in spec()["x-error-catalog"].as_array().unwrap() {
@@ -146,7 +189,7 @@ fn every_catalogue_code_maps() {
             n += 1;
         }
     }
-    assert_eq!(n, 29, "catalogue codes");
+    assert_eq!(n, 30, "catalogue codes");
     assert!(
         ApiError::from_response(
             402,
@@ -200,6 +243,14 @@ fn models_cover_schemas() {
         content_type: s("image/png"),
         size: 1,
         sha256: Some(s("00")),
+        purpose: Some(s("library")),
+        folder: Some(s("a/b")),
+        tags: Some(vec![s("t")]),
+    };
+    let file_update = FileUpdateParams {
+        filename: Some(s("b.png")),
+        folder: Some(s("")),
+        tags: Some(Vec::new()),
     };
     let mut message = ChatMessage::assistant("x");
     message.name = Some(s("n"));
@@ -232,6 +283,11 @@ fn models_cover_schemas() {
         ("ConcurrencyModelPool", keys(&ConcurrencyPool::default())),
         ("ConcurrencyNextTier", keys(&ConcurrencyNextTier::default())),
         ("File", keys(&File::default())),
+        ("FileMedia", keys(&FileMedia::default())),
+        ("FileList", keys(&FileList::default())),
+        ("FileDeleted", keys(&FileDeleted::default())),
+        ("FileUsage", keys(&FileUsage::default())),
+        ("FileUpdateRequest", keys(&file_update)),
         ("Video", keys(&Video::default())),
         ("VideoList", keys(&VideoList::default())),
         ("VideoDeleted", keys(&VideoDeleted::default())),
@@ -253,10 +309,85 @@ fn models_cover_schemas() {
             }
         }
     }
+    let folder = spec["schemas"]["FileUsage"]["properties"]["folders"]["items"]["properties"]
+        .as_object()
+        .expect("the folder entry of FileUsage");
+    let fields = keys(&FileUsageFolder::default());
+    for p in folder.keys().filter(|p| !fields.contains(*p)) {
+        missing.push(format!("FileUsage.folders.{p}"));
+    }
     assert!(
         missing.is_empty(),
         "properties without a field: {missing:?}"
     );
+}
+
+#[tokio::test]
+async fn full_library_is_a_bad_request_naming_size() {
+    let s = Server::fixture("error_400_library_full").await;
+    let err = s
+        .client()
+        .build()
+        .unwrap()
+        .files()
+        .upload_with(
+            "fox.png",
+            "image/png",
+            &b"png"[..],
+            FileUploadOptions::library(),
+        )
+        .await
+        .unwrap_err();
+    let e = err.api().unwrap_or_else(|| panic!("{err}"));
+    assert!(e.is(ErrorKind::BadRequest), "{:?}", e.kind());
+    assert_eq!((e.status, e.code.as_str()), (400, "invalid_parameter"));
+    assert_eq!(e.param.as_deref(), Some("size"));
+    assert_eq!(s.count(), 1, "nothing is sent after the refusal");
+}
+
+/// Opening the library is the account's own act: an upload to a library that is not open fails
+/// with the server's answer and sends nothing else.
+#[tokio::test]
+async fn upload_never_opens_the_library() {
+    let s = Server::fixture("error_400_library_not_open").await;
+    let err = s
+        .client()
+        .build()
+        .unwrap()
+        .files()
+        .upload_with(
+            "fox.png",
+            "image/png",
+            &b"png"[..],
+            FileUploadOptions::library(),
+        )
+        .await
+        .unwrap_err();
+    let e = err.api().unwrap_or_else(|| panic!("{err}"));
+    assert!(e.is(ErrorKind::BadRequest), "{:?}", e.kind());
+    assert_eq!((e.status, e.code.as_str()), (400, "invalid_parameter"));
+    assert_eq!(e.param.as_deref(), Some("purpose"));
+    assert_eq!(s.count(), 1, "nothing is sent after the refusal");
+    assert_eq!(s.call(0).path, "/v1/files");
+}
+
+/// An account that has not paid enough in total cannot open its library yet.
+#[tokio::test]
+async fn enable_is_refused_until_enough_was_paid() {
+    let s = Server::fixture("error_400_library_not_eligible").await;
+    let err = s
+        .client()
+        .build()
+        .unwrap()
+        .files()
+        .enable()
+        .await
+        .unwrap_err();
+    let e = err.api().unwrap_or_else(|| panic!("{err}"));
+    assert!(e.is(ErrorKind::BadRequest), "{:?}", e.kind());
+    assert_eq!((e.status, e.code.as_str()), (400, "invalid_parameter"));
+    assert_eq!(e.param, None);
+    assert!(e.message.contains("$10.0000 in total"), "{}", e.message);
 }
 
 /// Every request schema of the contract that takes `max_cost` is sent by a params type with a

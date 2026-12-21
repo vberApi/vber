@@ -62,13 +62,14 @@ Reference: `vber --help`, `vber <command> --help` and the CLI guide, https://www
 
 ```sh
 vber models list --modality video --json
-vber models get <model> --json                      # input schema → flags
+vber models get <model> --json                      # input schema → flags; retires_at / replacement on a model being retired
 vber quote <model> --input @input.json --max-cost 1.00 --json
 vber run video <model> "prompt" --duration 5 --max-cost 1.00 --no-wait --json   # the queued task
 vber tasks wait <task_id> --timeout 10m -o ./out/ --json         # exit 14 = still queued or running
 vber tasks cancel <task_id> --json      # only while queued (free); exit 10 while it runs or once finished
 vber run chat <model> "question" --max-cost 0.05 --no-stream --json
 vber account --json; vber usage --json
+vber files upload ref.png --folder characters --tag reference --json   # asset library; then pass file_… to any media flag
 ```
 
 A task over the account's concurrency limit is accepted as `queued` with `queue_position` and starts
@@ -81,5 +82,26 @@ one support stopped after it started can carry a charge, so report its `cost`, n
 full queue exits `7` with `queue_full` (nothing created or charged): wait `error.retry_after`
 seconds and rerun with the same idempotency key.
 
+Exit `5` with `model_retired` means the model was retired in the last 90 days (after that the ID
+exits `5` with `model_not_found`); nothing was charged, do not retry. `error.details.retired_at`
+(Unix seconds) says when and `error.details.replacement` names the model to use instead, or is
+`null`. Tell the user; switch only when they agree, after `vber models get <replacement> --json`
+and a new quote, because its inputs and price can differ. With `null`, ask which model to use
+(`vber models list --json`).
+
 Model parameters become flags (`image_url` → `--image-url`); local files given to media flags are
-uploaded for you. Results print to stdout, progress and errors to stderr.
+uploaded for you as one-off inputs (kept a day).
+
+**Asset library** (`vber files`): files kept until deleted, for references used again and again.
+`files upload <path>... [--folder] [--tag]` is deduplicated by SHA-256 (`files[].existing` is true
+when the library already held the bytes; nothing is sent); pass the returned `file_…` ID to any
+media flag in place of a URL or path. `files ls` (`--folder`, `--recursive`, `--type`, `--tag`,
+`--query`), `files mv <id>` (`--name`, `--folder`, `--tag`), `files get <id> -o …`,
+`files usage --json` (the quota: `bytes_used` of `bytes_limit`; and whether the library is open:
+`enabled`, `min_paid`, `paid`, `eligible`). The account opens its library once before anything can
+be added (`files enable`, or the console under Library); the platform may require a total paid
+amount first (`min_paid`; `"0.0000"` = none). An upload to a library that is not open fails with
+`invalid_parameter` on `purpose` (exit 8), and `files enable` fails the same way (exit 8, both
+amounts in the message) until `paid` reaches `min_paid`. Opening is the account owner's decision:
+report what `files usage --json` says and run `files enable` only when the user asks. `files rm <id>... --yes` deletes
+for good: ask the user first, and never pass `--yes` on your own. Results print to stdout, progress and errors to stderr.

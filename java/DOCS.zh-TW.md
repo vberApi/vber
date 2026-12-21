@@ -3,8 +3,8 @@ title: Java SDK
 description: 官方 Java 用戶端：支援 Java 11+，以 java.net.http 實作，透過 Maven 發布。
 sdk: java
 package: ai.vber:vber-sdk
-version: 0.1.5
-install: Maven dependency ai.vber:vber-sdk:0.1.5
+version: 0.1.6
+install: Maven dependency ai.vber:vber-sdk:0.1.6
 order: 5
 ---
 
@@ -20,11 +20,11 @@ English: [`DOCS.md`](DOCS.md)。
 <dependency>
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.1.5</version>
+  <version>0.1.6</version>
 </dependency>
 ```
 
-Gradle：`implementation("ai.vber:vber-sdk:0.1.5")`。
+Gradle：`implementation("ai.vber:vber-sdk:0.1.6")`。
 
 ## 設定
 
@@ -252,6 +252,45 @@ client.tasks().run(TaskCreateParams.of("seedance-2-5", Map.of("prompt", prompt, 
 SDK 會以檔案的 SHA-256 登記它、把位元組上傳到預先簽署的網址（不附帶你的金鑰），並等到檔案狀態為
 `ready`。記憶體中的位元組以 `FileInput.of(bytes, filename, contentType)` 同樣上傳；上傳必須有內容類型。
 
+## 資源庫
+
+以 `FileUploadParams.library()`（`purpose: "library"`）上傳的檔案會保留在帳戶的資源庫中，直到你刪除為止
+（一次性的輸入檔會在一天後過期）。資源庫以 SHA-256 去除重複：上傳資源庫已有的內容時，會直接回傳既有的檔案，
+不會再次傳送。凡是接受 URL 的輸入參數，都可以直接填入資源庫檔案的 id（`file_…`）。`list` 可依資料夾、類型、
+標籤與檔名篩選；`update` 可重新命名、搬移與更換標籤；`delete` 會釋出空間；`downloadContent` 會下載內容；
+`usage` 會回報配額（`bytesUsed()` 與 `bytesLimit()`）以及各資料夾的用量。
+
+**資源庫需要先開通一次。** 帳戶開通資源庫之前，無法加入任何檔案：到主控台的「資源庫」頁面開通，或呼叫
+`client.files().enable()`。開通免費，每個帳戶只需一次；平台可能要求帳戶的累計儲值金額先達到門檻（`minPaid()`；
+`"0.0000"` 代表沒有條件）。`usage` 會告訴你帳戶目前的狀態：`enabled()`，以及尚未開通時的 `minPaid()`、`paid()`
+與 `eligible()`（現在開通是否會成功）。門檻未達到時，開通會以 `BadRequestException`（`invalid_parameter`）失敗，訊息中會寫明這兩個金額；
+上傳到尚未開通的資源庫則會收到 `purpose` 上的 `invalid_parameter`。`upload` 不會替你開通資源庫。
+
+```java
+FileUsage library = client.files().usage();
+if (!library.enabled()) {
+    if (library.eligible()) {
+        client.files().enable(); // once per account, free
+    } else {
+        System.out.println("opens at " + library.minPaid() + " paid in total; " + library.paid() + " so far");
+    }
+}
+```
+
+```java
+FileObject ref = client.files().upload(FileInput.of(Path.of("fox.png")),
+        FileUploadParams.library().folder("characters/fox").tags(List.of("reference")));
+client.tasks().run(TaskCreateParams.of("seedance-2-5", Map.of("prompt", prompt, "image_url", ref.id())), null);
+
+for (FileObject f : client.files().list(new FileListParams().folder("characters/fox"))) {
+    System.out.println(f.filename() + " " + f.size());
+}
+FileUsage usage = client.files().usage();
+System.out.println(usage.bytesUsed() + " / " + usage.bytesLimit());
+```
+
+資源庫檔案的 `expiresAt()` 為 `null`。
+
 ## 帳戶與模型
 
 ```java
@@ -263,6 +302,10 @@ account.concurrency().models();     // models with a pool of their own
 ModelList models = client.models().list(new ModelListParams().modality("video"));
 ModelDetail detail = client.models().retrieve("seedance-2-5"); // inputSchema(), outputSchema(), pricing()
 ```
+
+即將下架的模型，`status()` 為 `"deprecated"`，仍可正常呼叫。`retiresAt()`（Unix 秒；未設定結束時間時為 `null`）
+是它停止服務的時間：屆時模型會從清單移除，呼叫它在 90 天內會得到 `model_retired`，之後則是 `model_not_found`。`replacement()` 是建議改用的模型 ID，
+有指定時才會出現。
 
 ## 相容介面
 
@@ -297,6 +340,7 @@ API 錯誤是 `ApiException`（`status()`、`type()`、`code()`、`param()`、`r
 | `MaxCostExceededException` | 402 | `max_cost_exceeded` |
 | `PermissionDeniedException` | 403 | `account_suspended`、`ip_not_allowed`、`scope_not_allowed` |
 | `NotFoundException` | 404 | `model_not_found`、`resource_not_found` |
+| `ModelRetiredException` | 404 | `model_retired` |
 | `ConflictException` | 409 | `request_in_progress` |
 | `TaskNotCancellableException` | 409 | `task_not_cancellable` |
 | `IdempotencyKeyReusedException` | 422 | `idempotency_key_reused` |
@@ -324,6 +368,20 @@ try {
     System.out.println(e.details().get("queued") + " tasks already queued; retry after " + e.retryAfter());
 } catch (ApiException e) {
     log.warn("{} {} ({})", e.code(), e.getMessage(), e.requestId()); // quote the request id to support
+}
+```
+
+曾經上架、在最近 90 天內下架的模型，會回 `model_retired` 而不是 `model_not_found`。`ModelRetiredException` 繼承 `NotFoundException`，
+原本處理模型不存在的程式碼仍會接到它；它不會重試，也不收費。`retiredAt()` 是模型下架的時間（Unix 秒），`replacement()`
+是替代模型的 ID；沒有指定替代模型或替代模型已不再販售時為 `null`。超過 90 天後，這個 ID 會和任何不存在的名稱一樣回
+`model_not_found`。替代模型接受的輸入與價格可能不同：改用之前先讀取它的模型詳情。
+
+```java
+try {
+    client.tasks().create(params);
+} catch (ModelRetiredException e) {
+    // retiredAt() is Unix seconds; replacement() is null when no model is named
+    System.out.println("retired at " + e.retiredAt() + "; switch to " + e.replacement());
 }
 ```
 

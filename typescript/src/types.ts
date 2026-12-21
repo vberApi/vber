@@ -46,6 +46,11 @@ export type TaskList = S['TaskList'];
 
 export type FileCreateRequest = S['FileCreateRequest'];
 export type FileObject = S['File'];
+export type FileMedia = S['FileMedia'];
+export type FileUpdateRequest = S['FileUpdateRequest'];
+export type FileList = S['FileList'];
+export type FileDeleted = S['FileDeleted'];
+export type FileUsage = S['FileUsage'];
 
 export type Modality = S['Modality'];
 export type Meter = S['Meter'];

@@ -385,8 +385,86 @@ pub struct FileCreateParams {
     pub filename: String,
     pub content_type: String,
     pub size: i64,
+    /// The hex SHA-256 of the content; required for the library.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// `"library"` keeps the file in the asset library until it is deleted; `None` (or `"input"`):
+    /// a one-off input that expires.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    /// Library only: the folder path, segments separated by `/`; `None`: the top level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// Library only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+}
+
+/// The library options of [`Files::upload_with`](crate::Files::upload_with). The default uploads a
+/// one-off input.
+#[derive(Debug, Clone, Default)]
+pub struct FileUploadOptions {
+    /// `"library"` keeps the file in the asset library until it is deleted; `None`: a one-off
+    /// input that expires.
+    pub purpose: Option<String>,
+    /// Library only: the folder path, segments separated by `/`.
+    pub folder: Option<String>,
+    /// Library only.
+    pub tags: Option<Vec<String>>,
+}
+
+impl FileUploadOptions {
+    /// An upload to the asset library (`purpose` `"library"`).
+    pub fn library() -> Self {
+        Self {
+            purpose: Some("library".into()),
+            ..Self::default()
+        }
+    }
+
+    /// Sets the folder.
+    pub fn folder(mut self, folder: impl Into<String>) -> Self {
+        self.folder = Some(folder.into());
+        self
+    }
+
+    /// Sets the tags.
+    pub fn tags<T: Into<String>>(mut self, tags: impl IntoIterator<Item = T>) -> Self {
+        self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+/// Filters of `GET /v1/files` (the asset library).
+#[derive(Debug, Clone, Default)]
+pub struct FileListParams {
+    /// The `next_cursor` of the previous page.
+    pub cursor: Option<String>,
+    /// Page size.
+    pub limit: Option<u32>,
+    /// Only the files in this folder (`Some("")` is the top level); `None`: every folder.
+    pub folder: Option<String>,
+    /// With `folder`, include the folders below it.
+    pub recursive: Option<bool>,
+    /// `image`, `video` or `audio`.
+    pub r#type: Option<String>,
+    pub tag: Option<String>,
+    /// Only files whose name contains this text.
+    pub q: Option<String>,
+}
+
+/// The body of `PATCH /v1/files/{id}`: only the members that are `Some` are sent.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct FileUpdateParams {
+    /// The new name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+    /// The new folder path; `Some("")` moves the file to the top level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// Replaces the tags; `Some(vec![])` clears them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
 }
 
 /// Filters of `GET /v1/models`.

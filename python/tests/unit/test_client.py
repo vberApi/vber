@@ -30,6 +30,15 @@ def test_missing_key_is_an_error_but_none_is_anonymous(monkeypatch: pytest.Monke
     assert rec.calls[0].url.params["modality"] == "video"
 
 
+def test_retiring_model(make_client) -> None:
+    c, _ = make_client(lambda r, i: respond(fixture("model_deprecated" if i == 0 else "model_retrieve")))
+    m = c.models.retrieve("seedance-1-0-pro-fast")
+    assert (m.status, m.retires_at, m.replacement) == ("deprecated", 1799625600, "seedance-2-5")
+    # Both are absent for a model that is not being retired.
+    m = c.models.retrieve("seedance-1-0-pro-fast")
+    assert m.retires_at is None and m.replacement is None
+
+
 def test_invalid_base_url() -> None:
     with pytest.raises(vber.VberError, match="invalid base_url"):
         vber.Vber(api_key=KEY, base_url="ftp://x")
@@ -40,7 +49,7 @@ def test_headers_and_meta(make_client) -> None:
     acct = c.account.retrieve()
     h = rec.calls[0].headers
     assert h["authorization"] == f"Bearer {KEY}"
-    assert h["user-agent"].startswith("vber-sdk-python/0.1.5")
+    assert h["user-agent"].startswith("vber-sdk-python/0.1.6")
     assert h["x-trace"] == "abc"
     assert "idempotency-key" not in h
     assert acct.meta is not None and acct.meta.request_id == fixture("account")["response"]["headers"]["X-Request-Id"]

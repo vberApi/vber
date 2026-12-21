@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from typing import Any, Callable, Dict, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Union
 from urllib.parse import quote, urljoin, urlparse
 
 from ._errors import FileRejectedError, NotFoundError, TaskFailedError, VberError, WaitTimeoutError
@@ -108,8 +108,15 @@ def download_task(task: Union[str, Task], *, index: int, save_to: Any, opts: Dic
     return (yield Request("GET", url, external=True, kind=kind, save_to=save_to, options=opts))
 
 
+def _follow(location: str, *, save_to: Any, base_url: str, opts: Dict[str, Any]) -> Op:
+    """Downloads what a content endpoint redirected to, as a storage transfer: no API key."""
+    url = check_url(urljoin(base_url + "/", location))
+    kind = "none" if save_to is not None else "binary"
+    return (yield Request("GET", url, external=True, kind=kind, save_to=save_to, options=opts))
+
+
 def download_video(id: str, *, variant: Optional[str], save_to: Any, base_url: str, opts: Dict[str, Any]) -> Op:
-    location = yield Request(
+    location, _ = yield Request(
         "GET",
         f"/v1/videos/{enc(id)}/content",
         query={"variant": variant if variant and variant != "video" else None},
@@ -118,20 +125,51 @@ def download_video(id: str, *, variant: Optional[str], save_to: Any, base_url: s
     )
     if not location:
         raise NotFoundError("no file for this video", status=404)
-    url = check_url(urljoin(base_url + "/", location))
-    kind = "none" if save_to is not None else "binary"
-    return (yield Request("GET", url, external=True, kind=kind, save_to=save_to, options=opts))
+    return (yield from _follow(location, save_to=save_to, base_url=base_url, opts=opts))
 
 
-def upload_file(data: bytes, *, filename: str, content_type: str, wait_ready: bool, ready_timeout: float, opts: Dict[str, Any]) -> Op:
-    body = {"filename": filename, "content_type": content_type, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+def download_file(id: str, *, save_to: Any, base_url: str, opts: Dict[str, Any]) -> Op:
+    try:
+        location, status = yield Request("GET", f"/v1/files/{enc(id)}/content", kind="redirect", options=opts)
+    except NotFoundError as e:
+        if e.code is not None:
+            raise  # the API's own error envelope says why
+        raise NotFoundError("no content for this file", status=404) from None
+    if not location:
+        raise VberError(f"expected a redirect to the file, got HTTP {status}")
+    return (yield from _follow(location, save_to=save_to, base_url=base_url, opts=opts))
+
+
+def upload_file(
+    data: bytes,
+    *,
+    filename: str,
+    content_type: str,
+    wait_ready: bool,
+    ready_timeout: float,
+    opts: Dict[str, Any],
+    purpose: Optional[str] = None,
+    folder: Optional[str] = None,
+    tags: Optional[List[str]] = None,
+) -> Op:
+    body: Dict[str, Any] = {"filename": filename, "content_type": content_type, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    if purpose is not None:
+        body["purpose"] = purpose
+    if folder is not None:
+        body["folder"] = folder
+    if tags is not None:
+        body["tags"] = list(tags)
     file: FileObject = yield Request("POST", "/v1/files", json=body, cast=FileObject, options=opts)
-    if file.upload is None:
+    if file.upload is not None:
+        put_opts = {k: v for k, v in opts.items() if k in ("timeout", "max_retries")}
+        # The HTTP stack sets the transport headers itself; a pre-signed upload must not override them.
+        headers = {k: v for k, v in file.upload.headers.items() if k.lower() not in ("host", "content-length", "connection", "expect", "upgrade", "transfer-encoding")}
+        yield Request(file.upload.method, file.upload.url, content=data, headers=headers, external=True, kind="none", options=put_opts)
+    elif purpose != "library":
         raise VberError("the file has no upload instructions")
-    put_opts = {k: v for k, v in opts.items() if k in ("timeout", "max_retries")}
-    # The HTTP stack sets the transport headers itself; a pre-signed upload must not override them.
-    headers = {k: v for k, v in file.upload.headers.items() if k.lower() not in ("host", "content-length", "connection", "expect", "upgrade", "transfer-encoding")}
-    yield Request(file.upload.method, file.upload.url, content=data, headers=headers, external=True, kind="none", options=put_opts)
+    elif file.status == "ready":
+        # The library already holds these bytes: there is nothing to send.
+        return file
     if not wait_ready:
         return file
     get_opts = {k: v for k, v in opts.items() if k != "idempotency_key"}

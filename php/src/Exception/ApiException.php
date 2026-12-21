@@ -12,7 +12,7 @@ class ApiException extends VberException
 {
     /**
      * @param array<string, string> $headers lower-case header names
-     * @param array<string, mixed>|null $details concurrency_limit_exceeded / queue_full: the refusing pool (category, model, limit, in_use, queued, queue_limit), or only limit and in_use when the API key's own concurrency limit refused; spend_limit_exceeded: scope, spend_limit, remaining, resets_at
+     * @param array<string, mixed>|null $details concurrency_limit_exceeded / queue_full: the refusing pool (category, model, limit, in_use, queued, queue_limit), or only limit and in_use when the API key's own concurrency limit refused; spend_limit_exceeded: scope, spend_limit, remaining, resets_at; model_retired: retired_at, replacement
      */
     public function __construct(
         string $message,

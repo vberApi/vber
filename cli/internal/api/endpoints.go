@@ -2,6 +2,9 @@ package api
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -140,6 +143,113 @@ func (c *Client) GetFile(ctx context.Context, id string) (*File, error) {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// ListFilesParams filter the asset library. Folder nil lists every folder; "" is the top level.
+type ListFilesParams struct {
+	Folder    *string
+	Recursive bool
+	Type      string
+	Tag       string
+	Query     string
+	Limit     int
+	Cursor    string
+}
+
+// ListFiles is GET /v1/files: the asset library, newest first.
+func (c *Client) ListFiles(ctx context.Context, p ListFilesParams) (*FileList, *Response, error) {
+	q := url.Values{}
+	if p.Folder != nil {
+		q.Set("folder", *p.Folder)
+	}
+	if p.Recursive {
+		q.Set("recursive", "true")
+	}
+	setIf(q, "type", p.Type)
+	setIf(q, "tag", p.Tag)
+	setIf(q, "q", p.Query)
+	setIf(q, "cursor", p.Cursor)
+	if p.Limit > 0 {
+		q.Set("limit", strconv.Itoa(p.Limit))
+	}
+	var out FileList
+	res, err := c.Do(ctx, Request{Method: http.MethodGet, Path: "/v1/files", Query: q}, &out)
+	if err != nil {
+		return nil, res, err
+	}
+	return &out, res, nil
+}
+
+// UpdateFile is PATCH /v1/files/{id}: rename, move or re-tag a library file. A PATCH sets the
+// members to the given values, so it is safe to repeat.
+func (c *Client) UpdateFile(ctx context.Context, id string, u FileUpdate) (*File, *Response, error) {
+	var out File
+	res, err := c.Do(ctx, Request{Method: http.MethodPatch, Path: "/v1/files/" + url.PathEscape(id), Body: u, Idempotent: true}, &out)
+	if err != nil {
+		return nil, res, err
+	}
+	return &out, res, nil
+}
+
+// DeleteFile is DELETE /v1/files/{id}.
+func (c *Client) DeleteFile(ctx context.Context, id string) (*FileDeleted, *Response, error) {
+	var out FileDeleted
+	res, err := c.Do(ctx, Request{Method: http.MethodDelete, Path: "/v1/files/" + url.PathEscape(id)}, &out)
+	if err != nil {
+		return nil, res, err
+	}
+	return &out, res, nil
+}
+
+// GetFileUsage is GET /v1/files/usage.
+func (c *Client) GetFileUsage(ctx context.Context) (*FileUsage, *Response, error) {
+	var out FileUsage
+	res, err := c.Do(ctx, Request{Method: http.MethodGet, Path: "/v1/files/usage"}, &out)
+	if err != nil {
+		return nil, res, err
+	}
+	return &out, res, nil
+}
+
+// EnableFileLibrary is POST /v1/files/enable: the account opens its asset library. Opening an open
+// library changes nothing; an account that has not paid enough in total is refused with 400
+// invalid_parameter.
+func (c *Client) EnableFileLibrary(ctx context.Context) (*FileUsage, *Response, error) {
+	var out FileUsage
+	res, err := c.Do(ctx, Request{Method: http.MethodPost, Path: "/v1/files/enable"}, &out)
+	if err != nil {
+		return nil, res, err
+	}
+	return &out, res, nil
+}
+
+// FileContentURL is GET /v1/files/{id}/content: the short-lived link the API redirects to. The
+// redirect is not followed here: the link is fetched by the transfer client, which never carries
+// the API key (Download).
+func (c *Client) FileContentURL(ctx context.Context, id string) (string, error) {
+	hc := *c.http
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	nc := *c
+	nc.http = &hc
+	r := Request{Method: http.MethodGet, Path: "/v1/files/" + url.PathEscape(id) + "/content"}
+	resp, err := nc.send(ctx, r)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode >= 400 {
+		return "", decodeError(resp, body)
+	}
+	loc := resp.Header.Get("Location")
+	if resp.StatusCode < 300 || loc == "" {
+		return "", fmt.Errorf("unexpected response from %s: HTTP %d without a redirect", r.Path, resp.StatusCode)
+	}
+	u, err := c.base.Parse(loc)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return "", errors.New("the API returned an invalid download link")
+	}
+	return u.String(), nil
 }
 
 func setIf(q url.Values, k, v string) {

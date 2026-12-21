@@ -190,7 +190,7 @@ func (a *App) chatImages(ctx context.Context, client *api.Client, refs []string)
 		input := map[string]any{"image": r}
 		files, err := findLocalFiles([]schema.Param{{Name: "image", Flag: "image", Upload: "image"}}, input)
 		if err != nil {
-			return nil, usageErrf("--image: %q is neither a URL nor a readable file", r)
+			return nil, usageErrf("--image: %q is neither a URL, a file ID nor a readable file", r)
 		}
 		if err := a.uploadLocalFiles(ctx, client, files, input); err != nil {
 			return nil, err

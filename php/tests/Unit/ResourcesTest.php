@@ -10,6 +10,11 @@ use Psr\Http\Message\RequestInterface;
 use Vber\ChatCompletionStream;
 use Vber\Exception;
 use Vber\FileInput;
+use Vber\Object\FileDeleted;
+use Vber\Object\FileMedia;
+use Vber\Object\FileObject;
+use Vber\Object\FileUsage;
+use Vber\Object\FileUsageFolder;
 use Vber\Object\Task;
 use Vber\Tests\Support;
 
@@ -558,5 +563,272 @@ final class ResourcesTest extends TestCase
             : ($r->getMethod() === 'POST' ? Support::json(200, $created) : Support::json(200, ['status' => 'rejected'] + $created)));
         $this->expectException(Exception\FileRejectedException::class);
         $c->files->upload(new FileInput('x', 'x.png', 'image/png'));
+    }
+
+    public function testFilesListWalksThePagesOfTheLibrary(): void
+    {
+        $first = Support::fixture('file_list');
+        $last = ['object' => 'list', 'data' => [['id' => 'file_3', 'object' => 'file', 'expires_at' => 1797903192]], 'next_cursor' => null];
+        [$c, $m] = Support::client(fn (RequestInterface $r, int $i) => $i === 0 ? Support::respond($first) : Support::json(200, $last));
+        $page = $c->files->list(['limit' => 2]);
+        $this->assertSame('GET', $m->calls[0]->getMethod());
+        $this->assertSame('/v1/files', $m->calls[0]->getUri()->getPath());
+        $this->assertSame('limit=2', $m->calls[0]->getUri()->getQuery());
+        $this->assertSame('req_01M9T0SYNTHETIC0000000L03', $page->meta()?->requestId);
+        $this->assertCount(2, $page->data);
+        $fox = $page->data[0];
+        $this->assertInstanceOf(FileObject::class, $fox);
+        $this->assertSame(['library', 'characters/fox', ['reference']], [$fox->purpose, $fox->folder, $fox->tags]);
+        $this->assertSame('9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08', $fox->sha256);
+        $this->assertNull($fox->expires_at);
+        $this->assertInstanceOf(FileMedia::class, $fox->media);
+        $this->assertSame([8, 8, null, null], [$fox->media->width, $fox->media->height, $fox->media->duration_seconds, $fox->media->fps]);
+        $run = $page->data[1];
+        $this->assertSame(['', []], [$run->folder, $run->tags]);
+        $this->assertSame([1280, 720, 4.0, 24.0], [$run->media->width, $run->media->height, $run->media->duration_seconds, $run->media->fps]);
+        $ids = [];
+        foreach ($page as $file) {
+            $ids[] = $file->id;
+        }
+        $this->assertSame(['file_01MAB3PDGVF13BC6QRF30W7B7G', 'file_01MAB3PE2KEQ8A6T0V4N9C5XRD', 'file_3'], $ids);
+        $this->assertCount(2, $m->calls);
+        $this->assertSame('cursor=file_01MAB3PE2KEQ8A6T0V4N9C5XRD&limit=2', $m->calls[1]->getUri()->getQuery());
+        // A one-off input still has its expiry.
+        $this->assertSame(1797903192, $page->nextPage()?->data[0]->expires_at);
+
+        // An empty folder is the top level and is sent; a filter left out is not.
+        [$c, $m] = Support::client(fn () => Support::json(200, $last));
+        $c->files->list(['folder' => '', 'recursive' => true, 'type' => 'image', 'tag' => 'reference', 'q' => 'fox front']);
+        $this->assertSame('folder=&recursive=true&type=image&tag=reference&q=fox%20front', $m->calls[0]->getUri()->getQuery());
+        $c->files->list(['folder' => 'characters/fox', 'recursive' => false]);
+        $this->assertSame('folder=characters%2Ffox&recursive=false', $m->calls[1]->getUri()->getQuery());
+        $c->files->list();
+        $this->assertSame('', $m->calls[2]->getUri()->getQuery());
+    }
+
+    public function testFilesUpdateDeleteUsage(): void
+    {
+        $updated = Support::fixture('file_update');
+        [$c, $m] = Support::client(fn (RequestInterface $r) => match (true) {
+            $r->getMethod() === 'PATCH' => Support::respond($updated),
+            $r->getMethod() === 'DELETE' => Support::respond(Support::fixture('file_delete')),
+            default => Support::respond(Support::fixture('file_usage')),
+        });
+        $id = 'file_01MAB3PDGVF13BC6QRF30W7B7G';
+        $f = $c->files->update($id, $updated['request']['body']);
+        $this->assertSame('PATCH', $m->calls[0]->getMethod());
+        $this->assertSame("/v1/files/$id", $m->calls[0]->getUri()->getPath());
+        $this->assertFalse($m->calls[0]->hasHeader('Idempotency-Key'));
+        $this->assertSame($updated['request']['body'], $m->json(0));
+        $this->assertSame(['fox-front.png', 'characters/approved', ['reference', 'approved']], [$f->filename, $f->folder, $f->tags]);
+        // Only the members given are sent; the top level and "no tags" are values.
+        $c->files->update($id, ['folder' => '']);
+        $this->assertSame('{"folder":""}', $m->bodies[1]);
+        $c->files->update($id, ['tags' => []]);
+        $this->assertSame('{"tags":[]}', $m->bodies[2]);
+        $c->files->update($id, ['filename' => 'a.png']);
+        $this->assertSame('{"filename":"a.png"}', $m->bodies[3]);
+
+        $gone = $c->files->delete($id);
+        $this->assertInstanceOf(FileDeleted::class, $gone);
+        $this->assertSame([$id, 'file.deleted', true], [$gone->id, $gone->object, $gone->deleted]);
+        $this->assertSame(['DELETE', "/v1/files/$id"], [$m->calls[4]->getMethod(), $m->calls[4]->getUri()->getPath()]);
+
+        $usage = $c->files->usage();
+        $this->assertSame(['GET', '/v1/files/usage'], [$m->calls[5]->getMethod(), $m->calls[5]->getUri()->getPath()]);
+        $this->assertSame(['file.usage', 1048644, 1073741824, 2], [$usage->object, $usage->bytes_used, $usage->bytes_limit, $usage->files]);
+        $this->assertCount(2, $usage->folders);
+        $this->assertInstanceOf(FileUsageFolder::class, $usage->folders[0]);
+        $this->assertSame(['', 1, 1048576], [$usage->folders[0]->path, $usage->folders[0]->files, $usage->folders[0]->bytes]);
+        $this->assertSame(['characters/fox', 1, 68], [$usage->folders[1]->path, $usage->folders[1]->files, $usage->folders[1]->bytes]);
+        $this->assertSame([true, 1797816000, '10.0000', '25.0000', true], [$usage->enabled, $usage->enabled_at, $usage->min_paid, $usage->paid, $usage->eligible]);
+    }
+
+    public function testFilesEnable(): void
+    {
+        [$c, $m] = Support::client(fn () => Support::respond(Support::fixture('file_enable')));
+        $opened = $c->files->enable();
+        $this->assertInstanceOf(FileUsage::class, $opened);
+        $this->assertSame(['POST', '/v1/files/enable', ''], [$m->calls[0]->getMethod(), $m->calls[0]->getUri()->getPath(), $m->bodies[0]]);
+        $this->assertSame(['file.usage', true, 1797816000, '10.0000', '25.0000', true, 0], [$opened->object, $opened->enabled, $opened->enabled_at, $opened->min_paid, $opened->paid, $opened->eligible, $opened->files]);
+
+        // Not paid enough in total: refused, and the message names both amounts.
+        [$c] = Support::client(fn () => Support::respond(Support::fixture('error_400_library_not_eligible')));
+        try {
+            $c->files->enable();
+            $this->fail('no exception');
+        } catch (Exception\BadRequestException $e) {
+            $this->assertSame([400, 'invalid_parameter', null], [$e->status, $e->errorCode, $e->param]);
+            $this->assertStringContainsString('$10.0000 in total', $e->getMessage());
+        }
+    }
+
+    public function testUploadNeverOpensTheLibrary(): void
+    {
+        [$c, $m] = Support::client(fn () => Support::respond(Support::fixture('error_400_library_not_open')));
+        try {
+            $c->files->upload(new FileInput('hello png', 'fox.png', 'image/png'), options: ['purpose' => 'library']);
+            $this->fail('no exception');
+        } catch (Exception\BadRequestException $e) {
+            $this->assertSame([400, 'invalid_parameter', 'purpose'], [$e->status, $e->errorCode, $e->param]);
+        }
+        // Opening the library is the account's own act: nothing but the refused create was sent.
+        $this->assertCount(1, $m->calls);
+        $this->assertSame('/v1/files', $m->calls[0]->getUri()->getPath());
+    }
+
+    public function testFileContentIsDownloadedWithoutTheKey(): void
+    {
+        $redirect = Support::fixture('file_content');
+        [$c, $m] = Support::client(fn (RequestInterface $r) => $r->getUri()->getHost() === 'api.test'
+            ? Support::respond($redirect)
+            : new Response(200, ['Content-Type' => 'image/png'], 'png bytes'), ['default_headers' => ['X-Secret' => 's']]);
+        $content = $c->files->downloadContent('file_01MAB3PDGVF13BC6QRF30W7B7G');
+        $this->assertSame('png bytes', $content->contents());
+        $this->assertSame('image/png', $content->contentType);
+        $this->assertCount(2, $m->calls);
+        $this->assertSame('http://api.test' . $redirect['request']['path'], (string) $m->calls[0]->getUri());
+        $this->assertTrue($m->calls[0]->hasHeader('Authorization'));
+        $this->assertSame($redirect['response']['headers']['Location'], (string) $m->calls[1]->getUri());
+        $this->assertFalse($m->calls[1]->hasHeader('Authorization'));
+        $this->assertFalse($m->calls[1]->hasHeader('X-Secret'));
+        $this->assertFalse($m->calls[1]->hasHeader('Idempotency-Key'));
+
+        // The storage redirects once more: followed by the same rules, still without the key.
+        [$c, $m] = Support::client(fn (RequestInterface $r) => match ($r->getUri()->getHost()) {
+            'api.test' => new Response(302, ['Location' => 'https://storage.test/a/fox.png?sig=1']),
+            'storage.test' => new Response(307, ['Location' => '//edge.test/fox.png']),
+            default => new Response(200, [], 'png'),
+        });
+        $this->assertSame('png', $c->files->downloadContent('file_1')->contents());
+        $this->assertSame('https://edge.test/fox.png', (string) $m->calls[2]->getUri());
+        $this->assertFalse($m->calls[2]->hasHeader('Authorization'));
+
+        // A failure of the storage names only the status and the host.
+        [$c] = Support::client(fn (RequestInterface $r) => $r->getUri()->getHost() === 'api.test'
+            ? Support::respond($redirect)
+            : new Response(403, ['Content-Type' => 'application/xml'], '<Error><BucketName>private-bucket</BucketName></Error>'));
+        try {
+            $c->files->downloadContent('file_1');
+            $this->fail('no exception');
+        } catch (Exception\PermissionDeniedException $e) {
+            $this->assertSame('403: could not download the file: HTTP 403 from storage.vber.ai', $e->getMessage());
+            $this->assertNull($e->body);
+        }
+    }
+
+    public function testFileContentWithoutARedirect(): void
+    {
+        // No such file: the API's own 404, with its code and request id; nothing else is requested.
+        [$c, $m] = Support::client(fn () => Support::respond(Support::fixture('error_404_task')));
+        try {
+            $c->files->downloadContent('file_missing');
+            $this->fail('no exception');
+        } catch (Exception\NotFoundException $e) {
+            $this->assertSame([404, 'resource_not_found'], [$e->status, $e->errorCode]);
+        }
+        $this->assertCount(1, $m->calls);
+        [$c, $m] = Support::client(fn () => new Response(200, [], 'not a redirect'));
+        try {
+            $c->files->downloadContent('file_1');
+            $this->fail('no exception');
+        } catch (Exception\VberException $e) {
+            $this->assertSame('expected a redirect to the file, got HTTP 200', $e->getMessage());
+        }
+        $this->assertCount(1, $m->calls);
+    }
+
+    public function testFilesCreateInTheLibrary(): void
+    {
+        $fx = Support::fixture('file_create_library');
+        [$c, $m] = Support::client(fn () => Support::respond($fx));
+        $f = $c->files->create($fx['request']['body']);
+        $this->assertSame($fx['request']['body'], $m->json(0));
+        $this->assertSame(['pending', 'library', 'characters/fox', ['reference']], [$f->status, $f->purpose, $f->folder, $f->tags]);
+        $this->assertNull($f->expires_at);
+        $this->assertNull($f->media);
+        $this->assertSame('PUT', $f->upload->method);
+
+        $full = Support::fixture('error_400_library_full');
+        [$c] = Support::client(fn () => Support::respond($full));
+        try {
+            $c->files->create($full['request']['body']);
+            $this->fail('no exception');
+        } catch (Exception\BadRequestException $e) {
+            $this->assertSame([400, 'invalid_parameter', 'size'], [$e->status, $e->errorCode, $e->param]);
+            $this->assertSame('req_01M9T0SYNTHETIC0000000L08', $e->requestId);
+        }
+    }
+
+    public function testFilesUploadToTheLibrary(): void
+    {
+        $created = Support::fixture('file_create_library')['response']['body'];
+        [$c, $m] = Support::client(function (RequestInterface $r, int $i) use ($created) {
+            if ($r->getUri()->getHost() === 'storage.vber.ai') {
+                return new Response(200);
+            }
+            if ($r->getMethod() === 'POST') {
+                return Support::json(200, $created);
+            }
+            unset($created['upload']);
+            return Support::json(200, ['status' => $i >= 3 ? 'ready' : 'pending'] + $created);
+        }, ['default_headers' => ['X-Secret' => 's']]);
+        $f = $c->files->upload(new FileInput('hello png', 'fox.png', 'image/png'), options: ['purpose' => 'library', 'folder' => 'characters/fox', 'tags' => ['reference'], 'idempotency_key' => 'k1']);
+        $this->assertSame(['ready', 'library'], [$f->status, $f->purpose]);
+        $this->assertSame([
+            'filename' => 'fox.png', 'content_type' => 'image/png', 'size' => 9, 'sha256' => hash('sha256', 'hello png'),
+            'purpose' => 'library', 'folder' => 'characters/fox', 'tags' => ['reference'],
+        ], $m->json(0));
+        $this->assertSame('k1', $m->calls[0]->getHeaderLine('Idempotency-Key'));
+        $put = $m->calls[1];
+        $this->assertSame(['PUT', $created['upload']['url'], 'hello png'], [$put->getMethod(), (string) $put->getUri(), $m->bodies[1]]);
+        $this->assertFalse($put->hasHeader('Authorization'));
+        $this->assertFalse($put->hasHeader('X-Secret'));
+        $this->assertSame(['GET', 'GET'], [$m->calls[2]->getMethod(), $m->calls[3]->getMethod()]);
+        $this->assertCount(4, $m->calls);
+    }
+
+    public function testFilesUploadTheLibraryAlreadyHolds(): void
+    {
+        $fx = Support::fixture('file_create_duplicate');
+        [$c, $m] = Support::client(fn () => Support::respond($fx));
+        $f = $c->files->upload(new FileInput('hello png', 'fox.png', 'image/png'), options: ['purpose' => 'library', 'folder' => 'characters/fox', 'tags' => ['reference']]);
+        $this->assertCount(1, $m->calls);
+        $this->assertSame('POST', $m->calls[0]->getMethod());
+        $this->assertSame(['file_01MAB3PDGVF13BC6QRF30W7B7G', 'ready'], [$f->id, $f->status]);
+        $this->assertSame(8, $f->media->width);
+
+        // Held but not checked yet: nothing is sent, the file is waited for.
+        $pending = ['status' => 'pending', 'url' => null] + $fx['response']['body'];
+        [$c, $m] = Support::client(fn (RequestInterface $r) => Support::json(200, $r->getMethod() === 'POST' ? $pending : $fx['response']['body']));
+        $this->assertSame('ready', $c->files->upload(new FileInput('hello png', 'fox.png', 'image/png'), options: ['purpose' => 'library'])->status);
+        $this->assertSame(['POST', 'GET'], array_map(static fn (RequestInterface $r) => $r->getMethod(), $m->calls));
+        [$c, $m] = Support::client(fn () => Support::json(200, $pending));
+        $this->assertSame('pending', $c->files->upload(new FileInput('hello png', 'fox.png', 'image/png'), false, options: ['purpose' => 'library'])->status);
+        $this->assertCount(1, $m->calls);
+    }
+
+    public function testOneOffUploadIsUnchanged(): void
+    {
+        $created = Support::fixture('file_create')['response']['body'];
+        [$c, $m] = Support::client(fn (RequestInterface $r) => match ($r->getMethod()) {
+            'POST' => Support::json(200, $created),
+            'PUT' => new Response(200),
+            default => Support::json(200, ['status' => 'ready'] + $created),
+        });
+        $c->files->upload(new FileInput('hello png', 'fox.png', 'image/png'));
+        $this->assertSame(['filename', 'content_type', 'size', 'sha256'], array_keys($m->json(0)));
+        $this->assertSame('{"filename":"fox.png","content_type":"image/png","size":9,"sha256":"' . hash('sha256', 'hello png') . '"}', $m->bodies[0]);
+
+        // A one-off input answered without upload instructions stays an error.
+        unset($created['upload']);
+        [$c, $m] = Support::client(fn () => Support::json(200, ['status' => 'ready'] + $created));
+        try {
+            $c->files->upload(new FileInput('hello png', 'fox.png', 'image/png'));
+            $this->fail('no exception');
+        } catch (Exception\VberException $e) {
+            $this->assertSame('the file has no upload instructions', $e->getMessage());
+        }
+        $this->assertCount(1, $m->calls);
     }
 }

@@ -58,7 +58,12 @@ __all__ = [
     "AccountKey",
     "Account",
     "FileUpload",
+    "FileMedia",
     "FileObject",
+    "FileList",
+    "FileDeleted",
+    "FileUsageFolder",
+    "FileUsage",
     "Video",
     "VideoList",
     "VideoDeleted",
@@ -512,6 +517,12 @@ class Model(BaseModel):
     pricing: ModelPricing
     created_at: int
     vendor: Optional[str] = None
+    retires_at: Optional[int] = None
+    """Unix time (seconds) a ``deprecated`` model stops working: from then on it leaves the list and
+    calls to it fail with ``model_retired`` (for 90 days, then ``model_not_found``). ``None`` when
+    no end time is set."""
+    replacement: Optional[str] = None
+    """ID of the model to move to; ``None`` when none is named."""
 
 
 @_model
@@ -626,6 +637,17 @@ class FileUpload(BaseModel):
 
 
 @_model
+class FileMedia(BaseModel):
+    """What was measured from the content once the file was ``ready``; members that do not apply
+    to the media type are ``None``."""
+
+    width: Optional[int] = None
+    height: Optional[int] = None
+    duration_seconds: Optional[float] = None
+    fps: Optional[float] = None
+
+
+@_model
 class FileObject(BaseModel):
     id: str
     object: str
@@ -634,10 +656,60 @@ class FileObject(BaseModel):
     size: int
     status: Literal["pending", "ready", "rejected"]
     url: Optional[str]
-    """Reference URL accepted by any URL input parameter; ``None`` until ``ready``."""
+    """Reference URL accepted by any URL input parameter (the file ``id`` on its own is accepted the
+    same way); ``None`` until ``ready``."""
     created_at: int
-    expires_at: int
+    expires_at: Optional[int]
+    """When the file is deleted; ``None`` for a library file, which is kept until it is deleted."""
     upload: Optional[FileUpload] = None
+    """Only on ``files.create``, and not there when the library already holds the same content."""
+    purpose: Optional[Literal["input", "library"]] = None
+    folder: Optional[str] = None
+    """Library files only: the folder path; ``""`` is the top level."""
+    tags: Optional[List[str]] = None
+    sha256: Optional[str] = None
+    media: Optional[FileMedia] = None
+
+
+@_model
+class FileList(BaseModel):
+    object: str
+    data: List[FileObject]
+    next_cursor: Optional[str]
+
+
+@_model
+class FileDeleted(BaseModel):
+    id: str
+    object: str
+    deleted: bool
+
+
+@_model
+class FileUsageFolder(BaseModel):
+    path: str
+    """Folder path; ``""`` is the top level."""
+    files: int
+    bytes: int
+
+
+@_model
+class FileUsage(BaseModel):
+    object: str
+    bytes_used: int
+    bytes_limit: int
+    files: int
+    enabled: bool
+    """Whether the account has opened its asset library. Files can be added only to an open library."""
+    enabled_at: Optional[int]
+    """Time the library was opened (Unix seconds); ``None`` while it is not open."""
+    min_paid: Money
+    """Total the account must have paid before it can open its library; ``"0.0000"`` = no condition."""
+    paid: Money
+    """What the account has paid so far."""
+    eligible: bool
+    """Whether ``paid`` has reached ``min_paid``; an open library takes no new files while it has not."""
+    folders: List[FileUsageFolder]
 
 
 # ---- videos (OpenAI Videos-compatible) ----------------------------------------------------------

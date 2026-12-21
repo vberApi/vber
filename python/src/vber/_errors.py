@@ -17,6 +17,7 @@ __all__ = [
     "BillingError",
     "PermissionDeniedError",
     "NotFoundError",
+    "ModelRetiredError",
     "ConflictError",
     "TaskNotCancellableError",
     "UnprocessableEntityError",
@@ -78,7 +79,8 @@ class APIError(VberError):
         """``concurrency_limit_exceeded`` / ``queue_full``: the refusing pool (``category``, ``model``,
         ``limit``, ``in_use``, plus ``queued`` and ``queue_limit``), or only ``limit`` and ``in_use``
         when the API key's own concurrency limit refused; ``spend_limit_exceeded``: ``scope``,
-        ``spend_limit``, ``remaining``, ``resets_at``."""
+        ``spend_limit``, ``remaining``, ``resets_at``; ``model_retired``: ``retired_at``,
+        ``replacement``."""
         self.headers = dict(headers) if headers is not None else {}
         self.body = body
 
@@ -108,6 +110,24 @@ class PermissionDeniedError(APIError):
 
 class NotFoundError(APIError):
     """404 ``not_found_error``: unknown model or resource."""
+
+
+class ModelRetiredError(NotFoundError):
+    """404 ``model_retired``: the model was on sale under this ID and was retired within the last
+    90 days (after that the ID answers ``model_not_found``). Nothing ran and nothing was charged.
+    Never retried."""
+
+    @property
+    def retired_at(self) -> Optional[int]:
+        """When the model was retired (Unix seconds)."""
+        value = (self.details or {}).get("retired_at")
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    @property
+    def replacement(self) -> Optional[str]:
+        """The model to use instead; ``None`` when none is named or it is no longer on sale."""
+        value = (self.details or {}).get("replacement")
+        return value if isinstance(value, str) else None
 
 
 class ConflictError(APIError):
@@ -232,6 +252,7 @@ _BY_CODE: Dict[str, Type[APIError]] = {
     "ip_not_allowed": PermissionDeniedError,
     "scope_not_allowed": PermissionDeniedError,
     "model_not_found": NotFoundError,
+    "model_retired": ModelRetiredError,
     "resource_not_found": NotFoundError,
     "request_in_progress": ConflictError,
     "task_not_cancellable": TaskNotCancellableError,

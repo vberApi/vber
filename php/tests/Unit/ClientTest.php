@@ -45,6 +45,22 @@ final class ClientTest extends TestCase
         $this->assertSame('modality=video&locale=zh-TW', $m->calls[0]->getUri()->getQuery());
     }
 
+    public function testRetiringModel(): void
+    {
+        $n = 0;
+        [$c] = Support::client(function () use (&$n) {
+            return Support::respond(Support::fixture($n++ === 0 ? 'model_deprecated' : 'model_retrieve'));
+        });
+        $m = $c->models->retrieve('seedance-1-0-pro-fast');
+        $this->assertSame('deprecated', $m->status);
+        $this->assertSame(1799625600, $m->retires_at);
+        $this->assertSame('seedance-2-5', $m->replacement);
+        // Both are absent for a model that is not being retired.
+        $m = $c->models->retrieve('seedance-1-0-pro-fast');
+        $this->assertNull($m->retires_at);
+        $this->assertNull($m->replacement);
+    }
+
     public function testNoDiscoverableTransportIsAVberException(): void
     {
         $strategies = \Http\Discovery\ClassDiscovery::getStrategies();
@@ -73,7 +89,7 @@ final class ClientTest extends TestCase
         $acct = $c->account->retrieve();
         $r = $m->calls[0];
         $this->assertSame('Bearer ' . Support::KEY, $r->getHeaderLine('Authorization'));
-        $this->assertStringStartsWith('vber-sdk-php/0.1.5', $r->getHeaderLine('User-Agent'));
+        $this->assertStringStartsWith('vber-sdk-php/0.1.6', $r->getHeaderLine('User-Agent'));
         $this->assertSame('abc', $r->getHeaderLine('X-Trace'));
         $this->assertFalse($r->hasHeader('Idempotency-Key'));
         $this->assertSame(Support::fixture('account')['response']['headers']['X-Request-Id'], $acct->meta()->requestId);

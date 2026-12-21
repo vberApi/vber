@@ -1047,6 +1047,501 @@ async fn files_upload() {
     );
 }
 
+/// A one-off upload sends what it always sent: no library member in the body.
+#[tokio::test]
+async fn one_off_upload_sends_no_library_members() {
+    let storage = Server::start(|_, _| Reply::status(200)).await;
+    let mut created = fixture_body("file_create");
+    created["upload"]["url"] = Value::String(format!("{}/up/x.png", storage.url));
+    let api = Server::start(move |r, _| {
+        if r.method == "POST" {
+            return Reply::json(200, &created);
+        }
+        let mut ready = created.clone();
+        ready.as_object_mut().unwrap().remove("upload");
+        ready["status"] = json!("ready");
+        Reply::json(200, &ready)
+    })
+    .await;
+    let c = api.client().build().unwrap();
+    let f = c
+        .files()
+        .upload("fox.png", "image/png", &b"hello png"[..])
+        .await
+        .unwrap();
+    assert_eq!(f.expires_at, Some(1797903192));
+    assert_eq!((f.purpose.as_deref(), f.folder.as_deref()), (None, None));
+    let body = api.call(0).json();
+    let keys: Vec<&str> = body
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys, ["content_type", "filename", "sha256", "size"]);
+
+    // Without the library there is no reason for a file to come back without instructions.
+    let dup = Server::fixture("file_create_duplicate").await;
+    let err = dup
+        .client()
+        .build()
+        .unwrap()
+        .files()
+        .upload("fox.png", "image/png", &b"hello png"[..])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("the file has no upload instructions"), "{err}");
+    assert_eq!(dup.count(), 1);
+}
+
+#[tokio::test]
+async fn files_create_and_upload_to_the_library() {
+    let storage = Server::start(|_, _| Reply::status(200)).await;
+    let mut created = fixture_body("file_create_library");
+    created["upload"]["url"] =
+        Value::String(format!("{}/up/fox.png?X-Amz-Signature=abc", storage.url));
+    let ready = fixture_body("file_create_duplicate");
+    let api = Server::start(move |r, i| {
+        if r.method == "POST" {
+            return Reply::json(200, &created);
+        }
+        if i < 3 {
+            let mut pending = created.clone();
+            pending.as_object_mut().unwrap().remove("upload");
+            return Reply::json(200, &pending);
+        }
+        Reply::json(200, &ready)
+    })
+    .await;
+    let c = api.client().header("X-Secret", "s").build().unwrap();
+
+    let request = fixture("file_create_library")["request"]["body"].clone();
+    let f = c
+        .files()
+        .create(FileCreateParams {
+            filename: "fox.png".into(),
+            content_type: "image/png".into(),
+            size: 68,
+            sha256: request["sha256"].as_str().map(String::from),
+            purpose: Some("library".into()),
+            folder: Some("characters/fox".into()),
+            tags: Some(vec!["reference".into()]),
+        })
+        .await
+        .unwrap();
+    assert_eq!(api.call(0).json(), request);
+    assert_eq!(f.status, "pending");
+    assert_eq!(f.expires_at, None);
+    assert_eq!(f.purpose.as_deref(), Some("library"));
+    assert!(f.upload.is_some());
+
+    let f = c
+        .files()
+        .upload_with(
+            "fox.png",
+            "image/png",
+            &b"test"[..],
+            FileUploadOptions::library()
+                .folder("characters/fox")
+                .tags(["reference"]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(f.status, "ready");
+    assert_eq!(f.media.as_ref().and_then(|m| m.width), Some(8));
+    let body = api.call(1).json();
+    assert_eq!(
+        body,
+        json!({
+            "filename": "fox.png", "content_type": "image/png", "size": 4,
+            // The SHA-256 of "test", which the fixtures use too.
+            "sha256": request["sha256"],
+            "purpose": "library", "folder": "characters/fox", "tags": ["reference"],
+        })
+    );
+    assert_eq!(storage.count(), 1);
+    let put = storage.call(0);
+    assert_eq!(
+        (put.method.as_str(), put.body.as_slice()),
+        ("PUT", &b"test"[..])
+    );
+    assert_eq!(put.header("authorization"), "");
+    assert_eq!(put.header("x-secret"), "");
+    assert_eq!(put.header("content-type"), "image/png");
+    // POST (create), POST (upload), then polled until ready.
+    assert_eq!(api.count(), 4);
+    assert_eq!(api.call(2).method, "GET");
+    assert_eq!(api.call(3).path, format!("/v1/files/{}", f.id));
+}
+
+/// The library already holds the bytes: one request, nothing sent to storage, no poll.
+#[tokio::test]
+async fn files_upload_deduplicated() {
+    let api = Server::fixture("file_create_duplicate").await;
+    let f = api
+        .client()
+        .build()
+        .unwrap()
+        .files()
+        .upload_with(
+            "fox.png",
+            "image/png",
+            &b"test"[..],
+            FileUploadOptions::library()
+                .folder("characters/fox")
+                .tags(["reference"]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(api.count(), 1);
+    assert_eq!(api.call(0).method, "POST");
+    assert_eq!(f.id, "file_01MAB3PDGVF13BC6QRF30W7B7G");
+    assert_eq!(f.status, "ready");
+    assert!(f.upload.is_none());
+
+    // Deduplicated onto a file that is still being checked: no PUT, the usual wait.
+    let mut pending = fixture_body("file_create_duplicate");
+    pending["status"] = json!("pending");
+    let api = Server::start(move |r, _| {
+        if r.method == "POST" {
+            Reply::json(200, &pending)
+        } else {
+            Reply::fixture("file_create_duplicate")
+        }
+    })
+    .await;
+    let f = api
+        .client()
+        .build()
+        .unwrap()
+        .files()
+        .upload_with(
+            "fox.png",
+            "image/png",
+            &b"test"[..],
+            FileUploadOptions::library(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(f.status, "ready");
+    assert_eq!(api.count(), 2);
+    assert_eq!(api.call(1).method, "GET");
+}
+
+#[tokio::test]
+async fn files_list_and_pagination() {
+    let api = Server::start(|r, _| {
+        if r.query("cursor").is_none() {
+            return Reply::fixture("file_list");
+        }
+        let mut last = fixture_body("file_list");
+        last["data"].as_array_mut().unwrap().truncate(1);
+        last["data"][0]["id"] = json!("file_last");
+        last["next_cursor"] = Value::Null;
+        Reply::json(200, &last)
+    })
+    .await;
+    let c = api.client().build().unwrap();
+    let page = c
+        .files()
+        .list(&FileListParams {
+            limit: Some(2),
+            folder: Some(String::new()),
+            recursive: Some(true),
+            r#type: Some("image".into()),
+            tag: Some("reference".into()),
+            q: Some("fox".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let sent = api.call(0);
+    assert_eq!(
+        (sent.method.as_str(), sent.path.as_str()),
+        ("GET", "/v1/files")
+    );
+    assert_eq!(sent.query("limit"), Some("2"));
+    assert_eq!(sent.query("folder"), Some(""), "the top level is sent");
+    assert_eq!(sent.query("recursive"), Some("true"));
+    assert_eq!(sent.query("type"), Some("image"));
+    assert_eq!(sent.query("tag"), Some("reference"));
+    assert_eq!(sent.query("q"), Some("fox"));
+    assert_eq!(sent.query("cursor"), None);
+
+    assert_eq!(page.object, "list");
+    assert_eq!(
+        page.next_cursor.as_deref(),
+        Some("file_01MAB3PE2KEQ8A6T0V4N9C5XRD")
+    );
+    assert_eq!(
+        page.meta().request_id.as_deref(),
+        Some("req_01M9T0SYNTHETIC0000000L03")
+    );
+    let (fox, run) = (&page.data[0], &page.data[1]);
+    assert_eq!(fox.purpose.as_deref(), Some("library"));
+    assert_eq!(fox.folder.as_deref(), Some("characters/fox"));
+    assert_eq!(fox.tags, ["reference"]);
+    assert_eq!(
+        fox.sha256.as_deref(),
+        Some("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")
+    );
+    assert_eq!(fox.expires_at, None);
+    let media = fox.media.as_ref().unwrap();
+    assert_eq!((media.width, media.height), (Some(8), Some(8)));
+    assert_eq!((media.duration_seconds, media.fps), (None, None));
+    assert_eq!(run.folder.as_deref(), Some(""));
+    assert!(run.tags.is_empty());
+    let media = run.media.as_ref().unwrap();
+    assert_eq!((media.duration_seconds, media.fps), (Some(4.0), Some(24.0)));
+
+    // Without a folder the filter is left out: every folder.
+    let mut all = c.files().list_all(FileListParams {
+        limit: Some(2),
+        ..Default::default()
+    });
+    let mut ids = Vec::new();
+    while let Some(f) = all.next().await {
+        ids.push(f.unwrap().id);
+    }
+    assert_eq!(
+        ids,
+        [
+            "file_01MAB3PDGVF13BC6QRF30W7B7G",
+            "file_01MAB3PE2KEQ8A6T0V4N9C5XRD",
+            "file_last"
+        ]
+    );
+    assert_eq!(api.count(), 3);
+    assert_eq!(api.call(1).query("folder"), None);
+    assert_eq!(api.call(1).query("cursor"), None);
+    let second = api.call(2);
+    assert_eq!(
+        second.query("cursor"),
+        Some("file_01MAB3PE2KEQ8A6T0V4N9C5XRD")
+    );
+    assert_eq!(second.query("limit"), Some("2"));
+}
+
+#[tokio::test]
+async fn files_update_delete_usage() {
+    let api = Server::start(|r, _| match (r.method.as_str(), r.path.as_str()) {
+        ("PATCH", _) => Reply::fixture("file_update"),
+        ("DELETE", _) => Reply::fixture("file_delete"),
+        (_, "/v1/files/usage") => Reply::fixture("file_usage"),
+        _ => Reply::status(500),
+    })
+    .await;
+    let c = api.client().build().unwrap();
+    let id = "file_01MAB3PDGVF13BC6QRF30W7B7G";
+
+    let f = c
+        .files()
+        .update(
+            id,
+            FileUpdateParams {
+                filename: Some("fox-front.png".into()),
+                folder: Some("characters/approved".into()),
+                tags: Some(vec!["reference".into(), "approved".into()]),
+            },
+        )
+        .await
+        .unwrap();
+    let sent = api.call(0);
+    assert_eq!(
+        (sent.method.as_str(), sent.path.as_str()),
+        ("PATCH", format!("/v1/files/{id}").as_str())
+    );
+    assert_eq!(sent.json(), fixture("file_update")["request"]["body"]);
+    assert_eq!(sent.header("content-type"), "application/json");
+    assert_eq!(f.filename, "fox-front.png");
+    assert_eq!(f.tags, ["reference", "approved"]);
+
+    // Only the members that were set are sent; the top level and "no tags" are sendable.
+    let only_name = FileUpdateParams {
+        filename: Some("a.png".into()),
+        ..Default::default()
+    };
+    c.files().update(id, only_name).await.unwrap();
+    assert_eq!(api.call(1).json(), json!({"filename": "a.png"}));
+    let cleared = FileUpdateParams {
+        folder: Some(String::new()),
+        tags: Some(Vec::new()),
+        ..Default::default()
+    };
+    c.files().update(id, cleared).await.unwrap();
+    assert_eq!(api.call(2).json(), json!({"folder": "", "tags": []}));
+
+    let d = c.files().delete(id).await.unwrap();
+    assert_eq!(
+        (d.id.as_str(), d.object.as_str(), d.deleted),
+        (id, "file.deleted", true)
+    );
+    let sent = api.call(3);
+    assert_eq!(
+        (sent.method.as_str(), sent.path.as_str()),
+        ("DELETE", format!("/v1/files/{id}").as_str())
+    );
+
+    let u = c.files().usage().await.unwrap();
+    assert_eq!(api.call(4).path, "/v1/files/usage");
+    assert_eq!(u.object, "file.usage");
+    assert_eq!(
+        (u.bytes_used, u.bytes_limit, u.files),
+        (1048644, 1073741824, 2)
+    );
+    assert_eq!(u.folders.len(), 2);
+    assert_eq!(
+        (
+            u.folders[0].path.as_str(),
+            u.folders[0].files,
+            u.folders[0].bytes
+        ),
+        ("", 1, 1048576)
+    );
+    assert_eq!(
+        (u.folders[1].path.as_str(), u.folders[1].bytes),
+        ("characters/fox", 68)
+    );
+    assert_eq!(
+        (u.enabled, u.enabled_at, u.eligible),
+        (true, Some(1797816000), true)
+    );
+    assert_eq!(
+        (u.min_paid.as_str(), u.paid.as_str()),
+        ("10.0000", "25.0000")
+    );
+}
+
+#[tokio::test]
+async fn files_enable_opens_the_library() {
+    let api = Server::fixture("file_enable").await;
+    let u = api
+        .client()
+        .build()
+        .unwrap()
+        .files()
+        .enable()
+        .await
+        .unwrap();
+    let sent = api.call(0);
+    assert_eq!(
+        (sent.method.as_str(), sent.path.as_str()),
+        ("POST", "/v1/files/enable")
+    );
+    assert_eq!(u.object, "file.usage");
+    assert_eq!(
+        (u.enabled, u.enabled_at, u.eligible, u.files),
+        (true, Some(1797816000), true, 0)
+    );
+    assert_eq!(
+        (u.min_paid.as_str(), u.paid.as_str()),
+        ("10.0000", "25.0000")
+    );
+    assert!(u.meta().request_id.is_some());
+}
+
+#[tokio::test]
+async fn file_content_follows_the_redirect_without_the_key() {
+    let storage = Server::start(|_, _| {
+        Reply {
+            status: 200,
+            body: b"\x89PNG....".to_vec(),
+            ..Reply::default()
+        }
+        .header("Content-Type", "image/png")
+    })
+    .await;
+    // The recorded redirect, pointed at the local storage: same path and signed query.
+    let recorded = Reply::fixture("file_content");
+    let location = recorded
+        .fixture_header("Location")
+        .replace("https://storage.vber.ai", &storage.url);
+    let api = Server::start(move |_, _| recorded.clone().header("Location", &location)).await;
+    let c = api.client().header("X-Secret", "s").build().unwrap();
+    let id = "file_01MAB3PDGVF13BC6QRF30W7B7G";
+
+    let content = c.files().download_content(id).await.unwrap();
+    assert_eq!(content.content_type(), Some("image/png"));
+    assert_eq!(content.bytes().await.unwrap().as_ref(), b"\x89PNG....");
+    let asked = api.call(0);
+    assert_eq!(
+        (asked.method.as_str(), asked.path.as_str()),
+        ("GET", format!("/v1/files/{id}/content").as_str())
+    );
+    assert_eq!(asked.header("authorization"), format!("Bearer {TEST_KEY}"));
+    assert_eq!(asked.header("x-secret"), "s");
+    assert_eq!(storage.count(), 1);
+    let got = storage.call(0);
+    assert!(got.path.starts_with("/library/"), "{}", got.path);
+    assert_eq!(got.query("X-Amz-Expires"), Some("300"));
+    assert_eq!(got.header("authorization"), "");
+    assert_eq!(got.header("x-secret"), "");
+    assert_eq!(got.header("idempotency-key"), "");
+
+    // To a file, like the video content download.
+    let path = std::env::temp_dir().join(format!("vber-sdk-test-{}.png", std::process::id()));
+    let n = c
+        .files()
+        .download_content(id)
+        .await
+        .unwrap()
+        .save(&path)
+        .await
+        .unwrap();
+    assert_eq!(n, 8);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[tokio::test]
+async fn file_content_without_a_redirect() {
+    let api = Server::start(|r, _| {
+        if r.path.contains("file_gone") {
+            Reply::fixture("error_404_task")
+        } else {
+            Reply::json(200, &json!({}))
+        }
+    })
+    .await;
+    let c = api.client().build().unwrap();
+    let err = c.files().download_content("file_gone").await.unwrap_err();
+    assert!(err.is(ErrorKind::NotFound), "{err:?}");
+    let e = err.api().unwrap();
+    assert_eq!(
+        (e.status, e.message.as_str()),
+        (404, "no content for this file")
+    );
+    assert!(e.request_id.is_some(), "the API's request id is kept");
+
+    let err = c.files().download_content("file_1").await.unwrap_err();
+    assert!(err.api().is_none(), "{err:?}");
+    assert!(
+        err.to_string()
+            .contains("expected a redirect to the file, got HTTP 200"),
+        "{err}"
+    );
+
+    // A storage host that has lost the object answers for itself, not as "no content".
+    let storage = Server::start(|_, _| Reply::status(404)).await;
+    let target = format!("{}/library/x", storage.url);
+    let api = Server::start(move |_, _| Reply::status(302).header("Location", &target)).await;
+    let err = api
+        .client()
+        .build()
+        .unwrap()
+        .files()
+        .download_content("file_1")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.api().unwrap().message,
+        format!(
+            "could not download the file: HTTP 404 from {}",
+            storage.url.trim_start_matches("http://")
+        )
+    );
+}
+
 #[tokio::test]
 async fn chat_tool_round_trip() {
     let s = Server::start(|_, i| {
@@ -1218,4 +1713,32 @@ async fn upload_errors_keep_the_storage_body_out() {
         )
     );
     assert!(!err.to_string().contains("quarantine"), "{err}");
+}
+
+#[tokio::test]
+async fn result_downloads_follow_at_most_five_redirects() {
+    let cdn = Server::start(|r, _| {
+        let n: u32 = r.path.trim_start_matches("/hop/").parse().unwrap_or(0);
+        if n > 0 {
+            Reply::status(302).header("Location", &format!("/hop/{}", n - 1))
+        } else {
+            Reply {
+                status: 200,
+                body: b"file".to_vec(),
+                ..Reply::default()
+            }
+        }
+    })
+    .await;
+    let c = cdn.client().max_retries(0).build().unwrap();
+    let mut task = Task::new("task_1", TaskStatus::Succeeded);
+    task.output = Some(obj(json!({"video_url": format!("{}/hop/5", cdn.url)})));
+    let ok = c.tasks().download(&task, 0).await.unwrap();
+    assert_eq!(ok.bytes().await.unwrap().as_ref(), b"file");
+    task.output = Some(obj(json!({"video_url": format!("{}/hop/6", cdn.url)})));
+    let err = c.tasks().download(&task, 0).await.unwrap_err().to_string();
+    assert!(
+        err.contains("too many redirects downloading the file from 127.0.0.1:"),
+        "{err}"
+    );
 }

@@ -202,6 +202,18 @@ test('speech returns the bytes with the X-Cost charge; transcription posts multi
   assert.equal(f.calls[1].form.get('language'), 'en');
 });
 
+test('a model being retired carries retires_at and replacement', async () => {
+  const f = mockFetch((req, i) => respond(fixture(i === 0 ? 'model_deprecated' : 'model_retrieve')));
+  const c = client(f);
+  const m = await c.models.retrieve('seedance-1-0-pro-fast');
+  assert.equal(m.status, 'deprecated');
+  assert.equal(m.retires_at, 1799625600);
+  assert.equal(m.replacement, 'seedance-2-5');
+  const active = await c.models.retrieve('seedance-1-0-pro-fast');
+  assert.equal(active.retires_at, undefined);
+  assert.equal(active.replacement, undefined);
+});
+
 test('models.retrieve and account.retrieve', async () => {
   const f = mockFetch((req) => respond(fixture(req.url.pathname === '/v1/account' ? 'account' : 'model_retrieve')));
   const c = client(f);
@@ -371,6 +383,44 @@ test('a failed download from the CDN names the status and the host, never the st
   assert.equal(denied.message, `could not download the file: HTTP 403 from ${host}`);
 });
 
+test('result downloads follow at most five redirects, never from https to http', async () => {
+  const hops = (start) =>
+    mockFetch((req) => {
+      assert.equal(req.init.redirect, 'manual');
+      const n = Number(req.url.searchParams.get('n'));
+      if (n > 0) return new Response(null, { status: 302, headers: { location: `/r?n=${n - 1}&sig=secret` } });
+      return new Response(new Uint8Array([7]), { status: 200 });
+    });
+  const task = (url) => ({ id: 't', status: 'succeeded', output: { video_url: url } });
+  const five = hops();
+  assert.equal((await (await client(five).tasks.download(task('https://CDN.Example/r?n=5'))).bytes()).length, 1);
+  assert.equal(five.calls.length, 6);
+  assert.equal(five.calls[5].url.toString(), 'https://cdn.example/r?n=0&sig=secret');
+  const six = await client(hops()).tasks.download(task('https://cdn.example/r?n=6')).catch((e) => e);
+  assert.equal(six.message, 'too many redirects downloading the file from cdn.example');
+
+  const down = mockFetch(() => new Response(null, { status: 302, headers: { location: 'http://cdn.example:8080/o.mp4?sig=secret' } }));
+  const err = await client(down).tasks.download(task('https://cdn.example/o.mp4')).catch((e) => e);
+  assert.equal(err.message, 'refusing a redirect from https to http downloading the file from cdn.example');
+  assert.equal(down.calls.length, 1, 'a refused redirect is neither followed nor retried');
+  const up = mockFetch((req) =>
+    req.url.protocol === 'http:' ? new Response(null, { status: 302, headers: { location: 'https://cdn.example/o.mp4' } }) : new Response(new Uint8Array([1]), { status: 200 }),
+  );
+  assert.equal((await (await client(up).tasks.download(task('http://cdn.example/o.mp4'))).bytes()).length, 1);
+
+  // In a web page the browser hides the Location (an opaque redirect) and follows them itself.
+  const page = mockFetch((req) => {
+    if (req.init.redirect === 'follow') return new Response(new Uint8Array([1, 2]), { status: 200 });
+    const res = new Response(null, { status: 200 });
+    Object.defineProperty(res, 'ok', { value: false });
+    Object.defineProperty(res, 'status', { value: 0 });
+    Object.defineProperty(res, 'type', { value: 'opaqueredirect' });
+    return res;
+  });
+  assert.equal((await (await client(page).tasks.download(task('https://cdn.example/o.mp4'))).bytes()).length, 2);
+  assert.deepEqual(page.calls.map((c) => c.init.redirect), ['manual', 'follow']);
+});
+
 test('outputUrls orders the main artefact first', () => {
   const urls = outputUrls({ output: { thumbnail_url: 'https://c/t.jpg', video_url: 'https://c/v.mp4', image_urls: ['https://c/1.png', 'https://c/2.png'], seed: 7 } });
   assert.deepEqual(urls, ['https://c/1.png', 'https://c/2.png', 'https://c/v.mp4', 'https://c/t.jpg']);
@@ -450,6 +500,153 @@ test('a failed upload to storage names only the status and host', async () => {
   assert.equal(err.message, `could not upload the file: HTTP 403 to ${new URL(created.upload.url).host}`);
   assert.ok(!String(err.stack).includes('private-bucket'));
   assert.equal(err.body, undefined);
+});
+
+test('files.list sends the filters, types library files and pages through next_cursor', async () => {
+  const first = fixture('file_list');
+  const f = mockFetch((req) => {
+    if (!req.url.searchParams.get('cursor')) return respond(first);
+    return respond(first, { body: { ...first.response.body, next_cursor: null, data: [first.response.body.data[0]] } });
+  });
+  const page = await client(f).files.list({ limit: 2, folder: '', recursive: true, type: 'image', tag: 'reference', q: 'fox' });
+  const q = f.calls[0].url.searchParams;
+  assert.equal(f.calls[0].method, 'GET');
+  assert.equal(f.calls[0].url.pathname, '/v1/files');
+  assert.deepEqual([q.get('limit'), q.get('folder'), q.get('recursive'), q.get('type'), q.get('tag'), q.get('q')], ['2', '', 'true', 'image', 'reference', 'fox']);
+  const fox = page.data[0];
+  assert.equal(fox.purpose, 'library');
+  assert.equal(fox.expires_at, null);
+  assert.equal(fox.folder, 'characters/fox');
+  assert.deepEqual(fox.tags, ['reference']);
+  assert.match(fox.sha256, /^[0-9a-f]{64}$/);
+  assert.equal(fox.media.width, 8);
+  assert.equal(page.data[1].media.duration_seconds, 4);
+  const all = [];
+  for await (const file of page) all.push(file.id);
+  assert.equal(all.length, 3);
+  assert.equal(f.calls[1].url.searchParams.get('cursor'), first.response.body.next_cursor);
+  assert.equal(f.calls[1].url.searchParams.get('folder'), '');
+  assert.equal(page._meta.requestId, first.response.headers['X-Request-Id']);
+});
+
+test('files.update, delete and usage', async () => {
+  const f = mockFetch((req) => {
+    if (req.method === 'PATCH') return respond(fixture('file_update'));
+    if (req.method === 'DELETE') return respond(fixture('file_delete'));
+    return respond(fixture('file_usage'));
+  });
+  const c = client(f);
+  const id = fixture('file_update').response.body.id;
+  const moved = await c.files.update(id, { folder: '', tags: [] });
+  assert.equal(f.calls[0].url.pathname, `/v1/files/${id}`);
+  assert.deepEqual(f.calls[0].json, { folder: '', tags: [] });
+  assert.equal(moved.filename, 'fox-front.png');
+  const gone = await c.files.delete(id);
+  assert.equal(f.calls[1].url.pathname, `/v1/files/${id}`);
+  assert.deepEqual([gone.object, gone.deleted], ['file.deleted', true]);
+  const usage = await c.files.usage();
+  assert.equal(f.calls[2].url.pathname, '/v1/files/usage');
+  assert.ok(usage.bytes_used < usage.bytes_limit);
+  assert.deepEqual(usage.folders[1], { path: 'characters/fox', files: 1, bytes: 68 });
+  assert.deepEqual(
+    [usage.enabled, usage.enabled_at, usage.min_paid, usage.paid, usage.eligible],
+    [true, 1797816000, '10.0000', '25.0000', true],
+  );
+});
+
+test('files.enable opens the library; it is refused until enough was paid, and upload never opens it', async () => {
+  const f = mockFetch(() => respond(fixture('file_enable')));
+  const opened = await client(f).files.enable();
+  assert.deepEqual([f.calls[0].init.method, f.calls[0].url.pathname, f.calls[0].init.body ?? null], ['POST', '/v1/files/enable', null]);
+  assert.deepEqual([opened.object, opened.enabled, opened.enabled_at, opened.eligible], ['file.usage', true, 1797816000, true]);
+  assert.equal(typeof opened.min_paid, 'string');
+  assert.equal(opened._meta.requestId, fixture('file_enable').response.headers['X-Request-Id']);
+
+  const refused = mockFetch(() => respond(fixture('error_400_library_not_eligible')));
+  await assert.rejects(
+    client(refused).files.enable(),
+    (e) => e instanceof BadRequestError && e.code === 'invalid_parameter' && e.param === undefined && /\$10\.0000 in total/.test(e.message),
+  );
+
+  // Opening the library is the account owner's act: a refused upload stays refused.
+  const closed = mockFetch(() => respond(fixture('error_400_library_not_open')));
+  await assert.rejects(
+    client(closed).files.upload(new Uint8Array([1]), { filename: 'fox.png', contentType: 'image/png', purpose: 'library' }),
+    (e) => e instanceof BadRequestError && e.param === 'purpose',
+  );
+  assert.equal(closed.calls.length, 1);
+  assert.equal(closed.calls[0].url.pathname, '/v1/files');
+});
+
+test('files.downloadContent follows the redirect itself, without the key', async () => {
+  const redirect = fixture('file_content');
+  const f = mockFetch((req) =>
+    req.url.pathname.endsWith('/content') ? respond(redirect) : new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'image/png' } }),
+  );
+  const c = new Vber({ apiKey: KEY, baseURL: 'http://api.test', fetch: f, maxRetries: 0, defaultHeaders: { 'x-team': 'a' } });
+  const got = await c.files.downloadContent('file_1');
+  assert.equal(f.calls[0].init.redirect, 'manual');
+  assert.equal(f.calls[0].url.pathname, '/v1/files/file_1/content');
+  assert.equal(f.calls[0].headers.authorization, `Bearer ${KEY}`);
+  assert.equal(f.calls[1].url.toString(), redirect.response.headers.Location);
+  assert.equal(f.calls[1].headers.authorization, undefined);
+  assert.equal(f.calls[1].headers['x-team'], undefined);
+  assert.equal((await got.bytes()).length, 3);
+  const none = mockFetch(() => new Response(null, { status: 404 }));
+  await assert.rejects(client(none).files.downloadContent('file_1'), NotFoundError);
+});
+
+test('files.upload to the library sends purpose, folder, tags and the SHA-256, then PUTs without the key', async () => {
+  const created = fixture('file_create_library').response.body;
+  const f = mockFetch((req) => {
+    if (req.url.toString() === created.upload.url) return new Response(null, { status: 200 });
+    if (req.method === 'POST') return respond(fixture('file_create_library'));
+    return respond({ status: 200, headers: {}, body: { ...created, upload: undefined, status: 'ready', url: 'http://api.test/v1/files/' + created.id } });
+  });
+  const file = await client(f).files.upload(new TextEncoder().encode('test'), {
+    filename: 'fox.png',
+    contentType: 'image/png',
+    purpose: 'library',
+    folder: 'characters/fox',
+    tags: ['reference'],
+  });
+  assert.deepEqual(f.calls[0].json, {
+    filename: 'fox.png',
+    content_type: 'image/png',
+    size: 4,
+    sha256: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+    purpose: 'library',
+    folder: 'characters/fox',
+    tags: ['reference'],
+  });
+  assert.equal(f.calls[1].method, 'PUT');
+  assert.equal(f.calls[1].headers.authorization, undefined);
+  assert.equal(file.status, 'ready');
+  assert.equal(file.expires_at, null);
+});
+
+test('files.upload sends nothing when the library already holds the bytes', async () => {
+  const f = mockFetch(() => respond(fixture('file_create_duplicate')));
+  const file = await client(f).files.upload(new TextEncoder().encode('test'), { filename: 'fox.png', contentType: 'image/png', purpose: 'library' });
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].method, 'POST');
+  assert.equal(file.status, 'ready');
+  assert.equal(file.upload, undefined);
+  // A one-off input without upload instructions stays an error.
+  await assert.rejects(client(f).files.upload(new Uint8Array([1]), { filename: 'x.png', contentType: 'image/png' }), /no upload instructions/);
+});
+
+test('a one-off upload sends no library members; a full library is a 400 on size', async () => {
+  const created = fixture('file_create').response.body;
+  const f = mockFetch((req) => (req.method === 'POST' ? respond(fixture('file_create')) : new Response(null, { status: 200 })));
+  await client(f).files.upload(new Uint8Array([1]), { filename: 'fox.png', contentType: 'image/png', waitReady: false });
+  assert.deepEqual(Object.keys(f.calls[0].json).sort(), ['content_type', 'filename', 'sha256', 'size']);
+  assert.equal(f.calls[1].url.toString(), created.upload.url);
+  const full = mockFetch(() => respond(fixture('error_400_library_full')));
+  await assert.rejects(
+    client(full).files.create({ filename: 'big.mp4', content_type: 'video/mp4', size: 209715200, sha256: 'a'.repeat(64), purpose: 'library' }),
+    (e) => e instanceof BadRequestError && e.param === 'size',
+  );
 });
 
 test('path parameters are encoded and required', async () => {

@@ -1,0 +1,39 @@
+{
+  "note": "A library upload before the account opened its library; shape from the OpenAPI contract.",
+  "synthetic": true,
+  "request": {
+    "method": "POST",
+    "path": "/v1/files",
+    "body": {
+      "filename": "fox.png",
+      "content_type": "image/png",
+      "size": 68,
+      "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "purpose": "library",
+      "folder": "characters/fox",
+      "tags": [
+        "reference"
+      ]
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Ratelimit-Limit": "3000",
+      "X-Ratelimit-Remaining": "2980",
+      "X-Ratelimit-Reset": "1",
+      "X-Request-Id": "req_01M9T0SYNTHETIC0000000L10"
+    },
+    "body": {
+      "error": {
+        "type": "invalid_request_error",
+        "code": "invalid_parameter",
+        "message": "The asset library is not open for this account. Open it first: in the console under Library, or with POST /v1/files/enable.",
+        "param": "purpose",
+        "request_id": "req_01M9T0SYNTHETIC0000000L10"
+      }
+    }
+  }
+}

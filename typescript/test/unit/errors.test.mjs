@@ -9,6 +9,8 @@ const client = (fetch) => new sdk.Vber({ apiKey: KEY, baseURL: 'http://api.test'
 const cases = [
   ['error_401', sdk.AuthenticationError, 401, 'authentication_error', 'invalid_api_key'],
   ['error_404_model', sdk.NotFoundError, 404, 'not_found_error', 'model_not_found'],
+  ['error_404_model_retired', sdk.ModelRetiredError, 404, 'not_found_error', 'model_retired'],
+  ['error_404_model_retired_no_replacement', sdk.ModelRetiredError, 404, 'not_found_error', 'model_retired'],
   ['error_404_task', sdk.NotFoundError, 404, 'not_found_error', 'resource_not_found'],
   ['error_400', sdk.BadRequestError, 400, 'invalid_request_error', 'invalid_parameter'],
   ['error_402_max_cost', sdk.MaxCostExceededError, 402, 'billing_error', 'max_cost_exceeded'],
@@ -62,6 +64,7 @@ test('every code of the contract error catalogue maps to its row’s class', () 
     input_unprocessable: sdk.InputUnprocessableError,
     task_not_cancellable: sdk.TaskNotCancellableError,
     queue_full: sdk.QueueFullError,
+    model_retired: sdk.ModelRetiredError,
   };
   let n = 0;
   for (const row of spec['x-error-catalog']) {
@@ -76,7 +79,31 @@ test('every code of the contract error catalogue maps to its row’s class', () 
       n++;
     }
   }
-  assert.equal(n, 29, 'the error table has 29 codes');
+  assert.equal(n, 30, 'the error table has 30 codes');
+});
+
+test('model_retired is a NotFoundError with when it was retired and what replaces it; never retried', async () => {
+  for (const [name, replacement] of [
+    ['error_404_model_retired', 'seedance-2-5'],
+    ['error_404_model_retired_no_replacement', null],
+  ]) {
+    const f = mockFetch(() => respond(fixture(name)));
+    const c = new sdk.Vber({ apiKey: KEY, baseURL: 'http://api.test', fetch: f, maxRetries: 2 });
+    await assert.rejects(c.tasks.create({ model: 'seedance-1-0-pro-fast', input: {} }), (e) => {
+      assert.ok(e instanceof sdk.ModelRetiredError && e instanceof sdk.NotFoundError);
+      assert.equal(e.retiredAt, 1799625600);
+      assert.equal(e.replacement, replacement);
+      assert.deepEqual(e.details, { retired_at: 1799625600, replacement });
+      assert.match(e.message, /was retired on 2027-01-11/);
+      return true;
+    });
+    assert.equal(f.calls.length, 1, 'a 404 is not retried');
+  }
+  // A body without details (an older gateway) still maps to the class, with nothing to read.
+  const bare = sdk.makeAPIError(404, { error: { type: 'not_found_error', code: 'model_retired', message: 'm' } });
+  assert.ok(bare instanceof sdk.ModelRetiredError);
+  assert.equal(bare.retiredAt, undefined);
+  assert.equal(bare.replacement, null);
 });
 
 test('an unknown code falls back to the HTTP status, then APIError', () => {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -69,7 +70,11 @@ vber models list --task-type image-to-video --json`,
 					}
 				}
 				if m.Status == "deprecated" {
-					name += " " + st.Dim("deprecated")
+					mark := "deprecated"
+					if m.RetiresAt > 0 {
+						mark += " " + ui.GlyphDot + " retires " + retiresAt(m.RetiresAt, false)
+					}
+					name += " " + st.Dim(mark)
 				}
 				amount, unit := fromPrice(st, m.Pricing)
 				t.Add(m.ID, m.Modality, amount, unit, name)
@@ -159,6 +164,10 @@ func (a *App) renderModel(m *api.ModelDetail) error {
 	kv.Add("Tasks", strings.Join(m.TaskTypes, ", "))
 	kv.Add("Developer", a.text(m.Vendor))
 	kv.Add("Tags", strings.Join(m.Tags, ", "))
+	if m.RetiresAt > 0 {
+		kv.Add("Retires", retiresAt(m.RetiresAt, true))
+	}
+	kv.Add("Replacement", a.text(m.Replacement))
 	if err := kv.Render(w, st, "  "); err != nil {
 		return err
 	}
@@ -211,6 +220,28 @@ func (a *App) renderModel(m *api.ModelDetail) error {
 	}
 	fmt.Fprintln(w)
 	return nil
+}
+
+// retiresAt formats a model's end time in UTC: the date, or the date and time.
+func retiresAt(unix int64, withTime bool) string {
+	t := time.Unix(unix, 0).UTC()
+	if withTime {
+		return t.Format("2006-01-02 15:04 UTC")
+	}
+	return t.Format("2006-01-02")
+}
+
+// warnRetiring prints one stderr line before a model with an end time is run or priced. The detail
+// was fetched for the command anyway; --json and --quiet stay silent.
+func (a *App) warnRetiring(m *api.ModelDetail) {
+	if m.RetiresAt <= 0 || a.opts.quiet || a.jsonOut() {
+		return
+	}
+	msg := ui.Sanitize(m.ID) + " retires on " + retiresAt(m.RetiresAt, true)
+	if m.Replacement != "" {
+		msg += "; move to " + ui.Sanitize(m.Replacement)
+	}
+	a.warn("%s", msg)
 }
 
 func (a *App) paramTable(params []schema.Param, m *api.ModelDetail) *ui.Table {

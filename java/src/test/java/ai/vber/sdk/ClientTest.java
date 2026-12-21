@@ -24,6 +24,7 @@ import ai.vber.sdk.errors.TaskNotCancellableException;
 import ai.vber.sdk.errors.VberException;
 import ai.vber.sdk.models.Account;
 import ai.vber.sdk.models.ChatCompletion;
+import ai.vber.sdk.models.ModelDetail;
 import ai.vber.sdk.models.ModelList;
 import ai.vber.sdk.params.ChatCompletionParams;
 import ai.vber.sdk.params.ModelListParams;
@@ -49,6 +50,21 @@ class ClientTest {
     }
 
     @Test
+    void retiringModel() {
+        try (Server s = new Server((r, i) -> Reply.of(i == 0 ? "model_deprecated" : "model_retrieve"))) {
+            VberClient c = VberClient.builder().anonymous().baseUrl(s.url()).build();
+            ModelDetail m = c.models().retrieve("seedance-1-0-pro-fast");
+            assertEquals("deprecated", m.status());
+            assertEquals(Long.valueOf(1799625600L), m.retiresAt());
+            assertEquals("seedance-2-5", m.replacement());
+            // Both are absent for a model that is not being retired.
+            m = c.models().retrieve("seedance-1-0-pro-fast");
+            assertNull(m.retiresAt());
+            assertNull(m.replacement());
+        }
+    }
+
+    @Test
     void anonymousCatalogue() {
         try (Server s = new Server((r, i) -> Reply.of("models_list"))) {
             VberClient c = VberClient.builder().anonymous().baseUrl(s.url()).build();
@@ -65,7 +81,7 @@ class ClientTest {
             Account a = Support.client(s, new ArrayList<>(), b -> b.header("X-Trace", "abc")).account().retrieve();
             Support.Req r = s.call(0);
             assertEquals("Bearer " + Support.KEY, r.header("Authorization"));
-            assertTrue(r.header("User-Agent").startsWith("vber-sdk-java/0.1.5"));
+            assertTrue(r.header("User-Agent").startsWith("vber-sdk-java/0.1.6"));
             assertEquals("abc", r.header("X-Trace"));
             assertNull(r.header("Idempotency-Key"));
             assertEquals("account", a.object());

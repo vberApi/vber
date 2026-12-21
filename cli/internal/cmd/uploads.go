@@ -145,7 +145,7 @@ func (a *App) cachedUpload(ctx context.Context, client *api.Client, key string, 
 		}
 		return nil, false, err
 	}
-	if f.Status != "ready" || f.URL == nil || *f.URL == "" || f.Size != lf.Size || f.ExpiresAt < floor {
+	if f.Status != "ready" || f.URL == nil || *f.URL == "" || f.Size != lf.Size || (f.ExpiresAt != nil && *f.ExpiresAt < floor) {
 		a.updateUploadCache(key, nil)
 		return nil, false, nil
 	}

@@ -1,0 +1,51 @@
+{
+  "note": "The library already holds these bytes: the existing file, without `upload`; shape from the OpenAPI contract.",
+  "synthetic": true,
+  "request": {
+    "method": "POST",
+    "path": "/v1/files",
+    "body": {
+      "filename": "fox.png",
+      "content_type": "image/png",
+      "size": 68,
+      "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "purpose": "library",
+      "folder": "characters/fox",
+      "tags": [
+        "reference"
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Cache-Control": "private, no-store",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Ratelimit-Limit": "3000",
+      "X-Ratelimit-Remaining": "2988",
+      "X-Ratelimit-Reset": "1",
+      "X-Request-Id": "req_01M9T0SYNTHETIC0000000L02"
+    },
+    "body": {
+      "id": "file_01MAB3PDGVF13BC6QRF30W7B7G",
+      "object": "file",
+      "filename": "fox.png",
+      "content_type": "image/png",
+      "size": 68,
+      "status": "ready",
+      "url": "https://api.vber.ai/v1/files/file_01MAB3PDGVF13BC6QRF30W7B7G",
+      "created_at": 1797816792,
+      "expires_at": null,
+      "purpose": "library",
+      "folder": "characters/fox",
+      "tags": [
+        "reference"
+      ],
+      "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "media": {
+        "width": 8,
+        "height": 8
+      }
+    }
+  }
+}

@@ -46,8 +46,13 @@ func TestRecordedErrors(t *testing.T) {
 	}{
 		{"error_401", vber.ErrAuthentication, 401, "invalid_api_key"},
 		{"error_404_model", vber.ErrNotFound, 404, "model_not_found"},
+		{"error_404_model_retired", vber.ErrModelRetired, 404, "model_retired"},
+		{"error_404_model_retired_no_replacement", vber.ErrModelRetired, 404, "model_retired"},
 		{"error_404_task", vber.ErrNotFound, 404, "resource_not_found"},
 		{"error_400", vber.ErrBadRequest, 400, "invalid_parameter"},
+		{"error_400_library_full", vber.ErrBadRequest, 400, "invalid_parameter"},
+		{"error_400_library_not_open", vber.ErrBadRequest, 400, "invalid_parameter"},
+		{"error_400_library_not_eligible", vber.ErrBadRequest, 400, "invalid_parameter"},
 		{"error_402_max_cost", vber.ErrMaxCostExceeded, 402, "max_cost_exceeded"},
 		{"error_429", vber.ErrRateLimit, 429, "concurrency_limit_exceeded"},
 		{"error_429_queue_full", vber.ErrQueueFull, 429, "queue_full"},
@@ -71,12 +76,41 @@ func TestRecordedErrors(t *testing.T) {
 	}
 }
 
+func TestModelRetired(t *testing.T) {
+	needFixtures(t)
+	for name, replacement := range map[string]string{"error_404_model_retired": "seedance-2-5", "error_404_model_retired_no_replacement": ""} {
+		t.Run(name, func(t *testing.T) {
+			f := fixture(t, name)
+			s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) { write(w, f) })
+			_, err := newClient(t, s, vber.WithMaxRetries(2)).Tasks.New(ctx, vber.TaskCreateParams{Model: "seedance-1-0-pro-fast"})
+			var apiErr *vber.APIError
+			if !errors.As(err, &apiErr) || !errors.Is(err, vber.ErrModelRetired) || !errors.Is(err, vber.ErrNotFound) {
+				t.Fatalf("%T %v", err, err)
+			}
+			if s.count() != 1 {
+				t.Fatalf("a 404 is not retried: %d calls", s.count())
+			}
+			d := apiErr.Details
+			if d == nil || d.RetiredAt != 1799625600 {
+				t.Fatalf("details %+v", d)
+			}
+			if d.Replacement != replacement {
+				t.Fatalf("replacement %q, want %q", d.Replacement, replacement)
+			}
+		})
+	}
+	bare := vber.MakeAPIError(404, []byte(`{"error":{"type":"not_found_error","code":"model_retired","message":"m"}}`), nil)
+	if !errors.Is(bare, vber.ErrModelRetired) || bare.Details != nil {
+		t.Fatalf("without details: %+v", bare)
+	}
+}
+
 func TestEveryCatalogueCodeMaps(t *testing.T) {
 	byStatus := map[int]error{400: vber.ErrBadRequest, 401: vber.ErrAuthentication, 402: vber.ErrBilling, 403: vber.ErrPermissionDenied,
 		404: vber.ErrNotFound, 409: vber.ErrConflict, 422: vber.ErrUnprocessable, 429: vber.ErrRateLimit, 500: vber.ErrInternal,
 		502: vber.ErrGenerationFailed, 503: vber.ErrServiceUnavailable, 504: vber.ErrGatewayTimeout}
 	special := map[string]error{"max_cost_exceeded": vber.ErrMaxCostExceeded, "idempotency_key_reused": vber.ErrIdempotencyKeyReused, "content_rejected": vber.ErrContentRejected, "input_unprocessable": vber.ErrInputUnprocessable,
-		"task_not_cancellable": vber.ErrTaskNotCancellable, "queue_full": vber.ErrQueueFull}
+		"task_not_cancellable": vber.ErrTaskNotCancellable, "queue_full": vber.ErrQueueFull, "model_retired": vber.ErrModelRetired}
 	n := 0
 	for _, row := range loadSpec(t).Catalog {
 		for _, code := range row.Codes {
@@ -95,8 +129,8 @@ func TestEveryCatalogueCodeMaps(t *testing.T) {
 			n++
 		}
 	}
-	if n != 29 {
-		t.Fatalf("catalogue has %d codes, want 29", n)
+	if n != 30 {
+		t.Fatalf("catalogue has %d codes, want 30", n)
 	}
 	if e := vber.MakeAPIError(402, []byte(`{"error":{"code":"new","message":"x"}}`), nil); !errors.Is(e, vber.ErrBilling) {
 		t.Fatal("status fallback")
@@ -133,6 +167,8 @@ func TestModelsCoverSchemas(t *testing.T) {
 		"ConcurrencyNextTier": vber.ConcurrencyNextTier{}, "File": vber.File{}, "Video": vber.Video{}, "VideoList": vber.VideoList{},
 		"VideoDeleted": vber.VideoDeleted{}, "TaskEvent": vber.WebhookEvent{}, "ChatMessage": vber.ChatMessage{},
 		"TaskCreateRequest": vber.TaskCreateParams{}, "FileCreateRequest": vber.FileCreateParams{}, "VideoCreateRequest": vber.VideoCreateParams{},
+		"FileMedia": vber.FileMedia{}, "FileList": vber.FileList{}, "FileDeleted": vber.FileDeleted{}, "FileUsage": vber.FileUsage{},
+		"FileUpdateRequest": vber.FileUpdateParams{},
 	}
 	for schema, v := range models {
 		fields := map[string]bool{}

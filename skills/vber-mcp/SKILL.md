@@ -1,6 +1,6 @@
 ---
 name: vber-mcp
-description: Use the vber.ai MCP server (tools list_models, get_model, estimate_cost, generate_chat, generate_image, create_task, create_video_task, get_task, cancel_task, wait_task, list_tasks, upload_file, get_account, get_usage, get_approval, request_account_action) to generate text, images and videos for the user while confirming costs and handling spend approvals. Use whenever these tools are available or the user asks for media generation through vber.ai.
+description: Use the vber.ai MCP server (tools list_models, get_model, estimate_cost, generate_chat, generate_image, create_task, create_video_task, get_task, cancel_task, wait_task, list_tasks, upload_file, list_files, get_file_usage, create_file_upload, update_file, delete_file, get_account, get_usage, get_approval, request_account_action) to generate text, images and videos for the user while confirming costs and handling spend approvals. Use whenever these tools are available or the user asks for media generation through vber.ai.
 ---
 
 # vber.ai through MCP
@@ -66,6 +66,11 @@ floats. Treat each paid call as a purchase you make on the user's behalf.
 
 ## Reading results
 
+- Files the user will reuse: keep them in the asset library (`upload_file` with `library: true`, or
+  `create_file_upload` for a local file) and pass the file id (`file_…`) wherever a URL input is
+  taken. `get_file_usage` says whether the library is open and takes new files; opening it is the
+  user's own step in the console, under Library. `list_files`, `update_file` and `delete_file`
+  manage what it holds.
 - Successful generation results carry `cost` (the final charge). Tasks carry `cost_estimate` while
   running and `cost` when finished. With an agent key a call is bound to the amount the policy or
   the user accepted — its quote — so a task's `max_cost` shows that amount, even when you sent a
@@ -87,7 +92,11 @@ floats. Treat each paid call as a purchase you make on the user's behalf.
   which: `processing` is running and is charged only for what it produces; `queued` is back in the
   queue and can be canceled now; `succeeded` or `failed` has already finished and its `cost` is
   final; a task failed with `queue_timeout` never started and cost nothing; `content_rejected` →
-  tell the user, do not rephrase to get around it.
+  tell the user, do not rephrase to get around it; `model_retired` → the model was retired in the
+  last 90 days and nothing ran, do not retry: tell the user it was retired (`details.retired_at`,
+  Unix seconds), and switch to `details.replacement` only when they agree, after `get_model` and a
+  new quote for it (its input and price can differ); when it is `null`, ask which model to use
+  (`list_models`).
 
 ## Before you finish
 

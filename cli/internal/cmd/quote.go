@@ -57,6 +57,7 @@ vber quote <upscale-model-id> -p video_url=./clip.mp4 -p resolution=4k --json`,
 			if m.Endpoint == "/v1/audio/transcriptions" {
 				return usageHint("transcription models are priced from the uploaded audio", "use: vber run audio "+m.ID+" --file <audio> --dry-run")
 			}
+			a.warnRetiring(m)
 			sp := schema.Params(m.InputSchema)
 			files, err := findLocalFiles(sp, in)
 			if err != nil {

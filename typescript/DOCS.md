@@ -3,7 +3,7 @@ title: TypeScript SDK
 description: The official TypeScript and JavaScript client — Node 18+, Deno, Bun and edge runtimes.
 sdk: typescript
 package: '@vber.ai/sdk'
-version: 0.1.5
+version: 0.1.6
 install: npm install @vber.ai/sdk
 order: 1
 ---
@@ -271,6 +271,47 @@ const file = await client.files.upload(data, { filename, contentType });
 await client.tasks.run({ model: 'seedance-2-5', input: { prompt, image_url: file.url } });
 ```
 
+## Asset library
+
+Files uploaded with `purpose: "library"` stay in the account's asset library until you delete them
+(one-off inputs expire after a day). The library is deduplicated by SHA-256: uploading bytes it
+already holds returns the existing file and sends nothing. A library file is usable as an input by
+its id (`file_…`) wherever a URL is accepted. `list` filters by folder, type, tag and name; `update`
+renames, moves and re-tags; `delete` frees the space; `downloadContent` fetches the bytes; `usage`
+reports the quota (`bytes_used` of `bytes_limit`) with the folders.
+
+**The library is opened once.** Nothing can be added to the asset library before the account has
+opened it: in the console under Library, or with `client.files.enable()`. Opening is free and done once per
+account, and the platform may require the account to have paid a total amount first (`min_paid`;
+`"0.0000"` means there is no condition). `usage` says where the account stands: `enabled`, and
+while the library is not open `min_paid`, `paid` and `eligible` (whether opening it would succeed now).
+Before that amount is reached, opening fails with a `BadRequestError` (`invalid_parameter`) whose message
+names both amounts, and a library upload fails with `invalid_parameter` on `purpose`. `upload`
+never opens the library for you.
+
+```ts
+const library = await client.files.usage();
+if (!library.enabled) {
+  if (library.eligible) await client.files.enable(); // once per account, free
+  else console.log(`opens at ${library.min_paid} paid in total; ${library.paid} so far`);
+}
+```
+
+```ts
+const asset = await client.files.upload(data, {
+  filename,
+  contentType,
+  purpose: 'library',
+  folder: 'characters/fox',
+  tags: ['reference'],
+});
+await client.tasks.run({ model: 'seedance-2-5', input: { prompt, image_url: asset.id } });
+
+for await (const f of await client.files.list({ folder: 'characters', recursive: true })) console.log(f.id, f.filename);
+const usage = await client.files.usage();
+console.log(`${usage.bytes_used} of ${usage.bytes_limit} bytes`, usage.folders);
+```
+
 ## Account and models
 
 ```ts
@@ -284,6 +325,10 @@ const detail = await client.models.retrieve('seedance-2-5'); // input_schema, ou
 ```
 
 With a key the prices are your account's; with `apiKey: null` the public prices.
+
+A model being retired has `status` `"deprecated"` and keeps working. `retires_at` (Unix seconds; `undefined` when no
+end time is set) is when it stops: from then on it leaves the list and calls to it fail with
+`model_retired` for 90 days, then with `model_not_found`. `replacement` is the ID of the model to move to, when one is named.
 
 ## Compatibility surfaces
 
@@ -312,6 +357,7 @@ Every API error is an `APIError` with `status`, `type`, `code`, `message`, `para
 | `MaxCostExceededError` | 402 | `max_cost_exceeded` |
 | `PermissionDeniedError` | 403 | `account_suspended`, `ip_not_allowed`, `scope_not_allowed` |
 | `NotFoundError` | 404 | `model_not_found`, `resource_not_found` |
+| `ModelRetiredError` | 404 | `model_retired` |
 | `ConflictError` | 409 | `request_in_progress` |
 | `TaskNotCancellableError` | 409 | `task_not_cancellable` |
 | `IdempotencyKeyReusedError` | 422 | `idempotency_key_reused` |
@@ -345,6 +391,25 @@ try {
   } else if (e instanceof APIError) {
     console.error(e.code, e.message, e.requestId); // quote the request id to support
   } else throw e;
+}
+```
+
+A model that was on sale and was retired within the last 90 days answers `model_retired` instead of
+`model_not_found`. `ModelRetiredError` extends `NotFoundError`, so a handler for a missing model still catches it; it is
+never retried and nothing is charged. `retiredAt` is when the model was retired (Unix seconds) and `replacement`
+the ID of the model to use instead: `null` when none is named or it is no longer on sale. After 90 days the ID
+answers `model_not_found` like any unknown name. A replacement can take different input and has its own
+price: read its model detail before switching.
+
+```ts
+import { ModelRetiredError } from '@vber.ai/sdk';
+
+try {
+  await client.tasks.create({ model, input });
+} catch (e) {
+  if (!(e instanceof ModelRetiredError)) throw e;
+  // retiredAt is Unix seconds; replacement is null when no model is named
+  console.warn(`${model} was retired; switch to ${e.replacement ?? 'another model'}`);
 }
 ```
 

@@ -25,8 +25,8 @@ type Error struct {
 	Cost string `json:"-"`
 }
 
-// ErrorDetails is sent with concurrency_limit_exceeded and queue_full (the refusing pool) and with
-// spend_limit_exceeded (the refusing limit). It re-encodes exactly as the API sent it, so --json
+// ErrorDetails is sent with concurrency_limit_exceeded and queue_full (the refusing pool), with
+// spend_limit_exceeded (the refusing limit) and with model_retired (when, and what replaces it). It re-encodes exactly as the API sent it, so --json
 // error output never invents a zero or drops a field.
 type ErrorDetails struct {
 	// Limit and InUse: the refusing pool's limit and slots in use (the API key's own limit when that
@@ -45,6 +45,10 @@ type ErrorDetails struct {
 	SpendLimit string `json:"spend_limit,omitempty"`
 	Remaining  string `json:"remaining,omitempty"`
 	ResetsAt   int64  `json:"resets_at,omitempty"`
+	// model_retired: when the model was retired (Unix seconds) and the model to use instead, nil
+	// when none is named or it is no longer on sale.
+	RetiredAt   int64   `json:"retired_at,omitempty"`
+	Replacement *string `json:"replacement,omitempty"`
 
 	raw json.RawMessage
 }

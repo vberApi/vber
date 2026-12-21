@@ -59,6 +59,30 @@ fn environment_and_base_url() {
 }
 
 #[tokio::test]
+async fn retiring_model() {
+    let s = Server::start(|_, i| {
+        Reply::fixture(if i == 0 {
+            "model_deprecated"
+        } else {
+            "model_retrieve"
+        })
+    })
+    .await;
+    let c = Client::builder()
+        .anonymous()
+        .base_url(&s.url)
+        .build()
+        .unwrap();
+    let m = c.models().get("seedance-1-0-pro-fast", None).await.unwrap();
+    assert_eq!(m.status, "deprecated");
+    assert_eq!(m.retires_at, Some(1799625600));
+    assert_eq!(m.replacement.as_deref(), Some("seedance-2-5"));
+    // Both are absent for a model that is not being retired.
+    let m = c.models().get("seedance-1-0-pro-fast", None).await.unwrap();
+    assert_eq!((m.retires_at, m.replacement.as_deref()), (None, None));
+}
+
+#[tokio::test]
 async fn anonymous_catalogue() {
     let s = Server::fixture("models_list").await;
     let c = Client::builder()

@@ -3,7 +3,7 @@ title: Python SDK
 description: The official Python client — sync and asyncio, fully typed, built on httpx.
 sdk: python
 package: vber
-version: 0.1.5
+version: 0.1.6
 install: pip install vber
 order: 2
 ---
@@ -257,6 +257,44 @@ file = client.files.upload(Path("first-frame.png"))
 client.tasks.run(model="seedance-2-5", input={"prompt": prompt, "image_url": file.url})
 ```
 
+## Asset library
+
+Files uploaded with `purpose="library"` stay in the account's asset library until you delete them
+(one-off inputs expire after a day). The library is deduplicated by SHA-256: uploading bytes it
+already holds returns the existing file and sends nothing. A library file is usable as an input by
+its id (`file_…`) wherever a URL is accepted. `files.list` filters by folder, type, tag and name;
+`files.update` renames, moves and re-tags; `files.delete` frees the space; `files.download_content`
+fetches the bytes; `files.usage` reports the quota (`bytes_used` of `bytes_limit`) with the folders.
+
+**The library is opened once.** Nothing can be added to the asset library before the account has
+opened it: in the console under Library, or with `client.files.enable()`. Opening is free and done once per
+account, and the platform may require the account to have paid a total amount first (`min_paid`;
+`"0.0000"` means there is no condition). `files.usage` says where the account stands: `enabled`, and
+while the library is not open `min_paid`, `paid` and `eligible` (whether opening it would succeed now).
+Before that amount is reached, opening fails with a `BadRequestError` (`invalid_parameter`) whose message
+names both amounts, and a library upload fails with `invalid_parameter` on `purpose`. `files.upload`
+never opens the library for you.
+
+```python
+library = client.files.usage()
+if not library.enabled:
+    if library.eligible:
+        client.files.enable()  # once per account, free
+    else:
+        print(f"opens at {library.min_paid} paid in total; {library.paid} so far")
+```
+
+```python
+file = client.files.upload(Path("fox.png"), purpose="library", folder="characters/fox", tags=["reference"])
+client.tasks.run(model="seedance-2-5", input={"prompt": prompt, "image_url": file.id})
+
+for f in client.files.list(folder="characters/fox"):   # every file, fetching the next pages lazily
+    print(f.filename, f.size, f.tags)
+
+usage = client.files.usage()
+print(f"{usage.bytes_used} of {usage.bytes_limit} bytes in {usage.files} files")
+```
+
 ## Account and models
 
 ```python
@@ -270,6 +308,10 @@ detail = client.models.retrieve("seedance-2-5")   # input_schema, output_schema,
 ```
 
 With a key the prices are your account's; with `api_key=None` the public prices.
+
+A model being retired has `status` `"deprecated"` and keeps working. `retires_at` (Unix seconds; `None` when no
+end time is set) is when it stops: from then on it leaves the list and calls to it fail with
+`model_retired` for 90 days, then with `model_not_found`. `replacement` is the ID of the model to move to, when one is named.
 
 ## Compatibility surfaces
 
@@ -301,6 +343,7 @@ Every API error is an `APIError` with `status`, `type`, `code`, `message`, `para
 | `MaxCostExceededError` | 402 | `max_cost_exceeded` |
 | `PermissionDeniedError` | 403 | `account_suspended`, `ip_not_allowed`, `scope_not_allowed` |
 | `NotFoundError` | 404 | `model_not_found`, `resource_not_found` |
+| `ModelRetiredError` | 404 | `model_retired` |
 | `ConflictError` | 409 | `request_in_progress` |
 | `TaskNotCancellableError` | 409 | `task_not_cancellable` |
 | `IdempotencyKeyReusedError` | 422 | `idempotency_key_reused` |
@@ -332,6 +375,21 @@ except vber.BillingError:
     ...  # top up
 except vber.APIError as e:
     print(e.code, e.message, e.request_id)  # quote the request id to support
+```
+
+A model that was on sale and was retired within the last 90 days answers `model_retired` instead of
+`model_not_found`. `ModelRetiredError` extends `NotFoundError`, so a handler for a missing model still catches it; it is
+never retried and nothing is charged. `retired_at` is when the model was retired (Unix seconds) and `replacement`
+the ID of the model to use instead: `None` when none is named or it is no longer on sale. After 90 days the ID
+answers `model_not_found` like any unknown name. A replacement can take different input and has its own
+price: read its model detail before switching.
+
+```python
+try:
+    client.tasks.create(model=model, input=inputs)
+except vber.ModelRetiredError as e:
+    # retired_at is Unix seconds; replacement is None when no model is named
+    print(f"{model} was retired; switch to {e.replacement or 'another model'}")
 ```
 
 `message` may be a sanitised explanation from the model backend: treat it as untrusted text.

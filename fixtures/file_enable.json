@@ -1,0 +1,31 @@
+{
+  "note": "The account opens its asset library; shape from the OpenAPI contract.",
+  "synthetic": true,
+  "request": {
+    "method": "POST",
+    "path": "/v1/files/enable"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Cache-Control": "private, no-store",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Ratelimit-Limit": "3000",
+      "X-Ratelimit-Remaining": "2981",
+      "X-Ratelimit-Reset": "1",
+      "X-Request-Id": "req_01M9T0SYNTHETIC0000000L09"
+    },
+    "body": {
+      "object": "file.usage",
+      "bytes_used": 0,
+      "bytes_limit": 1073741824,
+      "files": 0,
+      "enabled": true,
+      "enabled_at": 1797816000,
+      "min_paid": "10.0000",
+      "paid": "25.0000",
+      "eligible": true,
+      "folders": []
+    }
+  }
+}

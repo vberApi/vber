@@ -1,0 +1,67 @@
+{
+  "note": "The asset library; shape from the OpenAPI contract.",
+  "synthetic": true,
+  "request": {
+    "method": "GET",
+    "path": "/v1/files?limit=2"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Cache-Control": "private, no-store",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Ratelimit-Limit": "3000",
+      "X-Ratelimit-Remaining": "2987",
+      "X-Ratelimit-Reset": "1",
+      "X-Request-Id": "req_01M9T0SYNTHETIC0000000L03"
+    },
+    "body": {
+      "object": "list",
+      "data": [
+        {
+          "id": "file_01MAB3PDGVF13BC6QRF30W7B7G",
+          "object": "file",
+          "filename": "fox.png",
+          "content_type": "image/png",
+          "size": 68,
+          "status": "ready",
+          "url": "https://api.vber.ai/v1/files/file_01MAB3PDGVF13BC6QRF30W7B7G",
+          "created_at": 1797816792,
+          "expires_at": null,
+          "purpose": "library",
+          "folder": "characters/fox",
+          "tags": [
+            "reference"
+          ],
+          "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "media": {
+            "width": 8,
+            "height": 8
+          }
+        },
+        {
+          "id": "file_01MAB3PE2KEQ8A6T0V4N9C5XRD",
+          "object": "file",
+          "filename": "run.mp4",
+          "content_type": "video/mp4",
+          "size": 1048576,
+          "status": "ready",
+          "url": "https://api.vber.ai/v1/files/file_01MAB3PE2KEQ8A6T0V4N9C5XRD",
+          "created_at": 1797816700,
+          "expires_at": null,
+          "purpose": "library",
+          "folder": "",
+          "tags": [],
+          "sha256": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+          "media": {
+            "width": 1280,
+            "height": 720,
+            "duration_seconds": 4.0,
+            "fps": 24.0
+          }
+        }
+      ],
+      "next_cursor": "file_01MAB3PE2KEQ8A6T0V4N9C5XRD"
+    }
+  }
+}

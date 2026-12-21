@@ -15,7 +15,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// The classes of the platform's error table. A class matches itself and the classes above it
 /// with [`ErrorKind::is`]: `MaxCostExceeded` is also `Billing`, `QueueFull` is also `RateLimit`,
-/// `ContentRejected` is also `Unprocessable`, every 5xx class is also `Server`.
+/// `ModelRetired` is also `NotFound`, `ContentRejected` is also `Unprocessable`, every 5xx class is also `Server`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ErrorKind {
@@ -32,6 +32,9 @@ pub enum ErrorKind {
     PermissionDenied,
     /// 404.
     NotFound,
+    /// 404 `model_retired`: the model was retired within the last 90 days; `details` says when and
+    /// what replaces it. Never retried.
+    ModelRetired,
     /// 409 `conflict_error`.
     Conflict,
     /// 409 `task_not_cancellable`: the task has started or finished; never retried.
@@ -70,6 +73,7 @@ impl ErrorKind {
             MaxCostExceeded => Some(Billing),
             TaskNotCancellable => Some(Conflict),
             QueueFull => Some(RateLimit),
+            ModelRetired => Some(NotFound),
             IdempotencyKeyReused | ContentRejected | InputUnprocessable => Some(Unprocessable),
             Internal | GenerationFailed | ServiceUnavailable | GatewayTimeout => Some(Server),
             _ => None,
@@ -100,6 +104,7 @@ impl ErrorKind {
             "max_cost_exceeded" => MaxCostExceeded,
             "account_suspended" | "ip_not_allowed" | "scope_not_allowed" => PermissionDenied,
             "model_not_found" | "resource_not_found" => NotFound,
+            "model_retired" => ModelRetired,
             "request_in_progress" => Conflict,
             "task_not_cancellable" => TaskNotCancellable,
             "idempotency_key_reused" => IdempotencyKeyReused,
@@ -139,8 +144,9 @@ impl ErrorKind {
     }
 }
 
-/// Accompanies `concurrency_limit_exceeded` and `queue_full` (the refusing pool) and
-/// `spend_limit_exceeded` (the refusing spend limit).
+/// Accompanies `concurrency_limit_exceeded` and `queue_full` (the refusing pool),
+/// `spend_limit_exceeded` (the refusing spend limit) and `model_retired` (when, and what replaces
+/// it).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ErrorDetails {
@@ -164,6 +170,11 @@ pub struct ErrorDetails {
     pub remaining: Option<Money>,
     /// `spend_limit_exceeded`: when it resets (Unix seconds).
     pub resets_at: Option<i64>,
+    /// `model_retired`: when the model was retired (Unix seconds).
+    pub retired_at: Option<i64>,
+    /// `model_retired`: the model to use instead; `None` when none is named or it is no longer on
+    /// sale.
+    pub replacement: Option<String>,
 }
 
 /// An error answered by the API, or an error event inside a stream (status 0).
@@ -184,7 +195,8 @@ pub struct ApiError {
     pub request_id: Option<String>,
     /// `Retry-After` (429, 503).
     pub retry_after: Option<Duration>,
-    /// Set for `concurrency_limit_exceeded`, `queue_full` and `spend_limit_exceeded`.
+    /// Set for `concurrency_limit_exceeded`, `queue_full`, `spend_limit_exceeded` and
+    /// `model_retired`.
     pub details: Option<ErrorDetails>,
     /// The response headers.
     pub headers: HeaderMap,

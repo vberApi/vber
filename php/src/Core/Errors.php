@@ -29,6 +29,7 @@ final class Errors
         'ip_not_allowed' => Exception\PermissionDeniedException::class,
         'scope_not_allowed' => Exception\PermissionDeniedException::class,
         'model_not_found' => Exception\NotFoundException::class,
+        'model_retired' => Exception\ModelRetiredException::class,
         'resource_not_found' => Exception\NotFoundException::class,
         'request_in_progress' => Exception\ConflictException::class,
         'task_not_cancellable' => Exception\TaskNotCancellableException::class,

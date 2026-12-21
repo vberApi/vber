@@ -40,3 +40,17 @@ def queue_full(client: vber.Vber) -> None:
         print(f"{e.details['queued']} tasks already queued; retry in {e.retry_after}s or cancel some")
     except vber.APIError as e:
         assert_type(e.details, Optional[Dict[str, Any]])
+
+
+def asset_library(client: vber.Vber) -> None:
+    file = client.files.upload(b"x", content_type="image/png", purpose="library", folder="a/b", tags=["t"])
+    assert_type(file.expires_at, Optional[int])
+    assert_type(file.media, Optional[vber.FileMedia])
+    assert_type(client.files.list(folder="", recursive=True), vber.SyncPage[vber.FileObject])
+    assert_type(client.files.update(file.id, folder="", tags=[]), vber.FileObject)
+    assert_type(client.files.delete(file.id), vber.FileDeleted)
+    assert_type(client.files.usage().folders, List[vber.FileUsageFolder])
+    assert_type(client.files.enable(), vber.FileUsage)
+    assert_type(client.files.usage().enabled_at, Optional[int])
+    assert_type(client.files.usage().min_paid, str)
+    assert_type(client.files.download_content(file.id), vber.BinaryResponse)

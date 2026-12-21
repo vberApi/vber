@@ -264,12 +264,74 @@ func (p ResponseParams) MarshalJSON() ([]byte, error) {
 	return marshalWithExtra(plain(p), p.Extra)
 }
 
-// FileCreateParams registers an upload.
+// File purposes.
+const (
+	// FilePurposeInput is a one-off input that expires (the default).
+	FilePurposeInput = "input"
+	// FilePurposeLibrary keeps the file in the asset library until it is deleted.
+	FilePurposeLibrary = "library"
+)
+
+// FileCreateParams registers an upload. Purpose FilePurposeLibrary needs SHA256; Folder (segments
+// separated by "/"; empty: the top level) and Tags are for library files only.
 type FileCreateParams struct {
-	Filename    string `json:"filename"`
-	ContentType string `json:"content_type"`
-	Size        int64  `json:"size"`
-	SHA256      string `json:"sha256,omitempty"`
+	Filename    string   `json:"filename"`
+	ContentType string   `json:"content_type"`
+	Size        int64    `json:"size"`
+	SHA256      string   `json:"sha256,omitempty"`
+	Purpose     string   `json:"purpose,omitempty"`
+	Folder      string   `json:"folder,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+}
+
+// FileUploadParams is one Files.UploadWith call. Purpose, Folder and Tags as in FileCreateParams.
+type FileUploadParams struct {
+	Filename string
+	// ContentType is the MIME type, e.g. image/png.
+	ContentType string
+	Data        []byte
+	Purpose     string
+	Folder      string
+	Tags        []string
+}
+
+// FileListParams filters GET /v1/files.
+type FileListParams struct {
+	Cursor string
+	Limit  int
+	// Folder lists only the files in this folder (Ptr("") is the top level); nil: every folder.
+	Folder *string
+	// Recursive, with Folder, includes the folders below it.
+	Recursive bool
+	// Type is "image", "video" or "audio".
+	Type string
+	Tag  string
+	// Q keeps the files whose name contains this text.
+	Q string
+}
+
+// FileUpdateParams changes a library file; only the members that are set are sent.
+type FileUpdateParams struct {
+	// Filename renames the file; empty: unchanged.
+	Filename string `json:"filename,omitempty"`
+	// Folder moves the file (Ptr("") moves it to the top level); nil: unchanged.
+	Folder *string `json:"folder,omitempty"`
+	// Tags replaces the tags (an empty, non-nil slice clears them); nil: unchanged.
+	Tags []string `json:"tags,omitempty"`
+}
+
+func (p FileUpdateParams) MarshalJSON() ([]byte, error) {
+	m := map[string]any{}
+	if p.Filename != "" {
+		m["filename"] = p.Filename
+	}
+	if p.Folder != nil {
+		m["folder"] = *p.Folder
+	}
+	if p.Tags != nil {
+		m["tags"] = p.Tags
+	}
+	return json.Marshal(m)
 }
 
 // ModelListParams filters GET /v1/models.

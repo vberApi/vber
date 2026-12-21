@@ -108,6 +108,9 @@ api_response!(
     ModelList,
     Account,
     File,
+    FileList,
+    FileDeleted,
+    FileUsage,
     Video,
     VideoList,
     VideoDeleted,
@@ -766,6 +769,12 @@ pub struct Model {
     pub endpoint: String,
     #[serde(deserialize_with = "nd")]
     pub status: String,
+    /// Unix time (seconds) a `deprecated` model stops working: from then on it leaves the list and
+    /// calls to it fail with `model_retired` (for 90 days, then `model_not_found`). `None` when
+    /// no end time is set.
+    pub retires_at: Option<i64>,
+    /// ID of the model to move to; `None` when none is named.
+    pub replacement: Option<String>,
     #[serde(deserialize_with = "nd")]
     pub tags: Vec<String>,
     #[serde(deserialize_with = "nd")]
@@ -964,7 +973,20 @@ pub struct FileUpload {
     pub expires_at: i64,
 }
 
-/// An input file; `url` is accepted by any URL input parameter once `status` is `ready`.
+/// What was measured from a file's content when it became `ready`; members that do not apply to
+/// the media type are `None`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct FileMedia {
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub duration_seconds: Option<f64>,
+    pub fps: Option<f64>,
+}
+
+/// A file: a one-off input, or a file of the asset library (`purpose` `"library"`). Its `url` and
+/// its `id` are accepted by any URL input parameter once `status` is `ready`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 #[non_exhaustive]
@@ -984,9 +1006,110 @@ pub struct File {
     pub url: Option<String>,
     #[serde(deserialize_with = "nd")]
     pub created_at: i64,
+    /// Unix time (seconds) the file is deleted; `None` for a library file, which is kept until it
+    /// is deleted.
+    pub expires_at: Option<i64>,
+    /// `"input"` or `"library"`.
+    pub purpose: Option<String>,
+    /// Library files only: the folder path; `""` is the top level.
+    pub folder: Option<String>,
+    /// Library files only.
     #[serde(deserialize_with = "nd")]
-    pub expires_at: i64,
+    pub tags: Vec<String>,
+    /// Library files only: the hex SHA-256 of the content.
+    pub sha256: Option<String>,
+    pub media: Option<FileMedia>,
+    /// Only in the answer of `create`, and `None` there when the library already holds the same
+    /// content.
     pub upload: Option<FileUpload>,
+    #[serde(skip)]
+    meta: ResponseMeta,
+    #[serde(skip)]
+    raw: Bytes,
+}
+
+/// One page of the asset library.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct FileList {
+    #[serde(deserialize_with = "nd")]
+    pub object: String,
+    #[serde(deserialize_with = "nd")]
+    pub data: Vec<File>,
+    pub next_cursor: Option<String>,
+    #[serde(skip)]
+    meta: ResponseMeta,
+    #[serde(skip)]
+    raw: Bytes,
+}
+
+/// Confirms the deletion of a file.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct FileDeleted {
+    #[serde(deserialize_with = "nd")]
+    pub id: String,
+    #[serde(deserialize_with = "nd")]
+    pub object: String,
+    #[serde(deserialize_with = "nd")]
+    pub deleted: bool,
+    #[serde(skip)]
+    meta: ResponseMeta,
+    #[serde(skip)]
+    raw: Bytes,
+}
+
+/// What one folder of the asset library holds directly.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct FileUsageFolder {
+    /// The folder path; `""` is the top level.
+    #[serde(deserialize_with = "nd")]
+    pub path: String,
+    #[serde(deserialize_with = "nd")]
+    pub files: i64,
+    #[serde(deserialize_with = "nd")]
+    pub bytes: i64,
+}
+
+/// What the asset library holds against what it may hold, and whether the account has opened its
+/// library: files can be added only to an open one (`files().enable()`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct FileUsage {
+    #[serde(deserialize_with = "nd")]
+    pub object: String,
+    /// The total size of the library, uploads that are still pending included.
+    #[serde(deserialize_with = "nd")]
+    pub bytes_used: i64,
+    /// What the library may hold.
+    #[serde(deserialize_with = "nd")]
+    pub bytes_limit: i64,
+    #[serde(deserialize_with = "nd")]
+    pub files: i64,
+    /// Whether the account has opened its asset library.
+    #[serde(deserialize_with = "nd")]
+    pub enabled: bool,
+    /// When the library was opened (Unix seconds); `None` while it is not open.
+    pub enabled_at: Option<i64>,
+    /// The total the account must have paid before it can open its library; `"0.0000"` means
+    /// there is no condition.
+    #[serde(deserialize_with = "nd")]
+    pub min_paid: Money,
+    /// What the account has paid so far.
+    #[serde(deserialize_with = "nd")]
+    pub paid: Money,
+    /// Whether `paid` has reached `min_paid`; an open library takes no new files while it has
+    /// not.
+    #[serde(deserialize_with = "nd")]
+    pub eligible: bool,
+    /// Every folder that holds a file.
+    #[serde(deserialize_with = "nd")]
+    pub folders: Vec<FileUsageFolder>,
     #[serde(skip)]
     meta: ResponseMeta,
     #[serde(skip)]

@@ -388,10 +388,7 @@ pub(crate) fn path_id(id: &str) -> Result<String> {
 /// The error of a CDN or storage host: classified by status, its body (storage XML naming the
 /// bucket and key) kept out of the error; the message names the host only.
 fn storage_error(status: u16, method: &Method, url: &Url, headers: HeaderMap) -> ApiError {
-    let host = match url.port() {
-        Some(port) => format!("{}:{port}", url.host_str().unwrap_or_default()),
-        None => url.host_str().unwrap_or_default().to_owned(),
-    };
+    let host = shown_host(url);
     let message = if method == Method::GET {
         format!("could not download the file: HTTP {status} from {host}")
     } else {
@@ -401,6 +398,15 @@ fn storage_error(status: u16, method: &Method, url: &Url, headers: HeaderMap) ->
     err.retry_after = header(&headers, "retry-after").and_then(|v| parse_retry_after(&v));
     err.headers = headers;
     err
+}
+
+/// The host named in a transfer error: the lowercased host name, plus `:port` only when the port
+/// is not the scheme's default (`Url` already lowercases the one and drops the other).
+pub(crate) fn shown_host(url: &Url) -> String {
+    match url.port() {
+        Some(port) => format!("{}:{port}", url.host_str().unwrap_or_default()),
+        None => url.host_str().unwrap_or_default().to_owned(),
+    }
 }
 
 pub(crate) fn not_found(status: u16, message: &str) -> Error {

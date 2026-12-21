@@ -19,7 +19,7 @@ export type {
 } from './resources/chat.js';
 export type { ImageGenerateParams, ImageEditParams, SpeechCreateParams, TranscriptionCreateParams } from './resources/media.js';
 export type { VideoCreateParams, VideoListParams } from './resources/videos.js';
-export type { FileUploadOptions } from './resources/files.js';
+export type { FileListParams, FileUploadOptions } from './resources/files.js';
 export type { ModelListParams, Locale } from './resources/models.js';
 export * from './errors.js';
 export type * from './types.js';

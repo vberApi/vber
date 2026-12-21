@@ -3,7 +3,7 @@ title: PHP SDK
 description: The official PHP client — PSR-18 compatible, PHP 8.1+, Composer.
 sdk: php
 package: vber/sdk
-version: 0.1.5
+version: 0.1.6
 install: composer require vber/sdk
 order: 4
 ---
@@ -248,6 +248,55 @@ $client->tasks->run(['model' => 'seedance-2-5', 'input' => ['prompt' => $prompt,
 The SDK registers the file with its SHA-256, uploads the bytes to the pre-signed URL (without your
 key) and waits until the file is `ready`.
 
+## Asset library
+
+Files uploaded with `purpose` `"library"` stay in the account's asset library until you delete them
+(one-off inputs expire after a day). The library is deduplicated by SHA-256: uploading bytes it
+already holds returns the existing file and sends nothing. A library file is usable as an input by
+its id (`file_…`) wherever a URL is accepted. `files->list` filters by folder, type, tag and name;
+`files->update` renames, moves and re-tags; `files->delete` frees the space;
+`files->downloadContent` fetches the bytes; `files->usage` reports the quota (`bytes_used` of
+`bytes_limit`) with the folders.
+
+**The library is opened once.** Nothing can be added to the asset library before the account has
+opened it: in the console under Library, or with `$client->files->enable()`. Opening is free and done once per
+account, and the platform may require the account to have paid a total amount first (`min_paid`;
+`"0.0000"` means there is no condition). `files->usage` says where the account stands: `enabled`, and
+while the library is not open `min_paid`, `paid` and `eligible` (whether opening it would succeed now).
+Before that amount is reached, opening fails with a `BadRequestException` (`invalid_parameter`) whose message
+names both amounts, and a library upload fails with `invalid_parameter` on `purpose`. `files->upload`
+never opens the library for you.
+
+```php
+$library = $client->files->usage();
+if (!$library->enabled) {
+    if ($library->eligible) {
+        $client->files->enable(); // once per account, free
+    } else {
+        echo "opens at {$library->min_paid} paid in total; {$library->paid} so far\n";
+    }
+}
+```
+
+```php
+$file = $client->files->upload(FileInput::fromPath('fox.png'), options: [
+    'purpose' => 'library',
+    'folder' => 'characters/fox',
+    'tags' => ['reference'],
+]);
+$client->tasks->run(['model' => 'seedance-2-5', 'input' => ['prompt' => $prompt, 'image_url' => $file->id]]);
+
+foreach ($client->files->list(['folder' => 'characters/fox']) as $item) {
+    echo $item->filename, ' ', $item->size, "\n";
+}
+
+$usage = $client->files->usage();
+echo $usage->bytes_used, ' / ', $usage->bytes_limit, "\n";
+```
+
+`purpose`, `folder` and `tags` are given in the `$options` of `files->upload`. In `files->list` and
+`files->update`, a `folder` of `''` is the top level.
+
 ## Account and models
 
 ```php
@@ -259,6 +308,10 @@ $account->concurrency->models;     // models with a pool of their own
 $models = $client->models->list(['modality' => 'video']);
 $detail = $client->models->retrieve('seedance-2-5'); // input_schema, output_schema, pricing
 ```
+
+A model being retired has `status` `"deprecated"` and keeps working. `retires_at` (Unix seconds; `null` when no
+end time is set) is when it stops: from then on it leaves the list and calls to it fail with
+`model_retired` for 90 days, then with `model_not_found`. `replacement` is the ID of the model to move to, when one is named.
 
 ## Compatibility surfaces
 
@@ -291,6 +344,7 @@ The class follows the error code:
 | `MaxCostExceededException` | 402 | `max_cost_exceeded` |
 | `PermissionDeniedException` | 403 | `account_suspended`, `ip_not_allowed`, `scope_not_allowed` |
 | `NotFoundException` | 404 | `model_not_found`, `resource_not_found` |
+| `ModelRetiredException` | 404 | `model_retired` |
 | `ConflictException` | 409 | `request_in_progress` |
 | `TaskNotCancellableException` | 409 | `task_not_cancellable` |
 | `IdempotencyKeyReusedException` | 422 | `idempotency_key_reused` |
@@ -318,6 +372,22 @@ try {
     echo "{$e->details['queued']} tasks already queued; retry in {$e->retryAfter}s or cancel some";
 } catch (Vber\Exception\ApiException $e) {
     error_log("{$e->errorCode}: {$e->getMessage()} ({$e->requestId})");
+}
+```
+
+A model that was on sale and was retired within the last 90 days answers `model_retired` instead of
+`model_not_found`. `ModelRetiredException` extends `NotFoundException`, so a handler for a missing model still catches it; it is
+never retried and nothing is charged. `retiredAt()` is when the model was retired (Unix seconds) and `replacement()`
+the ID of the model to use instead: `null` when none is named or it is no longer on sale. After 90 days the ID
+answers `model_not_found` like any unknown name. A replacement can take different input and has its own
+price: read its model detail before switching.
+
+```php
+try {
+    $client->tasks->create(['model' => $model, 'input' => $input]);
+} catch (Vber\Exception\ModelRetiredException $e) {
+    // retiredAt() is Unix seconds; replacement() is null when no model is named
+    echo "$model was retired; switch to " . ($e->replacement() ?? 'another model');
 }
 ```
 

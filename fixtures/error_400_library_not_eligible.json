@@ -1,0 +1,27 @@
+{
+  "note": "Opening the library before the account has paid `min_paid` in total; shape from the OpenAPI contract.",
+  "synthetic": true,
+  "request": {
+    "method": "POST",
+    "path": "/v1/files/enable"
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Ratelimit-Limit": "3000",
+      "X-Ratelimit-Remaining": "2979",
+      "X-Ratelimit-Reset": "1",
+      "X-Request-Id": "req_01M9T0SYNTHETIC0000000L11"
+    },
+    "body": {
+      "error": {
+        "type": "invalid_request_error",
+        "code": "invalid_parameter",
+        "message": "The asset library opens once the account has paid $10.0000 in total; it has paid $2.5000 so far.",
+        "request_id": "req_01M9T0SYNTHETIC0000000L11"
+      }
+    }
+  }
+}

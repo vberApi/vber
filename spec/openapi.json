@@ -19,9 +19,20 @@
    "post"
   ],
   "/v1/files": [
+   "get",
    "post"
   ],
+  "/v1/files/enable": [
+   "post"
+  ],
+  "/v1/files/usage": [
+   "get"
+  ],
   "/v1/files/{id}": [
+   "delete",
+   "get"
+  ],
+  "/v1/files/{id}/content": [
    "get"
   ],
   "/v1/images/edits": [
@@ -1395,7 +1406,7 @@
      "$ref": "#/components/schemas/ErrorCode"
     },
     "details": {
-     "description": "Present for `concurrency_limit_exceeded` (`limit`, `in_use`, and `category`, `model` unless the API key's own limit refused), `queue_full` (`category`, `model`, `limit`, `in_use`, `queued`, `queue_limit`) and `spend_limit_exceeded` (`scope`, `spend_limit`, `remaining`, `resets_at`).",
+     "description": "Present for `concurrency_limit_exceeded` (`limit`, `in_use`, and `category`, `model` unless the API key's own limit refused), `queue_full` (`category`, `model`, `limit`, `in_use`, `queued`, `queue_limit`) and `spend_limit_exceeded` (`scope`, `spend_limit`, `remaining`, `resets_at`), and `model_retired` (`retired_at`, `replacement`).",
      "properties": {
       "category": {
        "$ref": "#/components/schemas/Modality",
@@ -1428,10 +1439,28 @@
        "$ref": "#/components/schemas/Money",
        "description": "What is left of it in the current period (`spend_limit_exceeded`)."
       },
+      "replacement": {
+       "description": "The model to use instead, or `null` when none is named or it is no longer on sale (`model_retired`).",
+       "examples": [
+        "seedance-2-5"
+       ],
+       "type": [
+        "string",
+        "null"
+       ]
+      },
       "resets_at": {
        "description": "When its period starts again, 00:00 UTC of the next day or month (`spend_limit_exceeded`). Unix time in seconds.",
        "examples": [
         1797033600
+       ],
+       "format": "int64",
+       "type": "integer"
+      },
+      "retired_at": {
+       "description": "When the model was retired (`model_retired`). Unix time in seconds.",
+       "examples": [
+        1799000000
        ],
        "format": "int64",
        "type": "integer"
@@ -1499,6 +1528,7 @@
     "ip_not_allowed",
     "scope_not_allowed",
     "model_not_found",
+    "model_retired",
     "resource_not_found",
     "request_in_progress",
     "task_not_cancellable",
@@ -1558,14 +1588,21 @@
      "type": "integer"
     },
     "expires_at": {
-     "description": "Time the file is deleted (default 1 day after creation). Unix time in seconds.",
+     "description": "Time the file is deleted (default 1 day after creation). Unix time in seconds. `null` for a library file, which is kept until it is deleted.",
      "examples": [
       1797000000
      ],
      "format": "int64",
-     "type": "integer"
+     "type": [
+      "integer",
+      "null"
+     ]
     },
     "filename": {
+     "type": "string"
+    },
+    "folder": {
+     "description": "Library files only. Folder path; `\"\"` is the top level.",
      "type": "string"
     },
     "id": {
@@ -1576,10 +1613,25 @@
      "pattern": "^file_[0-9A-Za-z]{22,36}$",
      "type": "string"
     },
+    "media": {
+     "$ref": "#/components/schemas/FileMedia"
+    },
     "object": {
      "enum": [
       "file"
      ],
+     "type": "string"
+    },
+    "purpose": {
+     "enum": [
+      "input",
+      "library"
+     ],
+     "type": "string"
+    },
+    "sha256": {
+     "description": "Hex SHA-256 of the content. Library files only.",
+     "pattern": "^[0-9a-f]{64}$",
      "type": "string"
     },
     "size": {
@@ -1595,8 +1647,15 @@
      ],
      "type": "string"
     },
+    "tags": {
+     "description": "Library files only.",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
     "upload": {
-     "description": "Direct-upload instructions. Present only in the `POST /v1/files` response.",
+     "description": "Direct-upload instructions. Present only in the `POST /v1/files` response, and absent there when the library already holds the same content.",
      "properties": {
       "expires_at": {
        "description": "Time the upload URL expires. Unix time in seconds.",
@@ -1634,7 +1693,7 @@
      "type": "object"
     },
     "url": {
-     "description": "Reference URL accepted by any URL input parameter of this account. `null` until `ready`.",
+     "description": "Reference URL accepted by any URL input parameter of this account; the file `id` on its own is accepted the same way. `null` until `ready`.",
      "format": "uri",
      "type": [
       "string",
@@ -1665,8 +1724,25 @@
      "maxLength": 255,
      "type": "string"
     },
+    "folder": {
+     "description": "Library only. Folder path, segments separated by `/`, at most 8 levels; omit for the top level.",
+     "examples": [
+      "characters/fox"
+     ],
+     "maxLength": 200,
+     "type": "string"
+    },
+    "purpose": {
+     "default": "input",
+     "description": "`input`: a one-off input that expires. `library`: kept in the asset library until deleted.",
+     "enum": [
+      "input",
+      "library"
+     ],
+     "type": "string"
+    },
     "sha256": {
-     "description": "Hex SHA-256 of the content; verified after upload when provided.",
+     "description": "Hex SHA-256 of the content; verified after upload when provided. Required for `purpose` `library`.",
      "pattern": "^[0-9a-f]{64}$",
      "type": "string"
     },
@@ -1675,12 +1751,198 @@
      "format": "int64",
      "minimum": 1,
      "type": "integer"
+    },
+    "tags": {
+     "description": "Library only. Stored lower-case, without duplicates.",
+     "items": {
+      "maxLength": 40,
+      "type": "string"
+     },
+     "maxItems": 20,
+     "type": "array"
     }
    },
    "required": [
     "filename",
     "content_type",
     "size"
+   ],
+   "type": "object"
+  },
+  "FileDeleted": {
+   "properties": {
+    "deleted": {
+     "type": "boolean"
+    },
+    "id": {
+     "type": "string"
+    },
+    "object": {
+     "enum": [
+      "file.deleted"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "object",
+    "deleted"
+   ],
+   "type": "object"
+  },
+  "FileList": {
+   "properties": {
+    "data": {
+     "items": {
+      "$ref": "#/components/schemas/File"
+     },
+     "type": "array"
+    },
+    "next_cursor": {
+     "description": "Opaque cursor for the next page; `null` when there are no more results.",
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "object": {
+     "enum": [
+      "list"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "object",
+    "data",
+    "next_cursor"
+   ],
+   "type": "object"
+  },
+  "FileMedia": {
+   "description": "What was measured from the content when the file became `ready`; members that do not apply to the media type are absent.",
+   "properties": {
+    "duration_seconds": {
+     "type": "number"
+    },
+    "fps": {
+     "type": "number"
+    },
+    "height": {
+     "type": "integer"
+    },
+    "width": {
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "FileUpdateRequest": {
+   "properties": {
+    "filename": {
+     "maxLength": 255,
+     "type": "string"
+    },
+    "folder": {
+     "description": "The new folder path; `\"\"` moves the file to the top level.",
+     "maxLength": 200,
+     "type": "string"
+    },
+    "tags": {
+     "description": "Replaces the tags of the file.",
+     "items": {
+      "maxLength": 40,
+      "type": "string"
+     },
+     "maxItems": 20,
+     "type": "array"
+    }
+   },
+   "type": "object"
+  },
+  "FileUsage": {
+   "properties": {
+    "bytes_limit": {
+     "description": "What the library may hold.",
+     "format": "int64",
+     "type": "integer"
+    },
+    "bytes_used": {
+     "description": "Total size of the library, uploads that are still pending included.",
+     "format": "int64",
+     "type": "integer"
+    },
+    "eligible": {
+     "description": "Whether `paid` has reached `min_paid`. An account that is not eligible cannot open its library, and an open library takes no new files while it is not; the files it holds stay usable.",
+     "type": "boolean"
+    },
+    "enabled": {
+     "description": "Whether the account has opened its asset library. Files can be added only to an open library.",
+     "type": "boolean"
+    },
+    "enabled_at": {
+     "description": "Time the library was opened. Unix time in seconds.",
+     "format": "int64",
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "files": {
+     "format": "int64",
+     "type": "integer"
+    },
+    "folders": {
+     "description": "Every folder that holds a file, with what it holds directly.",
+     "items": {
+      "properties": {
+       "bytes": {
+        "format": "int64",
+        "type": "integer"
+       },
+       "files": {
+        "format": "int64",
+        "type": "integer"
+       },
+       "path": {
+        "description": "Folder path; `\"\"` is the top level.",
+        "type": "string"
+       }
+      },
+      "required": [
+       "path",
+       "files",
+       "bytes"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "min_paid": {
+     "$ref": "#/components/schemas/Money"
+    },
+    "object": {
+     "enum": [
+      "file.usage"
+     ],
+     "type": "string"
+    },
+    "paid": {
+     "$ref": "#/components/schemas/Money"
+    }
+   },
+   "required": [
+    "object",
+    "bytes_used",
+    "bytes_limit",
+    "files",
+    "folders",
+    "enabled",
+    "enabled_at",
+    "min_paid",
+    "paid",
+    "eligible"
    ],
    "type": "object"
   },
@@ -2827,7 +3089,23 @@
     "pricing": {
      "$ref": "#/components/schemas/ModelPricing"
     },
+    "replacement": {
+     "description": "ID of the model to move to. Present only for a `deprecated` model that has one.",
+     "examples": [
+      "seedance-2-5"
+     ],
+     "type": "string"
+    },
+    "retires_at": {
+     "description": "Time the model stops working: from then on it leaves this list and calls to it fail with `model_retired` (for 90 days, then `model_not_found`). Unix time in seconds. Present only for a `deprecated` model with a set end.",
+     "examples": [
+      1799000000
+     ],
+     "format": "int64",
+     "type": "integer"
+    },
     "status": {
+     "description": "`deprecated`: the model still works and is being retired; see `retires_at`.",
      "enum": [
       "active",
       "deprecated"
@@ -2941,7 +3219,23 @@
     "pricing": {
      "$ref": "#/components/schemas/ModelPricing"
     },
+    "replacement": {
+     "description": "ID of the model to move to. Present only for a `deprecated` model that has one.",
+     "examples": [
+      "seedance-2-5"
+     ],
+     "type": "string"
+    },
+    "retires_at": {
+     "description": "Time the model stops working: from then on it leaves this list and calls to it fail with `model_retired` (for 90 days, then `model_not_found`). Unix time in seconds. Present only for a `deprecated` model with a set end.",
+     "examples": [
+      1799000000
+     ],
+     "format": "int64",
+     "type": "integer"
+    },
     "status": {
+     "description": "`deprecated`: the model still works and is being retired; see `retires_at`.",
      "enum": [
       "active",
       "deprecated"
@@ -5342,9 +5636,10 @@
   {
    "codes": [
     "model_not_found",
+    "model_retired",
     "resource_not_found"
    ],
-   "meaning": "Model or resource does not exist (including resources of other accounts and retired model names).",
+   "meaning": "Model or resource does not exist (including resources of other accounts); `model_retired` for a model taken off sale in the last 90 days, with when and what replaces it in `details`.",
    "status": 404,
    "type": "not_found_error"
   },

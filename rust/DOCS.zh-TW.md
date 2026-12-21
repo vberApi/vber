@@ -3,7 +3,7 @@ title: Rust SDK
 description: 官方 Rust 用戶端：以 tokio 非同步執行、有型別的請求與回應，預設使用 rustls。
 sdk: rust
 package: vber
-version: 0.1.5
+version: 0.1.6
 install: cargo add vber
 order: 6
 ---
@@ -317,7 +317,7 @@ while let Some(task) = all.next().await {
 }
 ```
 
-`videos().list_all` 的分頁方式相同。
+`videos().list_all` 與 `files().list_all` 的分頁方式相同。
 
 ## 圖片、向量與音訊
 
@@ -388,6 +388,63 @@ let task = client
 上傳到儲存服務失敗時同樣依 HTTP 狀態分類，錯誤訊息只寫出主機名稱：
 `could not upload the file: HTTP 403 to <host>`。
 
+## 資源庫
+
+以 `purpose: "library"`（`files().upload_with` 搭配 `FileUploadOptions::library()`）上傳的檔案會保留在帳戶的
+資源庫中，直到你刪除為止（一次性的輸入檔會在一天後過期）。資源庫以 SHA-256 去除重複：上傳資源庫已有的內容時，
+會直接回傳既有的檔案，不會再次傳送。凡是接受 URL 的輸入參數，都可以直接填入資源庫檔案的 id（`file_…`）。
+`list` 與 `list_all` 可依資料夾、類型、標籤與檔名篩選；`update` 可重新命名、搬移與更換標籤；`delete` 會釋出空間；
+`download_content` 會下載內容；`usage` 會回報配額（`bytes_used` 與 `bytes_limit`）以及各資料夾的用量。
+
+**資源庫需要先開通一次。** 帳戶開通資源庫之前，無法加入任何檔案：到主控台的「資源庫」頁面開通，或呼叫
+`client.files().enable().await?`。開通免費，每個帳戶只需一次；平台可能要求帳戶的累計儲值金額先達到門檻（`min_paid`；
+`"0.0000"` 代表沒有條件）。`usage` 會告訴你帳戶目前的狀態：`enabled`，以及尚未開通時的 `min_paid`、`paid`
+與 `eligible`（現在開通是否會成功）。門檻未達到時，開通會以 `ErrorKind::BadRequest` 類的錯誤（`invalid_parameter`）失敗，訊息中會寫明這兩個金額；
+上傳到尚未開通的資源庫則會收到 `purpose` 上的 `invalid_parameter`。`upload` 與 `upload_with` 不會替你開通資源庫。
+
+```rust
+let library = client.files().usage().await?;
+if !library.enabled {
+    if library.eligible {
+        client.files().enable().await?; // once per account, free
+    } else {
+        println!("opens at {} paid in total; {} so far", library.min_paid, library.paid);
+    }
+}
+```
+
+```rust
+let data = std::fs::read("fox.png")?;
+let options = FileUploadOptions::library().folder("characters/fox").tags(["reference"]);
+let file = client.files().upload_with("fox.png", "image/png", data, options).await?;
+
+let task = client
+    .tasks()
+    .run(
+        TaskCreateParams {
+            model: "seedance-2-5".into(),
+            input: json!({"prompt": prompt, "image_url": file.id}),
+            ..Default::default()
+        },
+        WaitOptions::new(),
+    )
+    .await?;
+
+let mut files = client
+    .files()
+    .list_all(FileListParams { folder: Some("characters/fox".into()), ..Default::default() });
+while let Some(file) = files.next().await {
+    let file = file?;
+    println!("{} {} {:?}", file.id, file.filename, file.tags);
+}
+
+let usage = client.files().usage().await?;
+println!("{} of {} bytes in {} files", usage.bytes_used, usage.bytes_limit, usage.files);
+```
+
+資源庫檔案的 `expires_at` 為 `None`。在 `FileListParams` 中，`folder: Some("".into())` 代表最上層，
+`None` 代表所有資料夾。
+
 ## 帳戶與模型
 
 ```rust
@@ -399,6 +456,10 @@ acct.concurrency.models;     // models with a pool of their own
 let models = client.models().list(ModelListParams { modality: Some("video".into()), ..Default::default() }).await?;
 let detail = client.models().get("seedance-2-5", None).await?; // input_schema, output_schema, pricing
 ```
+
+即將下架的模型，`status` 為 `"deprecated"`，仍可正常呼叫。`retires_at`（Unix 秒；未設定結束時間時為 `None`）
+是它停止服務的時間：屆時模型會從清單移除，呼叫它在 90 天內會得到 `model_retired`，之後則是 `model_not_found`。`replacement` 是建議改用的模型 ID，
+有指定時才會出現。
 
 ## 相容介面
 
@@ -446,6 +507,7 @@ resp.output_text();
 | `MaxCostExceeded` | 402 | `max_cost_exceeded` |
 | `PermissionDenied` | 403 | `account_suspended`、`ip_not_allowed`、`scope_not_allowed` |
 | `NotFound` | 404 | `model_not_found`、`resource_not_found` |
+| `ModelRetired` | 404 | `model_retired` |
 | `Conflict` | 409 | `request_in_progress` |
 | `TaskNotCancellable` | 409 | `task_not_cancellable` |
 | `IdempotencyKeyReused` | 422 | `idempotency_key_reused` |
@@ -476,6 +538,24 @@ match client.tasks().create(params).await {
         Some(e) => eprintln!("{} {} {:?}", e.code, e.message, e.request_id), // quote the request id to support
         None => return Err(err),
     },
+}
+```
+
+曾經上架、在最近 90 天內下架的模型，會回 `model_retired` 而不是 `model_not_found`。`ModelRetired` 同時符合 `NotFound`，
+原本處理模型不存在的程式碼仍會接到它；它不會重試，也不收費。`details.retired_at` 是模型下架的時間（Unix 秒），`details.replacement`
+是替代模型的 ID；沒有指定替代模型或替代模型已不再販售時為 `None`。超過 90 天後，這個 ID 會和任何不存在的名稱一樣回
+`model_not_found`。替代模型接受的輸入與價格可能不同：改用之前先讀取它的模型詳情。
+
+```rust
+if let Err(err) = client.tasks().create(params).await {
+    match err.api() {
+        Some(e) if e.is(ErrorKind::ModelRetired) => {
+            // retired_at is Unix seconds; replacement is None when no model is named
+            let d = e.details.clone().unwrap_or_default();
+            eprintln!("retired at {:?}; switch to {:?}", d.retired_at, d.replacement);
+        }
+        _ => return Err(err),
+    }
 }
 ```
 

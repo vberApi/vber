@@ -5,20 +5,54 @@ import type { HttpCore, RequestOptions } from './http.js';
 import { backoff, readMeta } from './http.js';
 import { sleep, userAgent } from './runtime.js';
 
+/** The most redirects a result download follows. */
+export const MAX_REDIRECTS = 5;
+
 /**
  * Fetches a result file from the platform CDN. The API key and the client's default headers are
- * never sent: result URLs are capability links and must not receive credentials.
+ * never sent: result URLs are capability links and must not receive credentials. Redirects are
+ * followed here, at most {@link MAX_REDIRECTS} and never from https to http.
  */
 export async function downloadURL(http: HttpCore, url: string, opts: RequestOptions = {}): Promise<BinaryResponse> {
-  let parsed: URL;
+  let target: URL;
   try {
-    parsed = new URL(url);
+    target = new URL(url);
   } catch {
     throw new VberError(`not a URL: ${url}`);
   }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new VberError(`refusing to download a ${parsed.protocol} URL`);
+  // A web page (dangerouslyAllowBrowser) hides a redirect's Location: there the browser follows
+  // redirects itself, and refuses https to http as mixed content.
+  let follow = false;
+  for (let hop = 0; ; ) {
+    if (target.protocol !== 'https:' && target.protocol !== 'http:') {
+      throw new VberError(`refusing to download a ${target.protocol} URL`);
+    }
+    const got = await fetchFile(http, target, opts, follow);
+    if (got instanceof BinaryResponse) return got;
+    if (got.type === 'opaqueredirect') {
+      follow = true;
+      continue;
+    }
+    const location = got.headers.get('location');
+    await got.body?.cancel().catch(() => undefined);
+    if (!location) throw fileError(got.status, target.host, got.headers);
+    if (hop >= MAX_REDIRECTS) throw new VberError(`too many redirects downloading the file from ${target.host}`);
+    let next: URL;
+    try {
+      next = new URL(location, target);
+    } catch {
+      throw new VberError(`bad redirect downloading the file from ${target.host}`);
+    }
+    if (target.protocol === 'https:' && next.protocol === 'http:') {
+      throw new VberError(`refusing a redirect from https to http downloading the file from ${target.host}`);
+    }
+    target = next;
+    hop++;
   }
+}
+
+/** One GET of a result file, with retries: the file, or the redirect it answered with. */
+async function fetchFile(http: HttpCore, target: URL, opts: RequestOptions, follow: boolean): Promise<BinaryResponse | Response> {
   const maxRetries = opts.maxRetries ?? http.config.maxRetries;
   const timeout = opts.timeout ?? http.config.timeout;
   for (let attempt = 0; ; attempt++) {
@@ -27,14 +61,16 @@ export async function downloadURL(http: HttpCore, url: string, opts: RequestOpti
     opts.signal?.addEventListener('abort', onAbort, { once: true });
     const timer = setTimeout(() => controller.abort(new APITimeoutError(`no response within ${timeout} ms`)), timeout);
     try {
-      const res = await http.config.fetch(parsed.toString(), {
+      const res = await http.config.fetch(target.toString(), {
         method: 'GET',
         headers: { 'user-agent': userAgent() },
         signal: controller.signal,
+        redirect: follow ? 'follow' : 'manual',
       });
       if (res.ok) return new BinaryResponse(res, readMeta(res));
-      // The URL that answered: fetch follows redirects, so it may not be the one asked.
-      const answered = answeredURL(res, parsed);
+      if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) return res;
+      // The URL that answered: a custom fetch may follow redirects, so it may not be the one asked.
+      const answered = answeredURL(res, target);
       const fromAPI = isAPIOrigin(http, answered);
       // A CDN or storage error body (XML naming the bucket and the key) is never read into the error.
       let text = '';
@@ -51,7 +87,7 @@ export async function downloadURL(http: HttpCore, url: string, opts: RequestOpti
       if (err instanceof VberError && !(err instanceof APIConnectionError)) throw err;
       const reason = controller.signal.reason;
       const failure =
-        reason instanceof APITimeoutError ? reason : new APIConnectionError(`download from ${parsed.host} failed`, { cause: err });
+        reason instanceof APITimeoutError ? reason : new APIConnectionError(`download from ${target.host} failed`, { cause: err });
       if (attempt < maxRetries) {
         await sleep(backoff(attempt), opts.signal);
         continue;

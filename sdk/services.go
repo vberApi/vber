@@ -740,28 +740,44 @@ func (s *VideosService) DownloadContent(ctx context.Context, id string, variant 
 	if variant != "" && variant != "video" {
 		q.Set("variant", variant)
 	}
-	resp, _, _, _, err := s.c.do(ctx, call{method: http.MethodGet, path: "/v1/videos/" + pid + "/content", query: q, redirect: true}, opts)
+	target, status, err := s.c.contentRedirect(ctx, "/v1/videos/"+pid+"/content", q, opts)
 	if err != nil {
 		return nil, err
 	}
+	if target == "" {
+		return nil, &APIError{Status: status, Message: "expected a redirect to the video file", class: ErrNotFound}
+	}
+	return s.c.download(ctx, target, opts)
+}
+
+// contentRedirect asks a /content endpoint for its redirect and returns the absolute URL it names
+// ("" when the answer carries no Location) with the status answered.
+func (c *Client) contentRedirect(ctx context.Context, path string, q url.Values, opts []RequestOption) (string, int, error) {
+	resp, _, _, _, err := c.do(ctx, call{method: http.MethodGet, path: path, query: q, redirect: true}, opts)
+	if err != nil {
+		return "", 0, err
+	}
 	loc := resp.Header.Get("Location")
 	if loc == "" {
-		return nil, &APIError{Status: resp.StatusCode, Message: "expected a redirect to the video file", class: ErrNotFound}
+		return "", resp.StatusCode, nil
 	}
-	base, _ := url.Parse(s.c.cfg.baseURL + "/")
+	base, _ := url.Parse(c.cfg.baseURL + "/")
 	target, err := base.Parse(loc)
 	if err != nil {
-		return nil, fmt.Errorf("vber: bad redirect %q: %w", loc, err)
+		return "", resp.StatusCode, fmt.Errorf("vber: bad redirect %q: %w", loc, err)
 	}
-	return s.c.download(ctx, target.String(), opts)
+	return target.String(), resp.StatusCode, nil
 }
 
 // ---- files ----------------------------------------------------------------------------------
 
-// FilesService registers and uploads input files.
+// FilesService registers and uploads input files, and manages the account's asset library.
 type FilesService struct{ c *Client }
 
-// New registers a file and returns its pre-signed upload instructions.
+// New registers a file and returns its pre-signed upload instructions (Upload). With Purpose
+// FilePurposeLibrary (which needs SHA256) a file the library already holds comes back as it is,
+// without Upload: there is nothing to send. A library with no room for the file returns an error
+// matching ErrBadRequest with Param "size".
 func (s *FilesService) New(ctx context.Context, p FileCreateParams, opts ...RequestOption) (*File, error) {
 	return doJSON[File](ctx, s.c, call{method: http.MethodPost, path: "/v1/files", body: p}, opts)
 }
@@ -775,26 +791,141 @@ func (s *FilesService) Get(ctx context.Context, id string, opts ...RequestOption
 	return doJSON[File](ctx, s.c, call{method: http.MethodGet, path: "/v1/files/" + pid}, opts)
 }
 
-// Upload registers the bytes (with their SHA-256), PUTs them to the pre-signed URL without the API
-// key and waits until the file is ready (up to 60 s). Pass *File.URL to any URL input parameter.
-func (s *FilesService) Upload(ctx context.Context, filename, contentType string, data []byte, opts ...RequestOption) (*File, error) {
-	if contentType == "" {
-		return nil, errors.New("vber: Upload needs a content type (e.g. image/png)")
+// List returns one page of the asset library, newest first.
+func (s *FilesService) List(ctx context.Context, p FileListParams, opts ...RequestOption) (*FileList, error) {
+	q := url.Values{}
+	if p.Limit > 0 {
+		q.Set("limit", strconv.Itoa(p.Limit))
 	}
-	sum := sha256.Sum256(data)
-	f, err := s.New(ctx, FileCreateParams{Filename: filename, ContentType: contentType, Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:])}, opts...)
+	setQ(q, "cursor", p.Cursor)
+	if p.Folder != nil {
+		q.Set("folder", *p.Folder)
+	}
+	if p.Recursive {
+		q.Set("recursive", "true")
+	}
+	setQ(q, "type", p.Type)
+	setQ(q, "tag", p.Tag)
+	setQ(q, "q", p.Q)
+	return doJSON[FileList](ctx, s.c, call{method: http.MethodGet, path: "/v1/files", query: q}, opts)
+}
+
+// ListAll iterates every file of the asset library across pages, fetching lazily:
+//
+//	for file, err := range client.Files.ListAll(ctx, vber.FileListParams{Folder: vber.Ptr("characters")}) { ... }
+func (s *FilesService) ListAll(ctx context.Context, p FileListParams, opts ...RequestOption) iter.Seq2[*File, error] {
+	return func(yield func(*File, error) bool) {
+		for {
+			page, err := s.List(ctx, p, opts...)
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+			for _, f := range page.Data {
+				if !yield(f, nil) {
+					return
+				}
+			}
+			if page.NextCursor == nil || *page.NextCursor == "" {
+				return
+			}
+			p.Cursor = *page.NextCursor
+		}
+	}
+}
+
+// Update renames, moves (Folder; Ptr("") is the top level) or re-tags a library file.
+func (s *FilesService) Update(ctx context.Context, id string, p FileUpdateParams, opts ...RequestOption) (*File, error) {
+	pid, err := pathID(id)
 	if err != nil {
 		return nil, err
 	}
-	if f.Upload == nil {
-		return nil, errors.New("vber: the file has no upload instructions")
-	}
-	h := http.Header{}
-	for k, v := range f.Upload.Headers {
-		h.Set(k, v)
-	}
-	if _, _, _, _, err := s.c.do(ctx, call{method: f.Upload.Method, path: f.Upload.URL, raw: data, headers: h, external: true}, opts); err != nil {
+	return doJSON[File](ctx, s.c, call{method: http.MethodPatch, path: "/v1/files/" + pid, body: p}, opts)
+}
+
+// Delete deletes a file and its content at once.
+func (s *FilesService) Delete(ctx context.Context, id string, opts ...RequestOption) (*FileDeleted, error) {
+	pid, err := pathID(id)
+	if err != nil {
 		return nil, err
+	}
+	return doJSON[FileDeleted](ctx, s.c, call{method: http.MethodDelete, path: "/v1/files/" + pid}, opts)
+}
+
+// Usage returns what the asset library holds against what it may hold, with its folders, and
+// whether the account has opened it (Enabled). While it is not open, MinPaid is the total the
+// account must have paid before it can open it, Paid what it has paid so far and Eligible whether
+// Enable would succeed now.
+func (s *FilesService) Usage(ctx context.Context, opts ...RequestOption) (*FileUsage, error) {
+	return doJSON[FileUsage](ctx, s.c, call{method: http.MethodGet, path: "/v1/files/usage"}, opts)
+}
+
+// Enable opens the account's asset library; nothing can be added to it before. It is done once per
+// account and is free; opening an open library changes nothing. An account that has not paid
+// MinPaid in total yet is refused with ErrBadRequest (code invalid_parameter) and a message that
+// names both amounts. Upload never opens the library for you.
+func (s *FilesService) Enable(ctx context.Context, opts ...RequestOption) (*FileUsage, error) {
+	return doJSON[FileUsage](ctx, s.c, call{method: http.MethodPost, path: "/v1/files/enable"}, opts)
+}
+
+// DownloadContent streams the content of a library file. The API answers with a redirect to a
+// short-lived storage link; the SDK follows it itself, without the API key. Close the result.
+func (s *FilesService) DownloadContent(ctx context.Context, id string, opts ...RequestOption) (*BinaryResponse, error) {
+	pid, err := pathID(id)
+	if err != nil {
+		return nil, err
+	}
+	target, status, err := s.c.contentRedirect(ctx, "/v1/files/"+pid+"/content", nil, opts)
+	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound && apiErr.Code == "" {
+			// A 404 without the API's own error: name what is missing.
+			return nil, &APIError{Status: apiErr.Status, Message: "no content for this file", RequestID: apiErr.RequestID, Header: apiErr.Header, class: ErrNotFound}
+		}
+		return nil, err
+	}
+	if target == "" {
+		return nil, &APIError{Status: status, Message: "expected a redirect to the file, got HTTP " + strconv.Itoa(status)}
+	}
+	return s.c.download(ctx, target, opts)
+}
+
+// Upload registers the bytes (with their SHA-256), PUTs them to the pre-signed URL without the API
+// key and waits until the file is ready (up to 60 s). Pass *File.URL (or File.ID) to any URL input
+// parameter. The file is a one-off input that expires; UploadWith uploads to the asset library.
+func (s *FilesService) Upload(ctx context.Context, filename, contentType string, data []byte, opts ...RequestOption) (*File, error) {
+	return s.UploadWith(ctx, FileUploadParams{Filename: filename, ContentType: contentType, Data: data}, opts...)
+}
+
+// UploadWith is Upload with the asset library options. With Purpose FilePurposeLibrary the file is
+// kept (in Folder, with Tags) until it is deleted, and bytes the library already holds are not sent
+// again: that file is returned.
+func (s *FilesService) UploadWith(ctx context.Context, p FileUploadParams, opts ...RequestOption) (*File, error) {
+	if p.ContentType == "" {
+		return nil, errors.New("vber: Upload needs a content type (e.g. image/png)")
+	}
+	sum := sha256.Sum256(p.Data)
+	f, err := s.New(ctx, FileCreateParams{
+		Filename: p.Filename, ContentType: p.ContentType, Size: int64(len(p.Data)), SHA256: hex.EncodeToString(sum[:]),
+		Purpose: p.Purpose, Folder: p.Folder, Tags: p.Tags,
+	}, opts...)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case f.Upload != nil:
+		h := http.Header{}
+		for k, v := range f.Upload.Headers {
+			h.Set(k, v)
+		}
+		if _, _, _, _, err := s.c.do(ctx, call{method: f.Upload.Method, path: f.Upload.URL, raw: p.Data, headers: h, external: true}, opts); err != nil {
+			return nil, err
+		}
+	case p.Purpose != FilePurposeLibrary:
+		return nil, errors.New("vber: the file has no upload instructions")
+	case f.Status == "ready":
+		// The library already holds these bytes: there is nothing to send or to wait for.
+		return f, nil
 	}
 	deadline := time.Now().Add(60 * time.Second)
 	interval := 250 * time.Millisecond

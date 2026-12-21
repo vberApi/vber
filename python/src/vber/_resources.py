@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union, cast
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, Union, cast
 
 from typing_extensions import Unpack
 
@@ -14,7 +14,10 @@ from ._models import (
     ChatCompletion,
     ChatCompletionChunk,
     EmbeddingsResponse,
+    FileDeleted,
+    FileList,
     FileObject,
+    FileUsage,
     ImagesResponse,
     Message,
     ModelDetail,
@@ -36,6 +39,8 @@ from ._types import (
     EmbeddingCreateParams,
     FileCreateParams,
     FileInput,
+    FileListParams,
+    FileUpdateParams,
     ImageEditParams,
     ImageGenerateParams,
     MessageCreateParams,
@@ -323,19 +328,81 @@ class Videos(_Sync):
 
 class Files(_Sync):
     def create(self, **params: Unpack[FileCreateParams]) -> FileObject:
+        """Registers a file and returns its pre-signed upload instructions (``upload``). With
+        ``purpose="library"`` (which needs ``sha256``) a file the library already holds comes back as
+        it is, without ``upload``: there is nothing to send."""
         return self._do(_post("/v1/files", dict(params), FileObject))
 
     def retrieve(self, id: str, **opts: Unpack[RequestOptions]) -> FileObject:
         return self._do(_get(f"/v1/files/{enc(id)}", FileObject, opts))
 
-    def upload(self, file: FileInput, *, content_type: Optional[str] = None, filename: Optional[str] = None, wait_ready: bool = True, ready_timeout: float = 60, **opts: Unpack[RequestOptions]) -> FileObject:
-        """Registers (with SHA-256), PUTs the bytes to the pre-signed URL (no key) and waits until ``ready``."""
+    def list(self, **params: Unpack[FileListParams]) -> SyncPage[FileObject]:
+        """The asset library, newest first; iterate the page to walk every following page."""
+        res: FileList = self._do(_get("/v1/files", FileList, {}, dict(params)))
+        return SyncPage(res.data, res.next_cursor, lambda c: self.list(**cast(FileListParams, {**params, "cursor": c})), res.meta)
+
+    def update(self, id: str, **params: Unpack[FileUpdateParams]) -> FileObject:
+        """Renames, moves (``folder``; ``""`` is the top level) or re-tags a library file; only the
+        members given are changed."""
+        body, opts = split(dict(params))
+        return self._do(Request("PATCH", f"/v1/files/{enc(id)}", json=body, cast=FileObject, options=opts))
+
+    def delete(self, id: str, **opts: Unpack[RequestOptions]) -> FileDeleted:
+        """Deletes a file and its content at once."""
+        return self._do(Request("DELETE", f"/v1/files/{enc(id)}", cast=FileDeleted, options=dict(opts)))
+
+    def usage(self, **opts: Unpack[RequestOptions]) -> FileUsage:
+        """What the asset library holds against what it may hold, with its folders, and whether the
+        account has opened it (``enabled``). While it is not open, ``min_paid`` is the total the account
+        must have paid before it can open it (``"0.0000"``: no condition), ``paid`` what it has paid so
+        far and ``eligible`` whether :meth:`enable` would succeed now."""
+        return self._do(_get("/v1/files/usage", FileUsage, opts))
+
+    def enable(self, **opts: Unpack[RequestOptions]) -> FileUsage:
+        """Opens the account's asset library; nothing can be added to it before. Done once per account
+        and free; opening an open library changes nothing. An account that has not paid ``min_paid`` in
+        total yet is refused with a ``BadRequestError`` (``invalid_parameter``) whose message names both
+        amounts. ``upload`` never opens the library for you."""
+        return self._do(Request("POST", "/v1/files/enable", cast=FileUsage, options=dict(opts)))
+
+    def download_content(self, id: str, **opts: Unpack[RequestOptions]) -> BinaryResponse:
+        """The content of a library file; the redirect is followed without the API key."""
+        return self._drive(_ops.download_file(id, save_to=None, base_url=self._client.base_url, opts=dict(opts)))
+
+    def upload(
+        self,
+        file: FileInput,
+        *,
+        content_type: Optional[str] = None,
+        filename: Optional[str] = None,
+        wait_ready: bool = True,
+        ready_timeout: float = 60,
+        purpose: Optional[Literal["input", "library"]] = None,
+        folder: Optional[str] = None,
+        tags: Optional[List[str]] = None,
+        **opts: Unpack[RequestOptions],
+    ) -> FileObject:
+        """Registers (with SHA-256), PUTs the bytes to the pre-signed URL (no key) and waits until
+        ``ready``. Pass ``file.url`` (or ``file.id``) to any URL input parameter. With
+        ``purpose="library"`` the file is kept until it is deleted (``folder`` and ``tags`` place it),
+        and bytes the library already holds are not sent again: that file is returned."""
         name, data, guessed = to_file(file, filename or "file")
         ctype = content_type or guessed
         if not ctype:
             raise ValueError("files.upload needs content_type= (e.g. 'image/png')")
-        return self._drive(_ops.upload_file(data, filename=filename or name, content_type=ctype, wait_ready=wait_ready, ready_timeout=ready_timeout, opts=dict(opts)))
-
+        return self._drive(
+            _ops.upload_file(
+                data,
+                filename=filename or name,
+                content_type=ctype,
+                wait_ready=wait_ready,
+                ready_timeout=ready_timeout,
+                opts=dict(opts),
+                purpose=purpose,
+                folder=folder,
+                tags=tags,
+            )
+        )
 
 class AccountResource(_Sync):
     def retrieve(self, **opts: Unpack[RequestOptions]) -> Account:
@@ -542,13 +609,56 @@ class AsyncFiles(_Async):
     async def retrieve(self, id: str, **opts: Unpack[RequestOptions]) -> FileObject:
         return await self._do(_get(f"/v1/files/{enc(id)}", FileObject, opts))
 
-    async def upload(self, file: FileInput, *, content_type: Optional[str] = None, filename: Optional[str] = None, wait_ready: bool = True, ready_timeout: float = 60, **opts: Unpack[RequestOptions]) -> FileObject:
+    async def list(self, **params: Unpack[FileListParams]) -> AsyncPage[FileObject]:
+        res: FileList = await self._do(_get("/v1/files", FileList, {}, dict(params)))
+        return AsyncPage(res.data, res.next_cursor, lambda c: self.list(**cast(FileListParams, {**params, "cursor": c})), res.meta)
+
+    async def update(self, id: str, **params: Unpack[FileUpdateParams]) -> FileObject:
+        body, opts = split(dict(params))
+        return await self._do(Request("PATCH", f"/v1/files/{enc(id)}", json=body, cast=FileObject, options=opts))
+
+    async def delete(self, id: str, **opts: Unpack[RequestOptions]) -> FileDeleted:
+        return await self._do(Request("DELETE", f"/v1/files/{enc(id)}", cast=FileDeleted, options=dict(opts)))
+
+    async def usage(self, **opts: Unpack[RequestOptions]) -> FileUsage:
+        return await self._do(_get("/v1/files/usage", FileUsage, opts))
+
+    async def enable(self, **opts: Unpack[RequestOptions]) -> FileUsage:
+        return await self._do(Request("POST", "/v1/files/enable", cast=FileUsage, options=dict(opts)))
+
+    async def download_content(self, id: str, **opts: Unpack[RequestOptions]) -> BinaryResponse:
+        return await self._drive(_ops.download_file(id, save_to=None, base_url=self._client.base_url, opts=dict(opts)))
+
+    async def upload(
+        self,
+        file: FileInput,
+        *,
+        content_type: Optional[str] = None,
+        filename: Optional[str] = None,
+        wait_ready: bool = True,
+        ready_timeout: float = 60,
+        purpose: Optional[Literal["input", "library"]] = None,
+        folder: Optional[str] = None,
+        tags: Optional[List[str]] = None,
+        **opts: Unpack[RequestOptions],
+    ) -> FileObject:
         name, data, guessed = to_file(file, filename or "file")
         ctype = content_type or guessed
         if not ctype:
             raise ValueError("files.upload needs content_type= (e.g. 'image/png')")
-        return await self._drive(_ops.upload_file(data, filename=filename or name, content_type=ctype, wait_ready=wait_ready, ready_timeout=ready_timeout, opts=dict(opts)))
-
+        return await self._drive(
+            _ops.upload_file(
+                data,
+                filename=filename or name,
+                content_type=ctype,
+                wait_ready=wait_ready,
+                ready_timeout=ready_timeout,
+                opts=dict(opts),
+                purpose=purpose,
+                folder=folder,
+                tags=tags,
+            )
+        )
 
 class AsyncAccountResource(_Async):
     async def retrieve(self, **opts: Unpack[RequestOptions]) -> Account:

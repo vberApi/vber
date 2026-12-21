@@ -5,6 +5,7 @@ import ai.vber.sdk.ChatCompletionStream;
 import ai.vber.sdk.FileInput;
 import ai.vber.sdk.Page;
 import ai.vber.sdk.RequestOptions;
+import ai.vber.sdk.ResponseMeta;
 import ai.vber.sdk.Stream;
 import ai.vber.sdk.errors.FileRejectedException;
 import ai.vber.sdk.errors.NotFoundException;
@@ -18,7 +19,10 @@ import ai.vber.sdk.internal.Multipart;
 import ai.vber.sdk.models.Account;
 import ai.vber.sdk.models.ChatCompletion;
 import ai.vber.sdk.models.EmbeddingsResponse;
+import ai.vber.sdk.models.FileDeleted;
+import ai.vber.sdk.models.FileList;
 import ai.vber.sdk.models.FileObject;
+import ai.vber.sdk.models.FileUsage;
 import ai.vber.sdk.models.ImagesResponse;
 import ai.vber.sdk.models.Message;
 import ai.vber.sdk.models.ModelDetail;
@@ -34,6 +38,10 @@ import ai.vber.sdk.models.VideoDeleted;
 import ai.vber.sdk.models.VideoList;
 import ai.vber.sdk.params.ChatCompletionParams;
 import ai.vber.sdk.params.EmbeddingParams;
+import ai.vber.sdk.params.FileCreateParams;
+import ai.vber.sdk.params.FileListParams;
+import ai.vber.sdk.params.FileUpdateParams;
+import ai.vber.sdk.params.FileUploadParams;
 import ai.vber.sdk.params.ImageEditParams;
 import ai.vber.sdk.params.ImageGenerateParams;
 import ai.vber.sdk.params.MessageParams;
@@ -57,6 +65,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Function;
 
 /** The API resources. Obtain them from {@code VberClient}. */
 public final class Resources {
@@ -125,6 +134,21 @@ public final class Resources {
                 }
                 u = next;
             }
+        }
+
+        /**
+         * Asks the API for a content redirect and downloads its target: the API call carries the key
+         * and the options, the file host only their timeout and maxRetries. An answer that is not a
+         * redirect throws what {@code missing} makes of it.
+         */
+        BinaryResponse redirected(Call c, RequestOptions o, Function<ResponseMeta, VberException> missing) {
+            HttpCore.Result r = http.send(c.redirectOk(), o);
+            HttpCore.readAll(r.response.body());
+            String location = r.response.headers().firstValue("location").orElse(null);
+            if (location == null) {
+                throw missing.apply(r.meta);
+            }
+            return download(URI.create(http.baseUrl() + "/").resolve(location).toString(), o);
         }
 
         /** Only the timeout and retries of per-call options reach a CDN or storage host (no headers, no key). */
@@ -541,21 +565,16 @@ public final class Resources {
 
         /** Same; the options apply to the API call, and only their timeout and maxRetries to the file host. */
         public BinaryResponse downloadContent(String id, String variant, RequestOptions o) {
-            Call c = Call.get("/v1/videos/" + HttpCore.pathId(id) + "/content").redirectOk();
+            Call c = Call.get("/v1/videos/" + HttpCore.pathId(id) + "/content");
             if (variant != null && !"video".equals(variant)) {
                 c.query("variant", variant);
             }
-            HttpCore.Result r = http.send(c, o);
-            HttpCore.readAll(r.response.body());
-            String location = r.response.headers().firstValue("location").orElse(null);
-            if (location == null) {
-                throw new NotFoundException("expected a redirect to the video file", r.meta.status(), null, null, null, r.meta.requestId(), null, null, r.meta.headers(), null);
-            }
-            return download(URI.create(http.baseUrl() + "/").resolve(location).toString(), o);
+            return redirected(c, o, m -> new NotFoundException("expected a redirect to the video file", m.status(), null, null, null,
+                    m.requestId(), null, null, m.headers(), null));
         }
     }
 
-    /** Input files for URL parameters. */
+    /** Input files for URL parameters, and the account's asset library. */
     public static final class Files extends Base {
         public Files(HttpCore http) { super(http); }
 
@@ -565,14 +584,18 @@ public final class Resources {
         }
 
         public FileObject create(String filename, String contentType, long size, String sha256, RequestOptions o) {
-            Map<String, Object> b = new LinkedHashMap<>();
-            b.put("filename", filename);
-            b.put("content_type", contentType);
-            b.put("size", size);
-            if (sha256 != null) {
-                b.put("sha256", sha256);
-            }
-            return http.json(Call.post("/v1/files", b), o, FileObject.class);
+            return create(FileCreateParams.of(filename, contentType, size).sha256(sha256), o);
+        }
+
+        /**
+         * Registers a file and returns its pre-signed upload instructions ({@code upload()}). With
+         * purpose "library" (which needs sha256) a file the library already holds comes back as it is,
+         * without {@code upload()}: there is nothing to send.
+         */
+        public FileObject create(FileCreateParams p) { return create(p, RequestOptions.NONE); }
+
+        public FileObject create(FileCreateParams p, RequestOptions o) {
+            return http.json(Call.post("/v1/files", p.toMap()), o, FileObject.class);
         }
 
         public FileObject retrieve(String id) { return retrieve(id, RequestOptions.NONE); }
@@ -581,29 +604,107 @@ public final class Resources {
             return http.json(Call.get("/v1/files/" + HttpCore.pathId(id)), o, FileObject.class);
         }
 
+        public Page<FileObject> list() { return list(new FileListParams(), RequestOptions.NONE); }
+
+        public Page<FileObject> list(FileListParams p) { return list(p, RequestOptions.NONE); }
+
+        /** Lists the asset library, newest first; iterating the page walks every following page (with the same options). */
+        public Page<FileObject> list(FileListParams p, RequestOptions o) {
+            Call c = Call.get("/v1/files");
+            p.toMap().forEach(c::query);
+            FileList res = http.json(c, o, FileList.class);
+            return new Page<>(res.data(), res.nextCursor(), cursor -> {
+                FileListParams next = new FileListParams();
+                p.toMap().forEach(next::put);
+                return list(next.cursor(cursor), o);
+            }, res.meta());
+        }
+
+        /** Renames, moves (folder; "" is the top level) or re-tags a library file; only the members set are sent. */
+        public FileObject update(String id, FileUpdateParams p) { return update(id, p, RequestOptions.NONE); }
+
+        public FileObject update(String id, FileUpdateParams p, RequestOptions o) {
+            return http.json(Call.post("/v1/files/" + HttpCore.pathId(id), p.toMap()).method("PATCH"), o, FileObject.class);
+        }
+
+        /** Deletes a file and its content at once. */
+        public FileDeleted delete(String id) { return delete(id, RequestOptions.NONE); }
+
+        public FileDeleted delete(String id, RequestOptions o) {
+            return http.json(Call.get("/v1/files/" + HttpCore.pathId(id)).method("DELETE"), o, FileDeleted.class);
+        }
+
+        /**
+         * What the asset library holds against what it may hold, with its folders, and whether the
+         * account has opened it (enabled()). While it is not open, minPaid() is the total the account
+         * must have paid before it can open it, paid() what it has paid so far and eligible() whether
+         * enable() would succeed now.
+         */
+        public FileUsage usage() { return usage(RequestOptions.NONE); }
+
+        public FileUsage usage(RequestOptions o) { return http.json(Call.get("/v1/files/usage"), o, FileUsage.class); }
+
+        /**
+         * Opens the account's asset library; nothing can be added to it before. Done once per account
+         * and free; opening an open library changes nothing. An account that has not paid minPaid() in
+         * total yet is refused with a BadRequestException (invalid_parameter) whose message names both
+         * amounts. upload never opens the library for you.
+         */
+        public FileUsage enable() { return enable(RequestOptions.NONE); }
+
+        public FileUsage enable(RequestOptions o) {
+            return http.json(Call.get("/v1/files/enable").method("POST"), o, FileUsage.class);
+        }
+
+        /** The content of a library file; the SDK follows the redirect to storage without the API key. */
+        public BinaryResponse downloadContent(String id) { return downloadContent(id, RequestOptions.NONE); }
+
+        /** Same; the options apply to the API call, and only their timeout and maxRetries to the file host. */
+        public BinaryResponse downloadContent(String id, RequestOptions o) {
+            return redirected(Call.get("/v1/files/" + HttpCore.pathId(id) + "/content"), o,
+                    m -> new VberException("expected a redirect to the file, got HTTP " + m.status()));
+        }
+
         /**
          * Registers the bytes (with their SHA-256), PUTs them to the pre-signed URL without the API key
-         * and waits until the file is ready (60 s). Pass {@code file.url()} to any URL parameter.
+         * and waits until the file is ready (60 s). Pass {@code file.url()} (or {@code file.id()}) to
+         * any URL parameter.
          */
-        public FileObject upload(FileInput file) { return upload(file, RequestOptions.NONE); }
+        public FileObject upload(FileInput file) { return upload(file, null, RequestOptions.NONE); }
 
         /**
          * Same; the options apply to the API calls (the idempotency key to the registration), and only
          * their timeout and maxRetries to the upload to storage.
          */
-        public FileObject upload(FileInput file, RequestOptions o) {
+        public FileObject upload(FileInput file, RequestOptions o) { return upload(file, null, o); }
+
+        /**
+         * Uploads with the library options: with purpose "library" ({@code FileUploadParams.library()})
+         * the file is kept until it is deleted, and bytes the library already holds are not sent again:
+         * that file is returned.
+         */
+        public FileObject upload(FileInput file, FileUploadParams p) { return upload(file, p, RequestOptions.NONE); }
+
+        public FileObject upload(FileInput file, FileUploadParams p, RequestOptions o) {
             String type = file.contentType();
             if (type == null) {
                 throw new VberException("upload needs a content type (FileInput contentType)");
             }
             byte[] bytes = file.bytes();
-            FileObject f = create(file.filename(), type, bytes.length, sha256(bytes), o);
-            if (f.upload() == null) {
+            FileCreateParams reg = FileCreateParams.of(file.filename(), type, bytes.length).sha256(sha256(bytes));
+            Map<String, Object> options = p == null ? Map.of() : p.toMap();
+            options.forEach(reg::put);
+            FileObject f = create(reg, o);
+            if (f.upload() != null) {
+                Call put = Call.raw(f.upload().method(), f.upload().url(), bytes, null).external();
+                f.upload().headers().forEach(put::header);
+                HttpCore.readAll(http.send(put, external(o)).response.body());
+            } else if (!"library".equals(options.get("purpose"))) {
                 throw new VberException("the file has no upload instructions");
+            } else if ("ready".equals(f.status())) {
+                // The library already holds these bytes: there is nothing to send or to wait for.
+                return f;
             }
-            Call put = Call.raw(f.upload().method(), f.upload().url(), bytes, null).external();
-            f.upload().headers().forEach(put::header);
-            HttpCore.readAll(http.send(put, external(o)).response.body());
             Instant deadline = Instant.now().plusSeconds(60);
             long interval = 250;
             while (true) {

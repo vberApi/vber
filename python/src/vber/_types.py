@@ -27,6 +27,8 @@ __all__ = [
     "MessageCreateParams",
     "ResponseCreateParams",
     "FileCreateParams",
+    "FileListParams",
+    "FileUpdateParams",
 ]
 
 FileInput = Union[bytes, "os.PathLike[str]", Tuple[str, bytes], Tuple[str, bytes, str], IO[bytes]]
@@ -200,6 +202,35 @@ class FileCreateParams(RequestOptions, total=False):
     content_type: Required[str]
     size: Required[int]
     sha256: str
+    """Hex SHA-256 of the content; required when ``purpose`` is ``"library"``."""
+    purpose: Literal["input", "library"]
+    """``"library"`` keeps the file in the asset library until it is deleted; omitted, it is a
+    one-off input that expires."""
+    folder: str
+    """Library only: folder path, segments separated by ``/``."""
+    tags: List[str]
+    """Library only."""
+
+
+class FileListParams(TypedDict, total=False):
+    cursor: str
+    limit: int
+    folder: str
+    """Only the files in this folder (``""`` is the top level)."""
+    recursive: bool
+    """With ``folder``, include the folders below it."""
+    type: Literal["image", "video", "audio"]
+    tag: str
+    q: str
+    """Only files whose name contains this text."""
+
+
+class FileUpdateParams(RequestOptions, total=False):
+    filename: str
+    folder: str
+    """The new folder path; ``""`` moves the file to the top level."""
+    tags: List[str]
+    """Replaces the tags of the file; ``[]`` clears them."""
 
 
 OPTION_KEYS = frozenset(RequestOptions.__annotations__)

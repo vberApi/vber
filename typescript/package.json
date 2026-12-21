@@ -1,6 +1,6 @@
 {
   "name": "@vber.ai/sdk",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Official TypeScript / JavaScript SDK for the vber.ai API: chat, embeddings, images, audio, video and async tasks behind one key.",
   "keywords": [
     "vber",

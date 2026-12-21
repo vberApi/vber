@@ -27,6 +27,7 @@ Reference: `/llms-full.txt` on the vber.ai site (the whole API in plain text) an
   the `cost` of your own calls for a run's total.
 - **Models**: `GET /v1/models` (filter `modality`, `task_type`) and `GET /v1/models/{id}` (input
   JSON Schema, prices). Send only parameters the schema lists: in a task's `input` and in MCP tool calls any other member is refused with `unsupported_parameter` (`param` names it).
+  A model with `status: "deprecated"` still works; `retires_at` (Unix seconds, when set) is when it stops and calls fail with `model_retired` (for 90 days, then `model_not_found`), and `replacement` (when set) is the model ID to move to.
 - **Async models** (video and long jobs) use `POST /v1/tasks` with `{"model", "input"}`; the model's
   `endpoint` field says which path to call.
 
@@ -87,6 +88,33 @@ Reference: `/llms-full.txt` on the vber.ai site (the whole API in plain text) an
   support stopped after it started can carry a charge, shown in `cost`). Result URLs expire with the
   retention period: copy what you keep.
 
+## Asset library
+
+Reference files used again and again go in the asset library: `POST /v1/files` with
+`purpose: "library"` (plus `sha256`, required; optional `folder`, `tags`) keeps the file until it is
+deleted, where a plain upload expires after a day. The library is deduplicated by SHA-256: when it
+already holds the bytes, the answer is that file without `upload`, and there is nothing to PUT. Use
+a file as an input by its id (`file_…`) wherever a URL is accepted. `GET /v1/files` lists
+(`folder`, `recursive`, `type`, `tag`, `q`, `cursor`), `PATCH /v1/files/{id}` renames, moves and
+re-tags, `GET /v1/files/{id}/content` redirects to the bytes, `DELETE /v1/files/{id}` deletes for
+good (ask the user first), and `GET /v1/files/usage` is the quota (`bytes_used` of `bytes_limit`); a
+full library answers `400 invalid_parameter` on `size`.
+
+The account opens its library once before anything can be added: in the console under Library, or
+with `POST /v1/files/enable` (no body, free; answers the same object as `GET /v1/files/usage`, and
+changes nothing when the library is open). The platform may require the account to have paid a
+total amount first. `GET /v1/files/usage` says where it stands: `enabled`, `enabled_at`, `min_paid`
+(`"0.0000"` = no condition), `paid`, and `eligible` (opening would succeed now). Until `paid`
+reaches `min_paid`, `POST /v1/files/enable` answers `400 invalid_parameter` with both amounts in
+the message; creating a library file in a library that is not open answers `400 invalid_parameter`
+on `purpose`. Opening is the account owner's decision: when the library is not open, tell the user
+(and what it takes, from `usage`) and open it only when they ask; an upload never opens it.
+
+```sh
+curl https://api.vber.ai/v1/files -H "Authorization: Bearer $VBER_API_KEY" -H "Content-Type: application/json" \
+  -d '{"filename":"fox.png","content_type":"image/png","size":482113,"sha256":"<hex sha-256>","purpose":"library","folder":"characters/fox"}'
+```
+
 ## Errors
 
 `{"error": {"type", "code", "message", "param", "request_id"}}` — branch on `code` (then `type`), log
@@ -99,7 +127,7 @@ Reference: `/llms-full.txt` on the vber.ai site (the whole API in plain text) an
 | 401 | `authentication_error` | `invalid_api_key`, `revoked_api_key` | Stop: the key is wrong or revoked. Ask the user for a valid key. |
 | 402 | `billing_error` | `insufficient_balance`, `spend_limit_exceeded`, `max_cost_exceeded`, `account_restricted` | Money: stop and tell the user (top up, raise the key's limit, settle the account). `max_cost_exceeded`: nothing ran; the request's estimate is above its `max_cost` — make it smaller or ask before raising the cap. |
 | 403 | `permission_error` | `account_suspended`, `ip_not_allowed`, `scope_not_allowed` | Stop and tell the user; the account or key settings must change. |
-| 404 | `not_found_error` | `model_not_found`, `resource_not_found` | Check the id (`GET /v1/models` lists the current names). |
+| 404 | `not_found_error` | `model_not_found`, `model_retired`, `resource_not_found` | Check the id (`GET /v1/models` lists the current names). `model_retired`: the model was retired in the last 90 days (`details.retired_at`, Unix seconds); do not retry. Tell the user, then switch to `details.replacement` if they agree — read its input schema and price with `GET /v1/models/{id}` first, both can differ. When it is `null`, ask which model to use. |
 | 409 | `conflict_error` | `request_in_progress` | The first request with this key is still running: wait, then retry with the same key. |
 | 409 | `conflict_error` | `task_not_cancellable` | The task has started or finished: it can no longer be canceled and is not affected. Do not retry: a running task is charged only for what it produces (cancelable again if it returns to `queued`); a finished one keeps its final `cost`. |
 | 422 | `invalid_request_error` | `idempotency_key_reused` | The key belongs to a different body: a new request needs a new key. |

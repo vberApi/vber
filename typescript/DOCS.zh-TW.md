@@ -3,7 +3,7 @@ title: TypeScript SDK
 description: 官方 TypeScript 與 JavaScript 用戶端：支援 Node 18+、Deno、Bun 與 Edge 執行環境。
 sdk: typescript
 package: '@vber.ai/sdk'
-version: 0.1.5
+version: 0.1.6
 install: npm install @vber.ai/sdk
 order: 1
 ---
@@ -259,6 +259,42 @@ const file = await client.files.upload(data, { filename, contentType });
 await client.tasks.run({ model: 'seedance-2-5', input: { prompt, image_url: file.url } });
 ```
 
+## 資源庫
+
+以 `purpose: "library"` 上傳的檔案會保留在帳戶的資源庫中，直到你刪除為止（一次性的輸入檔會在一天後過期）。資源庫以 SHA-256
+去除重複：上傳資源庫已有的內容時，會直接回傳既有的檔案，不會再次傳送。凡是接受 URL 的輸入參數，都可以直接填入資源庫檔案的 id
+（`file_…`）。`list` 可依資料夾、類型、標籤與檔名篩選；`update` 可重新命名、搬移與更換標籤；`delete` 會釋出空間；
+`downloadContent` 會下載內容；`usage` 會回報配額（`bytes_used` 與 `bytes_limit`）以及各資料夾的用量。
+
+**資源庫需要先開通一次。** 帳戶開通資源庫之前，無法加入任何檔案：到主控台的「資源庫」頁面開通，或呼叫
+`client.files.enable()`。開通免費，每個帳戶只需一次；平台可能要求帳戶的累計儲值金額先達到門檻（`min_paid`；
+`"0.0000"` 代表沒有條件）。`usage` 會告訴你帳戶目前的狀態：`enabled`，以及尚未開通時的 `min_paid`、`paid`
+與 `eligible`（現在開通是否會成功）。門檻未達到時，開通會以 `BadRequestError`（`invalid_parameter`）失敗，訊息中會寫明這兩個金額；
+上傳到尚未開通的資源庫則會收到 `purpose` 上的 `invalid_parameter`。`upload` 不會替你開通資源庫。
+
+```ts
+const library = await client.files.usage();
+if (!library.enabled) {
+  if (library.eligible) await client.files.enable(); // once per account, free
+  else console.log(`opens at ${library.min_paid} paid in total; ${library.paid} so far`);
+}
+```
+
+```ts
+const asset = await client.files.upload(data, {
+  filename,
+  contentType,
+  purpose: 'library',
+  folder: 'characters/fox',
+  tags: ['reference'],
+});
+await client.tasks.run({ model: 'seedance-2-5', input: { prompt, image_url: asset.id } });
+
+for await (const f of await client.files.list({ folder: 'characters', recursive: true })) console.log(f.id, f.filename);
+const usage = await client.files.usage();
+console.log(`${usage.bytes_used} of ${usage.bytes_limit} bytes`, usage.folders);
+```
+
 ## 帳戶與模型
 
 ```ts
@@ -272,6 +308,10 @@ const detail = await client.models.retrieve('seedance-2-5'); // input_schema, ou
 ```
 
 帶金鑰呼叫時顯示的是你帳戶的價格；`apiKey: null` 時則是公開價格。
+
+即將下架的模型，`status` 為 `"deprecated"`，仍可正常呼叫。`retires_at`（Unix 秒；未設定結束時間時為 `undefined`）
+是它停止服務的時間：屆時模型會從清單移除，呼叫它在 90 天內會得到 `model_retired`，之後則是 `model_not_found`。`replacement` 是建議改用的模型 ID，
+有指定時才會出現。
 
 ## 相容介面
 
@@ -300,6 +340,7 @@ const response = await client.responses.create({ model, input: 'Write a tagline.
 | `MaxCostExceededError` | 402 | `max_cost_exceeded` |
 | `PermissionDeniedError` | 403 | `account_suspended`、`ip_not_allowed`、`scope_not_allowed` |
 | `NotFoundError` | 404 | `model_not_found`、`resource_not_found` |
+| `ModelRetiredError` | 404 | `model_retired` |
 | `ConflictError` | 409 | `request_in_progress` |
 | `TaskNotCancellableError` | 409 | `task_not_cancellable` |
 | `IdempotencyKeyReusedError` | 422 | `idempotency_key_reused` |
@@ -331,6 +372,23 @@ try {
   } else if (e instanceof APIError) {
     console.error(e.code, e.message, e.requestId); // quote the request id to support
   } else throw e;
+}
+```
+
+曾經上架、在最近 90 天內下架的模型，會回 `model_retired` 而不是 `model_not_found`。`ModelRetiredError` 繼承 `NotFoundError`，
+原本處理模型不存在的程式碼仍會接到它；它不會重試，也不收費。`retiredAt` 是模型下架的時間（Unix 秒），`replacement`
+是替代模型的 ID；沒有指定替代模型或替代模型已不再販售時為 `null`。超過 90 天後，這個 ID 會和任何不存在的名稱一樣回
+`model_not_found`。替代模型接受的輸入與價格可能不同：改用之前先讀取它的模型詳情。
+
+```ts
+import { ModelRetiredError } from '@vber.ai/sdk';
+
+try {
+  await client.tasks.create({ model, input });
+} catch (e) {
+  if (!(e instanceof ModelRetiredError)) throw e;
+  // retiredAt is Unix seconds; replacement is null when no model is named
+  console.warn(`${model} was retired; switch to ${e.replacement ?? 'another model'}`);
 }
 ```
 

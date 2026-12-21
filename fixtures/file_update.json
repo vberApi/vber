@@ -1,0 +1,49 @@
+{
+  "note": "The asset library; shape from the OpenAPI contract.",
+  "synthetic": true,
+  "request": {
+    "method": "PATCH",
+    "path": "/v1/files/file_01MAB3PDGVF13BC6QRF30W7B7G",
+    "body": {
+      "filename": "fox-front.png",
+      "folder": "characters/approved",
+      "tags": [
+        "reference",
+        "approved"
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Cache-Control": "private, no-store",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Ratelimit-Limit": "3000",
+      "X-Ratelimit-Remaining": "2986",
+      "X-Ratelimit-Reset": "1",
+      "X-Request-Id": "req_01M9T0SYNTHETIC0000000L04"
+    },
+    "body": {
+      "id": "file_01MAB3PDGVF13BC6QRF30W7B7G",
+      "object": "file",
+      "filename": "fox-front.png",
+      "content_type": "image/png",
+      "size": 68,
+      "status": "ready",
+      "url": "https://api.vber.ai/v1/files/file_01MAB3PDGVF13BC6QRF30W7B7G",
+      "created_at": 1797816792,
+      "expires_at": null,
+      "purpose": "library",
+      "folder": "characters/approved",
+      "tags": [
+        "reference",
+        "approved"
+      ],
+      "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "media": {
+        "width": 8,
+        "height": 8
+      }
+    }
+  }
+}

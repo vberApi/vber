@@ -6,8 +6,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -737,5 +739,318 @@ func TestUploadErrorHidesStorageBody(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "private-bucket") {
 		t.Fatalf("%q leaks the bucket", err.Error())
+	}
+}
+
+func TestFilesListUpdateDeleteUsage(t *testing.T) {
+	needFixtures(t)
+	list, updated, deleted, usage := fixture(t, "file_list"), fixture(t, "file_update"), fixture(t, "file_delete"), fixture(t, "file_usage")
+	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
+		switch {
+		case r.Method == http.MethodPatch:
+			write(w, updated)
+		case r.Method == http.MethodDelete:
+			write(w, deleted)
+		case r.URL.Path == "/v1/files/usage":
+			write(w, usage)
+		case r.URL.Query().Get("cursor") != "":
+			writeJSON(w, 200, map[string]any{"object": "list", "data": []any{map[string]any{"id": "file_last", "object": "file", "expires_at": 1797900000}}, "next_cursor": nil})
+		default:
+			write(w, list)
+		}
+	})
+	c := newClient(t, s)
+	page, err := c.Files.List(ctx, vber.FileListParams{Limit: 2, Folder: vber.Ptr(""), Recursive: true, Type: "image", Tag: "reference", Q: "fox"})
+	if err != nil || page.Object != "list" || len(page.Data) != 2 || page.NextCursor == nil || page.Meta().RequestID == "" {
+		t.Fatalf("%+v %v", page, err)
+	}
+	got := s.call(0)
+	if got.Method != http.MethodGet || got.Path != "/v1/files" || len(got.Query) != 6 || got.Query["limit"][0] != "2" || got.Query["recursive"][0] != "true" ||
+		got.Query["type"][0] != "image" || got.Query["tag"][0] != "reference" || got.Query["q"][0] != "fox" {
+		t.Fatalf("list request %+v", got)
+	}
+	// The top level is asked for with an empty folder; without Folder the member is not sent.
+	if v, ok := got.Query["folder"]; !ok || v[0] != "" {
+		t.Fatalf("folder %v", got.Query)
+	}
+	fox, clip := page.Data[0], page.Data[1]
+	if fox.Purpose != vber.FilePurposeLibrary || fox.Folder != "characters/fox" || len(fox.Tags) != 1 || fox.Tags[0] != "reference" || len(fox.SHA256) != 64 ||
+		fox.ExpiresAt != nil || fox.Media == nil || fox.Media.Width != 8 || fox.Media.Height != 8 || fox.Media.FPS != 0 {
+		t.Fatalf("file %+v", fox)
+	}
+	if clip.Folder != "" || len(clip.Tags) != 0 || clip.Media.DurationSeconds != 4 || clip.Media.FPS != 24 || clip.Size != 1048576 {
+		t.Fatalf("file %+v", clip)
+	}
+
+	var ids []string
+	for f, err := range c.Files.ListAll(ctx, vber.FileListParams{Limit: 2}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, f.ID)
+		if f.ID == "file_last" && (f.ExpiresAt == nil || *f.ExpiresAt != 1797900000) {
+			t.Fatalf("expires_at %v", f.ExpiresAt)
+		}
+	}
+	if len(ids) != 3 || ids[2] != "file_last" || s.count() != 3 {
+		t.Fatalf("ids %v after %d requests", ids, s.count())
+	}
+	if _, sent := s.call(1).Query["folder"]; sent || len(s.call(1).Query["cursor"]) != 0 || s.call(2).Query["cursor"][0] != *page.NextCursor || s.call(2).Query["limit"][0] != "2" {
+		t.Fatalf("pages %+v %+v", s.call(1).Query, s.call(2).Query)
+	}
+
+	f, err := c.Files.Update(ctx, fox.ID, vber.FileUpdateParams{Filename: "fox-front.png", Folder: vber.Ptr("characters/approved"), Tags: []string{"reference", "approved"}})
+	if err != nil || f.Filename != "fox-front.png" || f.Folder != "characters/approved" || len(f.Tags) != 2 {
+		t.Fatalf("%+v %v", f, err)
+	}
+	if got := s.call(3); got.Method != http.MethodPatch || got.Path != "/v1/files/"+fox.ID || len(s.json(t, 3)) != 3 {
+		t.Fatalf("update %+v %s", got, got.Body)
+	}
+	// Only the members that are set are sent; the top level and no tags are sendable.
+	for i, tc := range []struct {
+		p    vber.FileUpdateParams
+		want string
+	}{
+		{vber.FileUpdateParams{Filename: "a.png"}, `{"filename":"a.png"}`},
+		{vber.FileUpdateParams{Folder: vber.Ptr("")}, `{"folder":""}`},
+		{vber.FileUpdateParams{Tags: []string{}}, `{"tags":[]}`},
+	} {
+		if _, err := c.Files.Update(ctx, fox.ID, tc.p); err != nil || string(s.call(4+i).Body) != tc.want {
+			t.Fatalf("update sent %s, want %s (%v)", s.call(4+i).Body, tc.want, err)
+		}
+	}
+
+	d, err := c.Files.Delete(ctx, fox.ID)
+	if err != nil || !d.Deleted || d.Object != "file.deleted" || d.ID != fox.ID {
+		t.Fatalf("%+v %v", d, err)
+	}
+	if got := s.call(7); got.Method != http.MethodDelete || got.Path != "/v1/files/"+fox.ID {
+		t.Fatalf("delete %+v", got)
+	}
+	u, err := c.Files.Usage(ctx)
+	if err != nil || u.Object != "file.usage" || u.BytesUsed != 1048644 || u.BytesLimit != 1073741824 || u.Files != 2 || len(u.Folders) != 2 {
+		t.Fatalf("%+v %v", u, err)
+	}
+	if top, sub := u.Folders[0], u.Folders[1]; top.Path != "" || top.Bytes != 1048576 || sub.Path != "characters/fox" || sub.Files != 1 || sub.Bytes != 68 {
+		t.Fatalf("folders %+v", u.Folders)
+	}
+	if got := s.call(8); got.Method != http.MethodGet || got.Path != "/v1/files/usage" {
+		t.Fatalf("usage %+v", got)
+	}
+	if !u.Enabled || u.EnabledAt == nil || *u.EnabledAt != 1797816000 || u.MinPaid != "10.0000" || u.Paid != "25.0000" || !u.Eligible {
+		t.Fatalf("access %+v", u)
+	}
+}
+
+func TestFilesEnable(t *testing.T) {
+	needFixtures(t)
+	opened := fixture(t, "file_enable")
+	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) { write(w, opened) })
+	u, err := newClient(t, s).Files.Enable(ctx)
+	if err != nil || u.Object != "file.usage" || !u.Enabled || u.EnabledAt == nil || *u.EnabledAt != 1797816000 || !u.Eligible || u.MinPaid != vber.Money("10.0000") || u.Files != 0 {
+		t.Fatalf("%+v %v", u, err)
+	}
+	if got := s.call(0); got.Method != http.MethodPost || got.Path != "/v1/files/enable" || len(got.Body) != 0 {
+		t.Fatalf("enable %+v", got)
+	}
+	if u.Meta().RequestID == "" {
+		t.Fatal("no request id")
+	}
+
+	// Not paid enough in total: refused, and the message names both amounts.
+	refused := fixture(t, "error_400_library_not_eligible")
+	no := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) { write(w, refused) })
+	_, err = newClient(t, no).Files.Enable(ctx)
+	var apiErr *vber.APIError
+	if !errors.As(err, &apiErr) || !errors.Is(err, vber.ErrBadRequest) || apiErr.Code != "invalid_parameter" || apiErr.Param != "" || !strings.Contains(apiErr.Message, "$10.0000 in total") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// Opening the library is the account's own act: an upload to a library that is not open fails
+// with the server's answer and sends nothing else.
+func TestUploadNeverOpensTheLibrary(t *testing.T) {
+	needFixtures(t)
+	closed := fixture(t, "error_400_library_not_open")
+	api := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) { write(w, closed) })
+	_, err := newClient(t, api).Files.UploadWith(ctx, vber.FileUploadParams{Filename: "fox.png", ContentType: "image/png", Data: []byte("test"), Purpose: vber.FilePurposeLibrary})
+	var apiErr *vber.APIError
+	if !errors.As(err, &apiErr) || !errors.Is(err, vber.ErrBadRequest) || apiErr.Code != "invalid_parameter" || apiErr.Param != "purpose" {
+		t.Fatalf("%v", err)
+	}
+	if api.count() != 1 || api.call(0).Path != "/v1/files" {
+		t.Fatalf("%d requests, first %+v", api.count(), api.call(0))
+	}
+}
+
+func TestFilesDownloadContent(t *testing.T) {
+	needFixtures(t)
+	redirect := fixture(t, "file_content")
+	storage := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("\x89PNG bytes"))
+	})
+	// The recorded redirect, pointed at the test's storage host.
+	loc, err := url.Parse(redirect.Headers["Location"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	redirect.Headers["Location"] = storage.URL + loc.RequestURI()
+	api := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) { write(w, redirect) })
+	b, err := newClient(t, api, vber.WithHeader("X-Secret", "s")).Files.DownloadContent(ctx, "file_01MAB3PDGVF13BC6QRF30W7B7G")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := b.Bytes(); err != nil || string(data) != "\x89PNG bytes" || b.ContentType != "image/png" {
+		t.Fatalf("%q %v", data, err)
+	}
+	if got := api.call(0); got.Path != "/v1/files/file_01MAB3PDGVF13BC6QRF30W7B7G/content" || got.Header.Get("Authorization") != "Bearer "+testKey || got.Header.Get("X-Secret") != "s" {
+		t.Fatalf("API request %+v", got)
+	}
+	got := storage.call(0)
+	if got.Path != loc.Path || got.Query["X-Amz-Signature"][0] != loc.Query().Get("X-Amz-Signature") {
+		t.Fatalf("storage request %+v", got)
+	}
+	if h := got.Header; h.Get("Authorization") != "" || h.Get("X-Secret") != "" || h.Get("Idempotency-Key") != "" {
+		t.Fatalf("storage got %v", h)
+	}
+
+	// No redirect: a bare 404, the API's own 404, and an answer that is not a redirect at all.
+	var apiErr *vber.APIError
+	bare := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) { w.WriteHeader(http.StatusNotFound) })
+	_, err = newClient(t, bare).Files.DownloadContent(ctx, "file_x")
+	if !errors.As(err, &apiErr) || !errors.Is(err, vber.ErrNotFound) || apiErr.Status != 404 || apiErr.Message != "no content for this file" {
+		t.Fatalf("bare 404: %v", err)
+	}
+	missing := fixture(t, "error_404_task")
+	own := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) { write(w, missing) })
+	_, err = newClient(t, own).Files.DownloadContent(ctx, "file_x")
+	if !errors.As(err, &apiErr) || !errors.Is(err, vber.ErrNotFound) || apiErr.Code != "resource_not_found" {
+		t.Fatalf("API 404: %v", err)
+	}
+	plain := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) { writeJSON(w, 200, map[string]any{}) })
+	_, err = newClient(t, plain).Files.DownloadContent(ctx, "file_x")
+	if !errors.As(err, &apiErr) || errors.Is(err, vber.ErrNotFound) || apiErr.Message != "expected a redirect to the file, got HTTP 200" {
+		t.Fatalf("no redirect: %v", err)
+	}
+	if storage.count() != 1 {
+		t.Fatalf("storage saw %d requests", storage.count())
+	}
+}
+
+func TestFilesLibraryCreateAndUpload(t *testing.T) {
+	needFixtures(t)
+	created := fixtureBody(t, "file_create_library")
+	storage := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) { w.WriteHeader(200) })
+	created["upload"].(map[string]any)["url"] = storage.URL + "/uploads/fox.png?X-Amz-Signature=abc"
+	ready := fixtureBody(t, "file_create_duplicate")
+	api := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
+		if r.Method == http.MethodPost {
+			writeJSON(w, 200, created)
+			return
+		}
+		writeJSON(w, 200, ready)
+	})
+	c := newClient(t, api)
+	sum := "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" // SHA-256 of "test"
+	f, err := c.Files.New(ctx, vber.FileCreateParams{Filename: "fox.png", ContentType: "image/png", Size: 68, SHA256: sum,
+		Purpose: vber.FilePurposeLibrary, Folder: "characters/fox", Tags: []string{"reference"}})
+	if err != nil || f.Status != "pending" || f.Upload == nil || f.ExpiresAt != nil || f.URL != nil || f.Purpose != "library" {
+		t.Fatalf("%+v %v", f, err)
+	}
+	want := map[string]any{"filename": "fox.png", "content_type": "image/png", "size": float64(68), "sha256": sum,
+		"purpose": "library", "folder": "characters/fox", "tags": []any{"reference"}}
+	if got := api.json(t, 0); !reflect.DeepEqual(got, want) {
+		t.Fatalf("create sent %v", got)
+	}
+
+	f, err = c.Files.UploadWith(ctx, vber.FileUploadParams{Filename: "fox.png", ContentType: "image/png", Data: []byte("test"),
+		Purpose: vber.FilePurposeLibrary, Folder: "characters/fox", Tags: []string{"reference"}})
+	if err != nil || f.Status != "ready" || f.Media == nil || f.ExpiresAt != nil {
+		t.Fatalf("%+v %v", f, err)
+	}
+	want["size"] = float64(4)
+	if got := api.json(t, 1); !reflect.DeepEqual(got, want) {
+		t.Fatalf("upload registered %v", got)
+	}
+	put := storage.call(0)
+	if put.Method != http.MethodPut || put.Header.Get("Authorization") != "" || string(put.Body) != "test" || put.Header.Get("Content-Type") != "image/png" {
+		t.Fatalf("put %+v", put)
+	}
+	if api.count() != 3 || api.call(2).Method != http.MethodGet || api.call(2).Path != "/v1/files/"+f.ID {
+		t.Fatalf("%d API requests", api.count())
+	}
+}
+
+func TestFilesUploadDeduplicated(t *testing.T) {
+	needFixtures(t)
+	duplicate := fixture(t, "file_create_duplicate")
+	api := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) { write(w, duplicate) })
+	c := newClient(t, api)
+	f, err := c.Files.UploadWith(ctx, vber.FileUploadParams{Filename: "fox.png", ContentType: "image/png", Data: []byte("test"), Purpose: vber.FilePurposeLibrary})
+	if err != nil || f.Status != "ready" || f.Upload != nil || f.ID != "file_01MAB3PDGVF13BC6QRF30W7B7G" || f.URL == nil {
+		t.Fatalf("%+v %v", f, err)
+	}
+	// The library already holds the bytes: the POST only, no PUT and no GET.
+	if api.count() != 1 || api.call(0).Method != http.MethodPost {
+		t.Fatalf("%d requests", api.count())
+	}
+	// A one-off input without upload instructions is still an error.
+	if _, err := c.Files.Upload(ctx, "fox.png", "image/png", []byte("test")); err == nil || !strings.Contains(err.Error(), "no upload instructions") {
+		t.Fatalf("one-off without upload: %v", err)
+	}
+	// A library file that is not ready yet is waited for, without a PUT.
+	pending := fixtureBody(t, "file_create_duplicate")
+	pending["status"] = "pending"
+	waited := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
+		if r.Method == http.MethodPost {
+			writeJSON(w, 200, pending)
+			return
+		}
+		write(w, duplicate)
+	})
+	f, err = newClient(t, waited).Files.UploadWith(ctx, vber.FileUploadParams{Filename: "fox.png", ContentType: "image/png", Data: []byte("test"), Purpose: vber.FilePurposeLibrary})
+	if err != nil || f.Status != "ready" || waited.count() != 2 || waited.call(1).Method != http.MethodGet {
+		t.Fatalf("%+v %v after %d requests", f, err, waited.count())
+	}
+}
+
+func TestOneOffUploadSendsNoLibraryMembers(t *testing.T) {
+	needFixtures(t)
+	created := fixtureBody(t, "file_create")
+	storage := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) { w.WriteHeader(200) })
+	created["upload"].(map[string]any)["url"] = storage.URL + "/up/x.png"
+	api := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
+		if r.Method == http.MethodGet {
+			created["status"] = "ready"
+		}
+		writeJSON(w, 200, created)
+	})
+	f, err := newClient(t, api).Files.Upload(ctx, "fox.png", "image/png", []byte("hello png"))
+	if err != nil || f.ExpiresAt == nil || *f.ExpiresAt == 0 {
+		t.Fatalf("%+v %v", f, err)
+	}
+	body := api.json(t, 0)
+	if len(body) != 4 {
+		t.Fatalf("register %v", body)
+	}
+	for _, k := range []string{"purpose", "folder", "tags"} {
+		if _, sent := body[k]; sent {
+			t.Fatalf("a one-off upload sent %q: %v", k, body)
+		}
+	}
+}
+
+func TestLibraryFullIsBadRequest(t *testing.T) {
+	needFixtures(t)
+	full := fixture(t, "error_400_library_full")
+	api := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) { write(w, full) })
+	_, err := newClient(t, api).Files.UploadWith(ctx, vber.FileUploadParams{Filename: "fox.png", ContentType: "image/png", Data: []byte("test"), Purpose: vber.FilePurposeLibrary})
+	var apiErr *vber.APIError
+	if !errors.As(err, &apiErr) || !errors.Is(err, vber.ErrBadRequest) || apiErr.Status != 400 || apiErr.Code != "invalid_parameter" || apiErr.Param != "size" {
+		t.Fatalf("%v", err)
+	}
+	if api.count() != 1 {
+		t.Fatalf("%d requests", api.count())
 	}
 }

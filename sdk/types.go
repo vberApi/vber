@@ -342,15 +342,21 @@ type ModelPricing struct {
 // Model is a catalogue entry.
 type Model struct {
 	apiResponse
-	ID          string       `json:"id"`
-	Object      string       `json:"object"`
-	DisplayName string       `json:"display_name"`
-	Vendor      string       `json:"vendor,omitempty"`
-	Modality    string       `json:"modality"`
-	TaskTypes   []string     `json:"task_types"`
-	Mode        string       `json:"mode"`
-	Endpoint    string       `json:"endpoint"`
-	Status      string       `json:"status"`
+	ID          string   `json:"id"`
+	Object      string   `json:"object"`
+	DisplayName string   `json:"display_name"`
+	Vendor      string   `json:"vendor,omitempty"`
+	Modality    string   `json:"modality"`
+	TaskTypes   []string `json:"task_types"`
+	Mode        string   `json:"mode"`
+	Endpoint    string   `json:"endpoint"`
+	Status      string   `json:"status"`
+	// RetiresAt is the Unix time (seconds) a deprecated model stops working: from then on it leaves
+	// the list and calls to it fail with model_retired (for 90 days, then model_not_found). Zero
+	// when no end time is set.
+	RetiresAt int64 `json:"retires_at,omitempty"`
+	// Replacement is the ID of the model to move to; empty when none is named.
+	Replacement string       `json:"replacement,omitempty"`
 	Tags        []string     `json:"tags"`
 	Description string       `json:"description"`
 	Pricing     ModelPricing `json:"pricing"`
@@ -454,19 +460,89 @@ type FileUpload struct {
 	ExpiresAt int64             `json:"expires_at"`
 }
 
-// File is an input file; URL is accepted by any URL input parameter once Status is "ready".
+// FileMedia is what was measured from the content when the file became ready; a member that does
+// not apply to the media type is zero.
+type FileMedia struct {
+	Width           int     `json:"width,omitempty"`
+	Height          int     `json:"height,omitempty"`
+	DurationSeconds float64 `json:"duration_seconds,omitempty"`
+	FPS             float64 `json:"fps,omitempty"`
+}
+
+// File is an input file or a file of the asset library; once Status is "ready", URL (or the ID) is
+// accepted by any URL input parameter.
 type File struct {
 	apiResponse
-	ID          string      `json:"id"`
-	Object      string      `json:"object"`
-	Filename    string      `json:"filename"`
-	ContentType string      `json:"content_type"`
-	Size        int64       `json:"size"`
-	Status      string      `json:"status"`
-	URL         *string     `json:"url"`
-	CreatedAt   int64       `json:"created_at"`
-	ExpiresAt   int64       `json:"expires_at"`
-	Upload      *FileUpload `json:"upload,omitempty"`
+	ID          string  `json:"id"`
+	Object      string  `json:"object"`
+	Filename    string  `json:"filename"`
+	ContentType string  `json:"content_type"`
+	Size        int64   `json:"size"`
+	Status      string  `json:"status"`
+	URL         *string `json:"url"`
+	CreatedAt   int64   `json:"created_at"`
+	// ExpiresAt is the Unix time (seconds) the file is deleted; nil for a library file, which is
+	// kept until it is deleted.
+	ExpiresAt *int64 `json:"expires_at"`
+	// Purpose is "input" (a one-off input that expires) or "library".
+	Purpose string `json:"purpose,omitempty"`
+	// Folder, Tags and SHA256 are set for library files only; Folder "" is the top level.
+	Folder string   `json:"folder,omitempty"`
+	Tags   []string `json:"tags,omitempty"`
+	SHA256 string   `json:"sha256,omitempty"`
+	// Media is nil until the file is ready.
+	Media *FileMedia `json:"media,omitempty"`
+	// Upload is present only in the answer of Files.New, and nil there when the library already
+	// holds the same bytes: there is nothing to send.
+	Upload *FileUpload `json:"upload,omitempty"`
+}
+
+// FileList is one page of the asset library.
+type FileList struct {
+	apiResponse
+	Object     string  `json:"object"`
+	Data       []*File `json:"data"`
+	NextCursor *string `json:"next_cursor"`
+}
+
+// FileDeleted confirms a deletion.
+type FileDeleted struct {
+	apiResponse
+	ID      string `json:"id"`
+	Object  string `json:"object"`
+	Deleted bool   `json:"deleted"`
+}
+
+// FileUsageFolder is one folder of the asset library with what it holds directly.
+type FileUsageFolder struct {
+	// Path of the folder; "" is the top level.
+	Path  string `json:"path"`
+	Files int64  `json:"files"`
+	Bytes int64  `json:"bytes"`
+}
+
+// FileUsage is what the asset library holds (BytesUsed, pending uploads included) against what it
+// may hold (BytesLimit), with every folder that holds a file, and whether the account has opened
+// its library: files can be added only to an open one (FilesService.Enable).
+type FileUsage struct {
+	apiResponse
+	Object     string `json:"object"`
+	BytesUsed  int64  `json:"bytes_used"`
+	BytesLimit int64  `json:"bytes_limit"`
+	Files      int64  `json:"files"`
+	// Enabled reports whether the account has opened its asset library.
+	Enabled bool `json:"enabled"`
+	// EnabledAt is when the library was opened (Unix seconds); nil while it is not open.
+	EnabledAt *int64 `json:"enabled_at"`
+	// MinPaid is the total the account must have paid before it can open its library; "0.0000"
+	// means there is no condition.
+	MinPaid Money `json:"min_paid"`
+	// Paid is what the account has paid so far.
+	Paid Money `json:"paid"`
+	// Eligible reports whether the account may open its library now: it is open already, or Paid
+	// has reached MinPaid.
+	Eligible bool              `json:"eligible"`
+	Folders  []FileUsageFolder `json:"folders"`
 }
 
 // ---- videos (OpenAI Videos-compatible) ----

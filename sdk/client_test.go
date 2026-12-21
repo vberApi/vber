@@ -50,6 +50,26 @@ func TestAnonymousCatalogue(t *testing.T) {
 	}
 }
 
+func TestRetiringModel(t *testing.T) {
+	needFixtures(t)
+	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
+		if i == 0 {
+			write(w, fixture(t, "model_deprecated"))
+			return
+		}
+		write(w, fixture(t, "model_retrieve"))
+	})
+	c, _ := vber.NewClient(vber.WithAnonymous(), vber.WithBaseURL(s.URL))
+	m, err := c.Models.Get(context.Background(), "seedance-1-0-pro-fast", "")
+	if err != nil || m.Status != "deprecated" || m.RetiresAt != 1799625600 || m.Replacement != "seedance-2-5" {
+		t.Fatalf("%+v %v", m, err)
+	}
+	// Both are absent for a model that is not being retired.
+	if m, err = c.Models.Get(context.Background(), "seedance-1-0-pro-fast", ""); err != nil || m.RetiresAt != 0 || m.Replacement != "" {
+		t.Fatalf("%+v %v", m, err)
+	}
+}
+
 func TestHeadersMetaAndIdempotency(t *testing.T) {
 	needFixtures(t)
 	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
@@ -66,7 +86,7 @@ func TestHeadersMetaAndIdempotency(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := s.call(0).Header
-	if h.Get("Authorization") != "Bearer "+testKey || !strings.HasPrefix(h.Get("User-Agent"), "vber-sdk-go/0.1.5") || h.Get("X-Trace") != "abc" || h.Get("Idempotency-Key") != "" {
+	if h.Get("Authorization") != "Bearer "+testKey || !strings.HasPrefix(h.Get("User-Agent"), "vber-sdk-go/0.1.6") || h.Get("X-Trace") != "abc" || h.Get("Idempotency-Key") != "" {
 		t.Fatalf("headers %v", h)
 	}
 	if acct.Meta().RequestID != fixture(t, "account").Headers["X-Request-Id"] || acct.Meta().RateLimit.Limit != 3000 || acct.Object != "account" || acct.Meta().Concurrency != nil {

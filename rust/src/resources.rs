@@ -15,10 +15,34 @@ use tokio::time::{Instant, sleep};
 use crate::error::{Error, Result, header};
 use crate::multipart;
 use crate::params::*;
-use crate::request::{Call, not_found, path_id};
+use crate::request::{Call, not_found, path_id, shown_host};
 use crate::streaming::{ChatCompletionStream, Stream};
 use crate::types::*;
 use crate::{Client, RequestOptions};
+
+/// The most redirects a result download follows.
+const MAX_REDIRECTS: usize = 5;
+
+/// Where a result download goes after its `hop`-th redirect (from 0): refused past
+/// [`MAX_REDIRECTS`] and from https to http; errors name the host only, never the signed URL.
+fn redirect_target(from: &Url, loc: &str, hop: usize) -> Result<Url> {
+    if hop >= MAX_REDIRECTS {
+        return Err(Error::invalid(format!(
+            "too many redirects downloading the file from {}",
+            shown_host(from)
+        )));
+    }
+    let next = from
+        .join(loc)
+        .map_err(|_| Error::invalid(format!("bad redirect from {}", shown_host(from))))?;
+    if from.scheme() == "https" && next.scheme() == "http" {
+        return Err(Error::invalid(format!(
+            "refusing a redirect from https to http downloading the file from {}",
+            shown_host(from)
+        )));
+    }
+    Ok(next)
+}
 
 macro_rules! resource {
     ($(#[$doc:meta])* $name:ident) => {
@@ -89,7 +113,7 @@ resource!(
     Videos
 );
 resource!(
-    /// Input files: register, upload, read.
+    /// Input files and the account's asset library.
     Files
 );
 resource!(
@@ -440,11 +464,13 @@ impl BinaryResponse {
 }
 
 impl Client {
-    /// Fetches a result URL without the API key or default headers, following its redirects.
+    /// Fetches a result URL without the API key or default headers, following its redirects (at
+    /// most [`MAX_REDIRECTS`], never from https to http).
     pub(crate) async fn download(&self, url: &str, o: &RequestOptions) -> Result<BinaryResponse> {
         let mut target =
             Url::parse(url).map_err(|_| Error::invalid(format!("refusing to download {url:?}")))?;
-        for _ in 0..10 {
+        let mut hop = 0;
+        loop {
             if !matches!(target.scheme(), "http" | "https") {
                 return Err(Error::invalid(format!("refusing to download {target}")));
             }
@@ -459,13 +485,38 @@ impl Client {
             let loc = header(resp.headers(), "location").ok_or_else(|| {
                 not_found(resp.status().as_u16(), "a redirect without a Location")
             })?;
-            target = target
-                .join(&loc)
-                .map_err(|_| Error::invalid(format!("bad redirect {loc:?}")))?;
+            target = redirect_target(&target, &loc, hop)?;
+            hop += 1;
         }
-        Err(Error::invalid(format!(
-            "too many redirects downloading {url:?}"
-        )))
+    }
+
+    /// Sends a content call of the API (`/v1/videos/{id}/content`, `/v1/files/{id}/content`) and
+    /// follows the redirect it answers with through [`Client::download`], so the API key never
+    /// leaves for the storage. `missing` replaces the message of the API's own 404;
+    /// `no_redirect` makes the error of an answer without a `Location` from its status.
+    pub(crate) async fn download_redirect(
+        &self,
+        mut call: Call,
+        o: &RequestOptions,
+        missing: Option<&str>,
+        no_redirect: impl FnOnce(u16) -> Error,
+    ) -> Result<BinaryResponse> {
+        call.redirect = true;
+        let sent = match (self.send(call, o).await, missing) {
+            (Err(Error::Api(mut e)), Some(message)) if e.status == 404 => {
+                e.message = message.into();
+                return Err(Error::Api(e));
+            }
+            (sent, _) => sent?,
+        };
+        let loc =
+            header(&sent.meta.headers, "location").ok_or_else(|| no_redirect(sent.meta.status))?;
+        let base = Url::parse(&format!("{}/", self.inner.base_url))
+            .map_err(|_| Error::invalid("bad base URL"))?;
+        let target = base
+            .join(&loc)
+            .map_err(|_| Error::invalid(format!("bad redirect {loc:?}")))?;
+        self.download(target.as_str(), o).await
     }
 }
 
@@ -811,18 +862,13 @@ impl<'a> Videos<'a> {
         id: &str,
         variant: Option<&str>,
     ) -> Result<BinaryResponse> {
-        let mut call = Call::get(format!("/v1/videos/{}/content", path_id(id)?))
+        let call = Call::get(format!("/v1/videos/{}/content", path_id(id)?))
             .query("variant", variant.filter(|v| *v != "video"));
-        call.redirect = true;
-        let sent = self.c.send(call, &self.o).await?;
-        let loc = header(&sent.meta.headers, "location")
-            .ok_or_else(|| not_found(sent.meta.status, "expected a redirect to the video file"))?;
-        let base = Url::parse(&format!("{}/", self.c.inner.base_url))
-            .map_err(|_| Error::invalid("bad base URL"))?;
-        let target = base
-            .join(&loc)
-            .map_err(|_| Error::invalid(format!("bad redirect {loc:?}")))?;
-        self.c.download(target.as_str(), &self.o).await
+        self.c
+            .download_redirect(call, &self.o, None, |status| {
+                not_found(status, "expected a redirect to the video file")
+            })
+            .await
     }
 }
 
@@ -864,8 +910,10 @@ impl VideoPager<'_> {
 
 // ---- files ----------------------------------------------------------------------------------
 
-impl Files<'_> {
-    /// Registers a file and returns its pre-signed upload instructions.
+impl<'a> Files<'a> {
+    /// Registers a file and returns its pre-signed upload instructions (`upload`). With `purpose`
+    /// `"library"` (which needs `sha256`) a file the library already holds comes back as it is,
+    /// without `upload`: there is nothing to send.
     pub async fn create(&self, p: FileCreateParams) -> Result<File> {
         self.c
             .json(Call::post("/v1/files").json(&p)?, &self.o)
@@ -879,14 +927,101 @@ impl Files<'_> {
             .await
     }
 
+    /// One page of the asset library, newest first.
+    pub async fn list(&self, p: &FileListParams) -> Result<FileList> {
+        let mut call = Call::get("/v1/files")
+            .query("limit", p.limit)
+            .query("cursor", p.cursor.as_deref());
+        // An empty folder is the top level: it is sent, unlike the other empty filters.
+        if let Some(folder) = &p.folder {
+            call.query.push(("folder", folder.clone()));
+        }
+        let call = call
+            .query("recursive", p.recursive)
+            .query("type", p.r#type.as_deref())
+            .query("tag", p.tag.as_deref())
+            .query("q", p.q.as_deref());
+        self.c.json(call, &self.o).await
+    }
+
+    /// Every file of the asset library across pages, fetched lazily:
+    /// `while let Some(file) = pages.next().await { let file = file?; … }`.
+    pub fn list_all(&self, p: FileListParams) -> FilePager<'a> {
+        FilePager {
+            files: self.clone(),
+            params: p,
+            page: VecDeque::new(),
+            done: false,
+        }
+    }
+
+    /// Renames, moves (`folder`; `Some("")` is the top level) or re-tags a library file.
+    pub async fn update(&self, id: &str, p: FileUpdateParams) -> Result<File> {
+        let call = Call::new(Method::PATCH, format!("/v1/files/{}", path_id(id)?)).json(&p)?;
+        self.c.json(call, &self.o).await
+    }
+
+    /// Deletes a file and its content at once.
+    pub async fn delete(&self, id: &str) -> Result<FileDeleted> {
+        self.c
+            .json(
+                Call::new(Method::DELETE, format!("/v1/files/{}", path_id(id)?)),
+                &self.o,
+            )
+            .await
+    }
+
+    /// What the asset library holds against what it may hold, with its folders, and whether the
+    /// account has opened it (`enabled`). While it is not open, `min_paid` is the total the account
+    /// must have paid before it can open it, `paid` what it has paid so far and `eligible` whether
+    /// [`enable`](Self::enable) would succeed now.
+    pub async fn usage(&self) -> Result<FileUsage> {
+        self.c.json(Call::get("/v1/files/usage"), &self.o).await
+    }
+
+    /// Opens the account's asset library; nothing can be added to it before. Done once per account
+    /// and free; opening an open library changes nothing. An account that has not paid `min_paid`
+    /// in total yet is refused with a bad-request error (`invalid_parameter`) whose message names
+    /// both amounts. `upload` never opens the library for you.
+    pub async fn enable(&self) -> Result<FileUsage> {
+        self.c.json(Call::post("/v1/files/enable"), &self.o).await
+    }
+
+    /// Streams the content of a library file. The API answers with a redirect to a short-lived
+    /// storage link; the SDK follows it itself, without the API key.
+    pub async fn download_content(&self, id: &str) -> Result<BinaryResponse> {
+        let call = Call::get(format!("/v1/files/{}/content", path_id(id)?));
+        self.c
+            .download_redirect(call, &self.o, Some("no content for this file"), |status| {
+                Error::invalid(format!(
+                    "expected a redirect to the file, got HTTP {status}"
+                ))
+            })
+            .await
+    }
+
     /// Registers the bytes (with their SHA-256), uploads them to the pre-signed URL without the
-    /// API key and waits until the file is ready (up to 60 s). Pass the file's `url` to any URL
-    /// input parameter.
+    /// API key and waits until the file is ready (up to 60 s). Pass the file's `url` (or its `id`)
+    /// to any URL input parameter.
     pub async fn upload(
         &self,
         filename: &str,
         content_type: &str,
         data: impl Into<Bytes>,
+    ) -> Result<File> {
+        self.upload_with(filename, content_type, data, FileUploadOptions::default())
+            .await
+    }
+
+    /// [`upload`](Self::upload) with the library options. With
+    /// [`FileUploadOptions::library`] the file is kept until it is deleted, and bytes the library
+    /// already holds are not sent again: that file is returned.
+    pub async fn upload_with(
+        &self,
+        filename: &str,
+        content_type: &str,
+        data: impl Into<Bytes>,
+        options: FileUploadOptions,
     ) -> Result<File> {
         if content_type.is_empty() {
             return Err(Error::invalid(
@@ -895,29 +1030,38 @@ impl Files<'_> {
         }
         let data: Bytes = data.into();
         let sha256 = crate::webhooks::hex(&Sha256::digest(&data));
+        let library = options.purpose.as_deref() == Some("library");
         let file = self
             .create(FileCreateParams {
                 filename: filename.into(),
                 content_type: content_type.into(),
                 size: data.len() as i64,
                 sha256: Some(sha256),
+                purpose: options.purpose,
+                folder: options.folder,
+                tags: options.tags,
             })
             .await?;
-        let upload = file
-            .upload
-            .as_ref()
-            .ok_or_else(|| Error::invalid("the file has no upload instructions"))?;
-        let method = Method::from_bytes(upload.method.as_bytes())
-            .map_err(|_| Error::invalid(format!("bad upload method {:?}", upload.method)))?;
-        let mut put = Call::new(method, upload.url.clone());
-        put.external = true;
-        put.body = Some((data, String::new()));
-        put.headers = upload
-            .headers
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        self.c.send(put, &self.o).await?;
+        match &file.upload {
+            Some(upload) => {
+                let method = Method::from_bytes(upload.method.as_bytes()).map_err(|_| {
+                    Error::invalid(format!("bad upload method {:?}", upload.method))
+                })?;
+                let mut put = Call::new(method, upload.url.clone());
+                put.external = true;
+                put.body = Some((data, String::new()));
+                put.headers = upload
+                    .headers
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                self.c.send(put, &self.o).await?;
+            }
+            None if !library => return Err(Error::invalid("the file has no upload instructions")),
+            // No upload instructions: the library already holds these bytes, there is nothing to send.
+            None if file.status == "ready" => return Ok(file),
+            None => {}
+        }
         let deadline = Instant::now() + Duration::from_secs(60);
         let mut interval = Duration::from_millis(250);
         loop {
@@ -936,5 +1080,80 @@ impl Files<'_> {
             sleep(interval).await;
             interval = (interval * 2).min(Duration::from_secs(2));
         }
+    }
+}
+
+/// Every file of the asset library across pages, newest first.
+#[derive(Debug)]
+pub struct FilePager<'a> {
+    files: Files<'a>,
+    params: FileListParams,
+    page: VecDeque<File>,
+    done: bool,
+}
+
+impl FilePager<'_> {
+    /// The next file; `None` after the last one.
+    pub async fn next(&mut self) -> Option<Result<File>> {
+        loop {
+            if let Some(f) = self.page.pop_front() {
+                return Some(Ok(f));
+            }
+            if self.done {
+                return None;
+            }
+            match self.files.list(&self.params).await {
+                Ok(page) => {
+                    self.page.extend(page.data);
+                    match page.next_cursor.filter(|c| !c.is_empty()) {
+                        Some(c) => self.params.cursor = Some(c),
+                        None => self.done = true,
+                    }
+                }
+                Err(e) => {
+                    self.done = true;
+                    return Some(Err(e));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod redirect_tests {
+    use super::*;
+
+    /// Result downloads follow at most five redirects and never from https to http, like every SDK.
+    #[test]
+    fn result_download_redirects() {
+        let from = Url::parse("https://CDN.Example/a?sig=secret").unwrap();
+        assert_eq!(
+            redirect_target(&from, "/b", 4).unwrap().as_str(),
+            "https://cdn.example/b"
+        );
+        assert_eq!(
+            redirect_target(&from, "https://other.example/c", 0)
+                .unwrap()
+                .as_str(),
+            "https://other.example/c"
+        );
+        let too_many = redirect_target(&from, "/b", 5).unwrap_err().to_string();
+        assert!(
+            too_many.contains("too many redirects downloading the file from cdn.example"),
+            "{too_many}"
+        );
+        let down = redirect_target(&from, "http://cdn.example/b?sig=secret", 0)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            down.contains(
+                "refusing a redirect from https to http downloading the file from cdn.example"
+            ),
+            "{down}"
+        );
+        assert!(!down.contains("secret") && !too_many.contains("secret"));
+        let plain = Url::parse("http://cdn.example/a").unwrap();
+        assert!(redirect_target(&plain, "https://cdn.example/b", 0).is_ok());
+        assert!(redirect_target(&plain, "http://cdn.example/b", 0).is_ok());
     }
 }

@@ -33,6 +33,8 @@ type Model struct {
 	Mode        string   `json:"mode"`
 	Endpoint    string   `json:"endpoint"`
 	Status      string   `json:"status"`
+	RetiresAt   int64    `json:"retires_at,omitempty"`  // Unix seconds; set only for a deprecated model with an end time
+	Replacement string   `json:"replacement,omitempty"` // ID of the model to move to, when one is named
 	Tags        []string `json:"tags"`
 	Description string   `json:"description"`
 	Pricing     Pricing  `json:"pricing"`
@@ -115,24 +117,88 @@ type Upload struct {
 	ExpiresAt int64             `json:"expires_at"`
 }
 
-// File is an input upload.
-type File struct {
-	ID          string  `json:"id"`
-	Filename    string  `json:"filename"`
-	ContentType string  `json:"content_type"`
-	Size        int64   `json:"size"`
-	Status      string  `json:"status"`
-	URL         *string `json:"url"`
-	ExpiresAt   int64   `json:"expires_at"`
-	Upload      *Upload `json:"upload,omitempty"`
+// FileMedia is what was measured from a ready file's content; members that do not apply are zero.
+type FileMedia struct {
+	Width           int     `json:"width,omitempty"`
+	Height          int     `json:"height,omitempty"`
+	DurationSeconds float64 `json:"duration_seconds,omitempty"`
+	FPS             float64 `json:"fps,omitempty"`
 }
 
-// FileCreate is the POST /v1/files body.
+// File is an upload: a one-off input that expires, or a file of the asset library (Purpose
+// "library"), which is kept until it is deleted and has no ExpiresAt.
+type File struct {
+	ID          string     `json:"id"`
+	Object      string     `json:"object,omitempty"`
+	Filename    string     `json:"filename"`
+	ContentType string     `json:"content_type"`
+	Size        int64      `json:"size"`
+	Status      string     `json:"status"`
+	URL         *string    `json:"url"`
+	CreatedAt   int64      `json:"created_at"`
+	ExpiresAt   *int64     `json:"expires_at"`
+	Purpose     string     `json:"purpose,omitempty"`
+	Folder      string     `json:"folder,omitempty"`
+	Tags        []string   `json:"tags,omitempty"`
+	SHA256      string     `json:"sha256,omitempty"`
+	Media       *FileMedia `json:"media,omitempty"`
+	Upload      *Upload    `json:"upload,omitempty"`
+}
+
+// FileCreate is the POST /v1/files body. Purpose "library" keeps the file in the asset library
+// (SHA256 is then required); Folder and Tags are library only.
 type FileCreate struct {
-	Filename    string `json:"filename"`
-	ContentType string `json:"content_type"`
-	Size        int64  `json:"size"`
-	SHA256      string `json:"sha256,omitempty"`
+	Filename    string   `json:"filename"`
+	ContentType string   `json:"content_type"`
+	Size        int64    `json:"size"`
+	SHA256      string   `json:"sha256,omitempty"`
+	Purpose     string   `json:"purpose,omitempty"`
+	Folder      string   `json:"folder,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+}
+
+// FileUpdate is the PATCH /v1/files/{id} body: only the members that are set are sent. An empty
+// Folder moves the file to the top level, empty Tags clear them.
+type FileUpdate struct {
+	Filename *string   `json:"filename,omitempty"`
+	Folder   *string   `json:"folder,omitempty"`
+	Tags     *[]string `json:"tags,omitempty"`
+}
+
+// FileList is a page of the asset library.
+type FileList struct {
+	Data       []File  `json:"data"`
+	NextCursor *string `json:"next_cursor"`
+}
+
+// FileDeleted is the answer to DELETE /v1/files/{id}.
+type FileDeleted struct {
+	ID      string `json:"id"`
+	Object  string `json:"object"`
+	Deleted bool   `json:"deleted"`
+}
+
+// FolderUsage is what one folder of the asset library holds directly ("" is the top level).
+type FolderUsage struct {
+	Path  string `json:"path"`
+	Files int64  `json:"files"`
+	Bytes int64  `json:"bytes"`
+}
+
+// FileUsage is what the asset library holds against what it may hold, and whether the account
+// has opened it: files can be added only to an open library. MinPaid is the total the account must
+// have paid before it can open its library ("0.0000" = no condition), Paid what it has paid so far,
+// and Eligible whether it may open it now (it is open already, or Paid has reached MinPaid).
+type FileUsage struct {
+	BytesUsed  int64         `json:"bytes_used"`
+	BytesLimit int64         `json:"bytes_limit"`
+	Files      int64         `json:"files"`
+	Enabled    bool          `json:"enabled"`
+	EnabledAt  *int64        `json:"enabled_at"`
+	MinPaid    string        `json:"min_paid"`
+	Paid       string        `json:"paid"`
+	Eligible   bool          `json:"eligible"`
+	Folders    []FolderUsage `json:"folders"`
 }
 
 // NextTier is the next tier of a pool's concurrency limit.

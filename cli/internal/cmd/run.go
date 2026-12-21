@@ -233,6 +233,7 @@ func (a *App) runMedia(cmd *cobra.Command, kind string, args []string) error {
 	if help || o.help {
 		return a.modelRunHelp(m, kind, params, fs)
 	}
+	a.warnRetiring(m)
 
 	input, err := a.readInput(o.input)
 	if err != nil {

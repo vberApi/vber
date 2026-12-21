@@ -13,8 +13,16 @@ was full, so `task_queued` is a task waiting with its `queue_position`, `task_ca
 and `error_409_not_cancellable` the answer to canceling a task that has started. Exchanges the test
 deployment cannot produce carry `"synthetic": true` and a `note`: `speech` and `transcription` (no
 audio model there), `error_429` (a synchronous request over its pool's limit, not reproducible on
-demand), `error_429_queue_full` (a full queue needs 100 queued tasks) and `error_503` (a real envelope
-with a shortened `Retry-After`).
+demand), `error_429_queue_full` (a full queue needs 100 queued tasks), `error_503` (a real envelope
+with a shortened `Retry-After`), `model_deprecated` (`model_retrieve` as a model being retired,
+with `retires_at` and `replacement`), `error_404_model_retired` and
+`error_404_model_retired_no_replacement` (that model after its end: `model_retired` with
+`details.retired_at`, and `details.replacement` a model ID or `null`) and the asset library, written from the contract until it is
+recorded: `file_create_library` (a library upload), `file_create_duplicate` (the same bytes again:
+the existing file, no `upload`), `file_list`, `file_update`, `file_delete`, `file_content` (the 302
+of a download), `file_usage`, `file_enable` (the account opens its library), `error_400_library_full`,
+`error_400_library_not_open` (a library upload before that) and `error_400_library_not_eligible`
+(opening it before the account has paid enough in total).
 
 `webhook.json` is a signature vector: a real `task.succeeded` body signed with a published test
 secret, plus a rotation header (two `v1` entries) and a tampered one.

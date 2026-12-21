@@ -16,6 +16,8 @@ from conftest import SPEC, fixture, respond
 CASES = [
     ("error_401", vber.AuthenticationError, 401, "authentication_error", "invalid_api_key"),
     ("error_404_model", vber.NotFoundError, 404, "not_found_error", "model_not_found"),
+    ("error_404_model_retired", vber.ModelRetiredError, 404, "not_found_error", "model_retired"),
+    ("error_404_model_retired_no_replacement", vber.ModelRetiredError, 404, "not_found_error", "model_retired"),
     ("error_404_task", vber.NotFoundError, 404, "not_found_error", "resource_not_found"),
     ("error_400", vber.BadRequestError, 400, "invalid_request_error", "invalid_parameter"),
     ("error_402_max_cost", vber.MaxCostExceededError, 402, "billing_error", "max_cost_exceeded"),
@@ -46,6 +48,7 @@ SPECIAL = {
     "input_unprocessable": vber.InputUnprocessableError,
     "task_not_cancellable": vber.TaskNotCancellableError,
     "queue_full": vber.QueueFullError,
+    "model_retired": vber.ModelRetiredError,
 }
 BY_STATUS = {
     400: vber.BadRequestError,
@@ -74,7 +77,7 @@ def test_every_catalogue_code_maps_to_its_class() -> None:
                 if code in SPECIAL:
                     assert isinstance(e, SPECIAL[code]), code
             n += 1
-    assert n == 29
+    assert n == 30
 
 
 def test_unknown_code_falls_back() -> None:
@@ -108,6 +111,10 @@ MODELS: Dict[str, Any] = {
     "ConcurrencyModelPool": vber.ConcurrencyModelPool,
     "ConcurrencyNextTier": vber.NextTier,
     "File": vber.FileObject,
+    "FileMedia": vber.FileMedia,
+    "FileList": vber.FileList,
+    "FileDeleted": vber.FileDeleted,
+    "FileUsage": vber.FileUsage,
     "Video": vber.Video,
     "VideoList": vber.VideoList,
     "VideoDeleted": vber.VideoDeleted,
@@ -157,6 +164,29 @@ def test_every_billable_request_takes_max_cost() -> None:
         assert typing.get_type_hints(params).get("max_cost") is str, f"{params.__name__} lacks max_cost ({name})"
 
 
+def test_library_full_names_the_size_parameter(make_client) -> None:
+    fx = fixture("error_400_library_full")
+    c, rec = make_client(lambda r, i: respond(fx))
+    with pytest.raises(vber.BadRequestError) as ei:
+        c.files.create(**fx["request"]["body"])
+    assert rec.json(0) == fx["request"]["body"]
+    assert (ei.value.code, ei.value.param) == ("invalid_parameter", "size")
+
+
+# Request schema -> the params type that sends it: every member of the contract must be accepted.
+FILE_PARAMS: Dict[str, Any] = {
+    "FileCreateRequest": _t.FileCreateParams,
+    "FileUpdateRequest": _t.FileUpdateParams,
+}
+
+
+@pytest.mark.parametrize("schema,params", sorted(FILE_PARAMS.items()))
+def test_file_params_cover_the_request_schema(schema: str, params: Any) -> None:
+    spec = json.loads(SPEC.read_text())["schemas"][schema]
+    missing = set(spec["properties"]) - set(typing.get_type_hints(params))
+    assert not missing, f"{params.__name__} lacks {sorted(missing)} of {schema}"
+
+
 def test_queue_full_details_are_always_a_dict() -> None:
     fx = fixture("error_429_queue_full")["response"]["body"]
     e = vber.make_api_error(429, fx)
@@ -164,3 +194,24 @@ def test_queue_full_details_are_always_a_dict() -> None:
     bare = vber.make_api_error(429, {"error": {"type": "rate_limit_error", "code": "queue_full", "message": "m"}})
     assert isinstance(bare, vber.QueueFullError) and bare.details == {}
     assert vber.make_api_error(429, {"error": {"code": "rate_limit_exceeded", "message": "m"}}).details is None
+
+
+@pytest.mark.parametrize(
+    "name,replacement",
+    [("error_404_model_retired", "seedance-2-5"), ("error_404_model_retired_no_replacement", None)],
+)
+def test_model_retired_names_when_and_what_replaces_it(make_client, name: str, replacement: Any) -> None:
+    c, rec = make_client(lambda r, i: respond(fixture(name)), max_retries=2)
+    with pytest.raises(vber.NotFoundError) as ei:
+        c.tasks.create(model="seedance-1-0-pro-fast", input={})
+    e = ei.value
+    assert isinstance(e, vber.ModelRetiredError)
+    assert (e.retired_at, e.replacement) == (1799625600, replacement)
+    assert e.details == {"retired_at": 1799625600, "replacement": replacement}
+    assert "was retired on 2027-01-11" in e.message
+    assert len(rec.calls) == 1, "a 404 is not retried"
+
+
+def test_model_retired_without_details_reads_as_none() -> None:
+    bare = vber.make_api_error(404, {"error": {"type": "not_found_error", "code": "model_retired", "message": "m"}})
+    assert isinstance(bare, vber.ModelRetiredError) and (bare.retired_at, bare.replacement) == (None, None)

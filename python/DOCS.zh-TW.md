@@ -3,7 +3,7 @@ title: Python SDK
 description: 官方 Python 用戶端：同步與 asyncio 兩種介面、完整型別標註，以 httpx 為基礎。
 sdk: python
 package: vber
-version: 0.1.5
+version: 0.1.6
 install: pip install vber
 order: 2
 ---
@@ -246,6 +246,40 @@ file = client.files.upload(Path("first-frame.png"))
 client.tasks.run(model="seedance-2-5", input={"prompt": prompt, "image_url": file.url})
 ```
 
+## 資源庫
+
+以 `purpose="library"` 上傳的檔案會保留在帳戶的資源庫中，直到你刪除為止（一次性的輸入檔會在一天後過期）。
+資源庫以 SHA-256 去除重複：上傳資源庫已有的內容時，會直接回傳既有的檔案，不會再次傳送。凡是接受 URL
+的輸入參數，都可以直接填入資源庫檔案的 id（`file_…`）。`files.list` 可依資料夾、類型、標籤與檔名篩選；
+`files.update` 可重新命名、搬移與更換標籤；`files.delete` 會釋出空間；`files.download_content`
+會下載內容；`files.usage` 會回報配額（`bytes_used` 與 `bytes_limit`）以及各資料夾的用量。
+
+**資源庫需要先開通一次。** 帳戶開通資源庫之前，無法加入任何檔案：到主控台的「資源庫」頁面開通，或呼叫
+`client.files.enable()`。開通免費，每個帳戶只需一次；平台可能要求帳戶的累計儲值金額先達到門檻（`min_paid`；
+`"0.0000"` 代表沒有條件）。`files.usage` 會告訴你帳戶目前的狀態：`enabled`，以及尚未開通時的 `min_paid`、`paid`
+與 `eligible`（現在開通是否會成功）。門檻未達到時，開通會以 `BadRequestError`（`invalid_parameter`）失敗，訊息中會寫明這兩個金額；
+上傳到尚未開通的資源庫則會收到 `purpose` 上的 `invalid_parameter`。`files.upload` 不會替你開通資源庫。
+
+```python
+library = client.files.usage()
+if not library.enabled:
+    if library.eligible:
+        client.files.enable()  # once per account, free
+    else:
+        print(f"opens at {library.min_paid} paid in total; {library.paid} so far")
+```
+
+```python
+file = client.files.upload(Path("fox.png"), purpose="library", folder="characters/fox", tags=["reference"])
+client.tasks.run(model="seedance-2-5", input={"prompt": prompt, "image_url": file.id})
+
+for f in client.files.list(folder="characters/fox"):   # every file, fetching the next pages lazily
+    print(f.filename, f.size, f.tags)
+
+usage = client.files.usage()
+print(f"{usage.bytes_used} of {usage.bytes_limit} bytes in {usage.files} files")
+```
+
 ## 帳戶與模型
 
 ```python
@@ -259,6 +293,10 @@ detail = client.models.retrieve("seedance-2-5")   # input_schema, output_schema,
 ```
 
 帶金鑰呼叫時顯示的是你帳戶的價格；`api_key=None` 時則是公開價格。
+
+即將下架的模型，`status` 為 `"deprecated"`，仍可正常呼叫。`retires_at`（Unix 秒；未設定結束時間時為 `None`）
+是它停止服務的時間：屆時模型會從清單移除，呼叫它在 90 天內會得到 `model_retired`，之後則是 `model_not_found`。`replacement` 是建議改用的模型 ID，
+有指定時才會出現。
 
 ## 相容介面
 
@@ -290,6 +328,7 @@ response.output_text
 | `MaxCostExceededError` | 402 | `max_cost_exceeded` |
 | `PermissionDeniedError` | 403 | `account_suspended`、`ip_not_allowed`、`scope_not_allowed` |
 | `NotFoundError` | 404 | `model_not_found`、`resource_not_found` |
+| `ModelRetiredError` | 404 | `model_retired` |
 | `ConflictError` | 409 | `request_in_progress` |
 | `TaskNotCancellableError` | 409 | `task_not_cancellable` |
 | `IdempotencyKeyReusedError` | 422 | `idempotency_key_reused` |
@@ -320,6 +359,19 @@ except vber.BillingError:
     ...  # top up
 except vber.APIError as e:
     print(e.code, e.message, e.request_id)  # quote the request id to support
+```
+
+曾經上架、在最近 90 天內下架的模型，會回 `model_retired` 而不是 `model_not_found`。`ModelRetiredError` 繼承 `NotFoundError`，
+原本處理模型不存在的程式碼仍會接到它；它不會重試，也不收費。`retired_at` 是模型下架的時間（Unix 秒），`replacement`
+是替代模型的 ID；沒有指定替代模型或替代模型已不再販售時為 `None`。超過 90 天後，這個 ID 會和任何不存在的名稱一樣回
+`model_not_found`。替代模型接受的輸入與價格可能不同：改用之前先讀取它的模型詳情。
+
+```python
+try:
+    client.tasks.create(model=model, input=inputs)
+except vber.ModelRetiredError as e:
+    # retired_at is Unix seconds; replacement is None when no model is named
+    print(f"{model} was retired; switch to {e.replacement or 'another model'}")
 ```
 
 `message` 可能是來自模型後端、經過清理的說明文字：請視為不可信任的文字。

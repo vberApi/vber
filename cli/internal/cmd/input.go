@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -86,6 +87,14 @@ func isRemoteRef(v string) bool {
 	return strings.HasPrefix(l, "https://") || strings.HasPrefix(l, "http://") || strings.HasPrefix(l, "data:")
 }
 
+// fileIDRe is the form of a file ID (file_ + 22 to 36 letters and digits).
+var fileIDRe = regexp.MustCompile(`^file_[0-9A-Za-z]{22,36}$`)
+
+// isFileID reports whether a media value is the ID of an uploaded file (an input or a file of the
+// asset library): every URL input accepts it in place of the file's URL. A local file of that very
+// name wins (findLocalFiles); "./file_…" always names the local one.
+func isFileID(v string) bool { return fileIDRe.MatchString(v) }
+
 // localUploads finds media inputs that name local files.
 type localFile struct {
 	param string
@@ -102,8 +111,11 @@ func findLocalFiles(params []schema.Param, input map[string]any) ([]localFile, e
 		}
 		path := expandHome(s)
 		st, err := os.Stat(path)
+		if err != nil && isFileID(s) {
+			return nil // a file of the account, referenced by its id: sent as it is
+		}
 		if err != nil {
-			return usageErrf("--%s: %q is neither a URL nor a readable file", schema.FlagName(param), s)
+			return usageErrf("--%s: %q is neither a URL, a file ID nor a readable file", schema.FlagName(param), s)
 		}
 		if st.IsDir() {
 			return usageErrf("--%s: %s is a directory", schema.FlagName(param), s)
@@ -177,7 +189,9 @@ func (a *App) uploadLocalFiles(ctx context.Context, client *api.Client, files []
 				return err
 			}
 			file = res.File
-			a.updateUploadCache(key, &uploadEntry{FileID: res.File.ID, URL: res.URL, ExpiresAt: res.File.ExpiresAt})
+			if exp := res.File.ExpiresAt; exp != nil {
+				a.updateUploadCache(key, &uploadEntry{FileID: res.File.ID, URL: res.URL, ExpiresAt: *exp})
+			}
 			a.success("Uploaded %s %s", name, a.errs().Dim(ui.Bytes(res.File.Size)+"  "+ui.GlyphDot+"  "+res.File.ID))
 		}
 		url := *file.URL

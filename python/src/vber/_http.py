@@ -211,6 +211,23 @@ def shown_host(url: httpx.URL) -> str:
     return host
 
 
+MAX_REDIRECTS = 5
+"""The most redirects a transfer to or from a CDN or storage host follows."""
+
+
+def _next_hop(req: Request, resp: httpx.Response, hops: int) -> Union[httpx.Request, VberError]:
+    """The request a redirect of a transfer leads to, or the error refusing it: past
+    ``MAX_REDIRECTS`` or from https to http. The error names the host only, never the signed URL."""
+    what = "downloading the file from" if req.method == "GET" else "uploading the file to"
+    here = resp.request.url
+    nxt = resp.next_request
+    if nxt is None or hops >= MAX_REDIRECTS:
+        return VberError(f"too many redirects {what} {shown_host(here)}")
+    if here.scheme.lower() == "https" and nxt.url.scheme.lower() == "http":
+        return VberError(f"refusing a redirect from https to http {what} {shown_host(here)}")
+    return nxt
+
+
 def _error(cfg: Config, req: Request, resp: httpx.Response) -> APIError:
     # The origin that answered, after any redirect: storage can share the API's host name on
     # another port (a local stack), so the port counts too.
@@ -260,7 +277,7 @@ def decode(req: Request, resp: httpx.Response, meta: ResponseMeta) -> Any:
     if req.kind == "binary":
         return BinaryResponse(resp.content, resp.headers.get("content-type"), str(resp.url), meta)
     if req.kind == "redirect":
-        return resp.headers.get("location")
+        return resp.headers.get("location"), resp.status_code
     return None
 
 
@@ -287,7 +304,16 @@ class SyncTransport:
             last = attempt >= retries
             try:
                 hreq = self.http.build_request(req.method, url, headers=headers, timeout=_timeout(self.cfg, req), **_params(req), **body_of(req))
-                resp = self.http.send(hreq, stream=req.kind == "stream" or req.save_to is not None, follow_redirects=req.external)
+                stream = req.kind == "stream" or req.save_to is not None
+                resp = self.http.send(hreq, stream=stream, follow_redirects=False)
+                hops = 0
+                while req.external and resp.is_redirect:
+                    nxt = _next_hop(req, resp, hops)
+                    resp.close()
+                    if isinstance(nxt, VberError):
+                        raise nxt
+                    resp = self.http.send(nxt, stream=stream, follow_redirects=False)
+                    hops += 1
             except httpx.TimeoutException as e:
                 if not last:
                     time.sleep(backoff(attempt))
@@ -344,7 +370,16 @@ class AsyncTransport:
             last = attempt >= retries
             try:
                 hreq = self.http.build_request(req.method, url, headers=headers, timeout=_timeout(self.cfg, req), **_params(req), **body_of(req))
-                resp = await self.http.send(hreq, stream=req.kind == "stream" or req.save_to is not None, follow_redirects=req.external)
+                stream = req.kind == "stream" or req.save_to is not None
+                resp = await self.http.send(hreq, stream=stream, follow_redirects=False)
+                hops = 0
+                while req.external and resp.is_redirect:
+                    nxt = _next_hop(req, resp, hops)
+                    await resp.aclose()
+                    if isinstance(nxt, VberError):
+                        raise nxt
+                    resp = await self.http.send(nxt, stream=stream, follow_redirects=False)
+                    hops += 1
             except httpx.TimeoutException as e:
                 if not last:
                     await asyncio.sleep(backoff(attempt))

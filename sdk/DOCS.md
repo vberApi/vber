@@ -3,7 +3,7 @@ title: Go SDK
 description: The official Go client — standard library only, context-aware, iterators for pagination.
 sdk: go
 package: go.vber.ai/sdk
-version: 0.1.5
+version: 0.1.6
 install: go get go.vber.ai/sdk
 order: 3
 ---
@@ -271,6 +271,60 @@ file, err := client.Files.Upload(ctx, "first-frame.png", "image/png", data)
 task, err := client.Tasks.Run(ctx, vber.TaskCreateParams{Model: "seedance-2-5", Input: map[string]any{"prompt": prompt, "image_url": *file.URL}}, vber.WaitOptions{})
 ```
 
+## Asset library
+
+Files uploaded with `Purpose: vber.FilePurposeLibrary` (`Files.UploadWith`) stay in the account's asset
+library until you delete them (one-off inputs expire after a day). The library is deduplicated by
+SHA-256: uploading bytes it already holds returns the existing file and sends nothing. A library file
+is usable as an input by its id (`file_…`) wherever a URL is accepted. `Files.List` / `Files.ListAll`
+filter by folder, type, tag and name; `Files.Update` renames, moves and re-tags; `Files.Delete` frees
+the space; `Files.DownloadContent` fetches the bytes; `Files.Usage` reports the quota (`BytesUsed` of
+`BytesLimit`) with the folders. In `FileListParams` and `FileUpdateParams`, `Folder: vber.Ptr("")` is
+the top level and a nil `Folder` means "every folder" / "unchanged".
+
+**The library is opened once.** Nothing can be added to the asset library before the account has
+opened it: in the console under Library, or with `client.Files.Enable(ctx)`. Opening is free and done once per
+account, and the platform may require the account to have paid a total amount first (`MinPaid`;
+`"0.0000"` means there is no condition). `Files.Usage` says where the account stands: `Enabled`, and
+while the library is not open `MinPaid`, `Paid` and `Eligible` (whether opening it would succeed now).
+Before that amount is reached, opening fails with an error matching `vber.ErrBadRequest` (`invalid_parameter`) whose message
+names both amounts, and a library upload fails with `invalid_parameter` on `purpose`. `Files.Upload` and `Files.UploadWith`
+never open the library for you.
+
+```go
+library, err := client.Files.Usage(ctx)
+if err != nil {
+	return err
+}
+if !library.Enabled {
+	if !library.Eligible {
+		return fmt.Errorf("the library opens at %s paid in total; %s so far", library.MinPaid, library.Paid)
+	}
+	if _, err := client.Files.Enable(ctx); err != nil { // once per account, free
+		return err
+	}
+}
+```
+
+```go
+data, _ := os.ReadFile("fox.png")
+file, err := client.Files.UploadWith(ctx, vber.FileUploadParams{
+	Filename: "fox.png", ContentType: "image/png", Data: data,
+	Purpose: vber.FilePurposeLibrary, Folder: "characters/fox", Tags: []string{"reference"},
+})
+task, err := client.Tasks.Run(ctx, vber.TaskCreateParams{Model: "seedance-2-5", Input: map[string]any{"prompt": prompt, "image_url": file.ID}}, vber.WaitOptions{})
+
+for f, err := range client.Files.ListAll(ctx, vber.FileListParams{Folder: vber.Ptr("characters/fox")}) {
+	if err != nil {
+		return err
+	}
+	fmt.Println(f.ID, f.Filename, f.Tags)
+}
+
+usage, err := client.Files.Usage(ctx)
+fmt.Println(usage.BytesUsed, "of", usage.BytesLimit)
+```
+
 ## Account and models
 
 ```go
@@ -282,6 +336,10 @@ acct.Concurrency.Models     // models with a pool of their own
 models, err := client.Models.List(ctx, vber.ModelListParams{Modality: "video"})
 detail, err := client.Models.Get(ctx, "seedance-2-5", "") // InputSchema, OutputSchema, Pricing
 ```
+
+A model being retired has `Status` `"deprecated"` and keeps working. `RetiresAt` (Unix seconds; `0` when no
+end time is set) is when it stops: from then on it leaves the list and calls to it fail with
+`model_retired` for 90 days, then with `model_not_found`. `Replacement` is the ID of the model to move to, when one is named.
 
 ## Compatibility surfaces
 
@@ -311,6 +369,7 @@ API errors are `*vber.APIError` (`Status`, `Type`, `Code`, `Message`, `Param`, `
 | `ErrMaxCostExceeded` | 402 | `max_cost_exceeded` |
 | `ErrPermissionDenied` | 403 | `account_suspended`, `ip_not_allowed`, `scope_not_allowed` |
 | `ErrNotFound` | 404 | `model_not_found`, `resource_not_found` |
+| `ErrModelRetired` | 404 | `model_retired` |
 | `ErrConflict` | 409 | `request_in_progress` |
 | `ErrTaskNotCancellable` | 409 | `task_not_cancellable` |
 | `ErrIdempotencyKeyReused` | 422 | `idempotency_key_reused` |
@@ -344,6 +403,22 @@ case errors.Is(err, vber.ErrBilling):
 	// top up
 case errors.As(err, &apiErr):
 	log.Printf("%s: %s (request %s)", apiErr.Code, apiErr.Message, apiErr.RequestID) // quote the request id to support
+}
+```
+
+A model that was on sale and was retired within the last 90 days answers `model_retired` instead of
+`model_not_found`. `ErrModelRetired` also matches `ErrNotFound`, so a handler for a missing model still catches it; it is
+never retried and nothing is charged. `Details.RetiredAt` is when the model was retired (Unix seconds) and `Details.Replacement`
+the ID of the model to use instead: `""` when none is named or it is no longer on sale. After 90 days the ID
+answers `model_not_found` like any unknown name. A replacement can take different input and has its own
+price: read its model detail before switching.
+
+```go
+var apiErr *vber.APIError
+if errors.Is(err, vber.ErrModelRetired) && errors.As(err, &apiErr) && apiErr.Details != nil {
+	// RetiredAt is Unix seconds; Replacement is "" when no model is named
+	retired := time.Unix(apiErr.Details.RetiredAt, 0).UTC().Format(time.DateOnly)
+	log.Printf("retired on %s; switch to %q", retired, apiErr.Details.Replacement)
 }
 ```
 

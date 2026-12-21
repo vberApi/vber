@@ -8,6 +8,7 @@ import Vber, {
   type WebhookEvent,
   type WithMeta,
   APIError,
+  ModelRetiredError,
   QueueFullError,
   RateLimitError,
   TaskNotCancellableError,
@@ -49,6 +50,11 @@ export async function usage(client: Vber): Promise<void> {
   } catch (e) {
     if (e instanceof TaskNotCancellableError) void e.requestId;
     if (e instanceof QueueFullError) void e.details?.queue_limit;
+    if (e instanceof ModelRetiredError) {
+      const retiredAt: number | undefined = e.retiredAt;
+      const replacement: string | null = e.replacement;
+      void [retiredAt, replacement, e.details?.retired_at];
+    }
   }
   const acct = await client.account.retrieve();
   const pools: ConcurrencyCategoryPool[] = acct.concurrency.categories;

@@ -9,8 +9,8 @@ export class VberError extends Error {
 }
 
 /**
- * Details the platform attaches to `concurrency_limit_exceeded`, `queue_full` and
- * `spend_limit_exceeded`.
+ * Details the platform attaches to `concurrency_limit_exceeded`, `queue_full`,
+ * `spend_limit_exceeded` and `model_retired`.
  */
 export interface ErrorDetails {
   /** Concurrency limit of the pool that refused (the API key's own limit when that refused). */
@@ -33,6 +33,10 @@ export interface ErrorDetails {
   remaining?: Money;
   /** `spend_limit_exceeded`: when its period starts again (Unix seconds). */
   resets_at?: number;
+  /** `model_retired`: when the model was retired (Unix seconds). */
+  retired_at?: number;
+  /** `model_retired`: the model to use instead; `null` when none is named or it is no longer on sale. */
+  replacement?: string | null;
 }
 
 /**
@@ -93,6 +97,21 @@ export class MaxCostExceededError extends BillingError {}
 export class PermissionDeniedError extends APIError {}
 /** 404 `not_found_error`: unknown model or resource (other accounts' resources look missing too). */
 export class NotFoundError extends APIError {}
+/**
+ * 404 `model_retired`: the model was on sale under this ID and was retired within the last 90 days
+ * (after that the ID answers `model_not_found`). Nothing ran and nothing was charged. `retiredAt`
+ * is when it was retired and `replacement` the model to use instead. Never retried.
+ */
+export class ModelRetiredError extends NotFoundError {
+  /** When the model was retired (Unix seconds). */
+  get retiredAt(): number | undefined {
+    return typeof this.details?.retired_at === 'number' ? this.details.retired_at : undefined;
+  }
+  /** The model to use instead; `null` when none is named or it is no longer on sale. */
+  get replacement(): string | null {
+    return typeof this.details?.replacement === 'string' ? this.details.replacement : null;
+  }
+}
 /**
  * 409 `conflict_error`: the first request with this Idempotency-Key is still running
  * (`request_in_progress`, retried automatically), or the task can no longer be canceled.
@@ -196,6 +215,7 @@ const BY_CODE: Record<string, APIErrorClass> = {
   ip_not_allowed: PermissionDeniedError,
   scope_not_allowed: PermissionDeniedError,
   model_not_found: NotFoundError,
+  model_retired: ModelRetiredError,
   resource_not_found: NotFoundError,
   request_in_progress: ConflictError,
   task_not_cancellable: TaskNotCancellableError,

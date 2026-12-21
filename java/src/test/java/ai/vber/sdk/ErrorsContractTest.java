@@ -23,6 +23,7 @@ import ai.vber.sdk.errors.IdempotencyKeyReusedException;
 import ai.vber.sdk.errors.InputUnprocessableException;
 import ai.vber.sdk.errors.InternalServerException;
 import ai.vber.sdk.errors.MaxCostExceededException;
+import ai.vber.sdk.errors.ModelRetiredException;
 import ai.vber.sdk.errors.NotFoundException;
 import ai.vber.sdk.errors.PermissionDeniedException;
 import ai.vber.sdk.errors.QueueFullException;
@@ -37,7 +38,11 @@ import ai.vber.sdk.models.ChatCompletion;
 import ai.vber.sdk.models.ChatCompletionChunk;
 import ai.vber.sdk.models.ChatUsage;
 import ai.vber.sdk.models.EmbeddingsResponse;
+import ai.vber.sdk.models.FileDeleted;
+import ai.vber.sdk.models.FileList;
+import ai.vber.sdk.models.FileMedia;
 import ai.vber.sdk.models.FileObject;
+import ai.vber.sdk.models.FileUsage;
 import ai.vber.sdk.models.ImagesResponse;
 import ai.vber.sdk.models.Model;
 import ai.vber.sdk.models.ModelDetail;
@@ -79,8 +84,12 @@ class ErrorsContractTest {
     @CsvSource({
         "error_401, AuthenticationException, 401, authentication_error, invalid_api_key",
         "error_404_model, NotFoundException, 404, not_found_error, model_not_found",
+        "error_404_model_retired, ModelRetiredException, 404, not_found_error, model_retired",
+        "error_404_model_retired_no_replacement, ModelRetiredException, 404, not_found_error, model_retired",
         "error_404_task, NotFoundException, 404, not_found_error, resource_not_found",
         "error_400, BadRequestException, 400, invalid_request_error, invalid_parameter",
+        "error_400_library_not_open, BadRequestException, 400, invalid_request_error, invalid_parameter",
+        "error_400_library_not_eligible, BadRequestException, 400, invalid_request_error, invalid_parameter",
         "error_402_max_cost, MaxCostExceededException, 402, billing_error, max_cost_exceeded",
         "error_429, RateLimitException, 429, rate_limit_error, concurrency_limit_exceeded",
         "error_429_queue_full, QueueFullException, 429, rate_limit_error, queue_full",
@@ -110,7 +119,8 @@ class ErrorsContractTest {
                 Map.entry(503, ServiceUnavailableException.class), Map.entry(504, GatewayTimeoutException.class));
         Map<String, Class<?>> special = Map.of("max_cost_exceeded", MaxCostExceededException.class, "idempotency_key_reused", IdempotencyKeyReusedException.class,
                 "content_rejected", ContentRejectedException.class, "input_unprocessable", InputUnprocessableException.class,
-                "task_not_cancellable", TaskNotCancellableException.class, "queue_full", QueueFullException.class);
+                "task_not_cancellable", TaskNotCancellableException.class, "queue_full", QueueFullException.class,
+                "model_retired", ModelRetiredException.class);
         int n = 0;
         for (JsonNode row : spec.get("x-error-catalog")) {
             for (JsonNode code : row.get("codes")) {
@@ -124,11 +134,31 @@ class ErrorsContractTest {
                 n++;
             }
         }
-        assertEquals(29, n);
+        assertEquals(30, n);
         assertInstanceOf(BillingException.class, Errors.make(402, "{\"error\":{\"code\":\"new\",\"message\":\"x\"}}", null));
         ApiException teapot = Errors.make(418, "teapot", null);
         assertSame(ApiException.class, teapot.getClass());
         assertEquals("418 teapot", teapot.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"error_404_model_retired, seedance-2-5", "error_404_model_retired_no_replacement,"})
+    void modelRetiredNamesWhenAndWhatReplacesIt(String fixture, String replacement) {
+        try (Server s = new Server((r, i) -> Reply.of(fixture))) {
+            VberClient c = Support.client(s, new java.util.ArrayList<>(), b -> b.maxRetries(2));
+            NotFoundException nf = assertThrows(NotFoundException.class,
+                    () -> c.tasks().create(TaskCreateParams.of("seedance-1-0-pro-fast", Map.of())));
+            ModelRetiredException e = assertInstanceOf(ModelRetiredException.class, nf);
+            assertEquals(Long.valueOf(1799625600L), e.retiredAt());
+            assertEquals(replacement, e.replacement());
+            assertTrue(e.details().containsKey("replacement"));
+            assertTrue(e.getMessage().contains("was retired on 2027-01-11"));
+            assertEquals(1, s.calls.size(), "a 404 is not retried");
+        }
+        ApiException bare = Errors.make(404, "{\"error\":{\"type\":\"not_found_error\",\"code\":\"model_retired\",\"message\":\"m\"}}", null);
+        ModelRetiredException e = assertInstanceOf(ModelRetiredException.class, bare);
+        assertSame(null, e.retiredAt());
+        assertSame(null, e.replacement());
     }
 
     @Test
@@ -142,7 +172,9 @@ class ErrorsContractTest {
                 Map.entry("ModelDetail", ModelDetail.class), Map.entry("ModelList", ModelList.class), Map.entry("Account", Account.class),
                 Map.entry("ConcurrencyCategoryPool", Account.Pool.class), Map.entry("ConcurrencyModelPool", Account.Pool.class),
                 Map.entry("ConcurrencyNextTier", Account.NextTier.class),
-                Map.entry("File", FileObject.class), Map.entry("Video", Video.class), Map.entry("VideoList", VideoList.class),
+                Map.entry("File", FileObject.class), Map.entry("FileMedia", FileMedia.class), Map.entry("FileList", FileList.class),
+                Map.entry("FileDeleted", FileDeleted.class), Map.entry("FileUsage", FileUsage.class),
+                Map.entry("Video", Video.class), Map.entry("VideoList", VideoList.class),
                 Map.entry("VideoDeleted", VideoDeleted.class), Map.entry("TaskEvent", WebhookEvent.class));
         for (Map.Entry<String, Class<?>> e : map.entrySet()) {
             Set<String> names = new HashSet<>();

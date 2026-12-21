@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,6 +34,7 @@ type fakeAPI struct {
 	files       map[string][]byte
 	canceled    map[string]bool
 	description string
+	retiring    bool // clip-1 is deprecated with an end time and a replacement
 	failTask    bool
 	fileSeq     int             // POST /v1/files issues file_1, file_2, …
 	goneFiles   map[string]bool // files GET /v1/files/{id} answers 404 for (expired or deleted)
@@ -43,6 +45,16 @@ type fakeAPI struct {
 	queueFull   bool            // POST /v1/tasks answers 429 queue_full
 	unavailable bool            // chat answers 429 concurrency_limit_exceeded with a limit of 0
 	keyLimit    *int            // chat answers 429 concurrency_limit_exceeded from the API key's own limit (no pool)
+
+	// The asset library: files created with purpose "library", newest last, by ID.
+	library     map[string]map[string]any
+	libOrder    []string
+	libraryFull bool // a library upload answers 400 invalid_parameter on size
+	// libraryClosed: the account has not opened its library (uploads answer 400 on purpose);
+	// libraryMinPaid and libraryPaid ("" = "0.0000") decide whether POST /v1/files/enable opens it.
+	libraryClosed  bool
+	libraryMinPaid string
+	libraryPaid    string
 
 	// fixed tasks answer GET /v1/tasks/{id} with this body as it is; a cancel answers it when it is
 	// canceled (200, as the API answers a repeated cancel) and 409 task_not_cancellable otherwise (a
@@ -58,7 +70,7 @@ type recorded struct {
 
 func newFakeAPI(t *testing.T) *fakeAPI {
 	f := &fakeAPI{t: t, taskPolls: map[string]int{}, taskBodies: map[string]map[string]any{}, files: map[string][]byte{}, canceled: map[string]bool{},
-		goneFiles: map[string]bool{}, started: map[string]bool{}, fixed: map[string]map[string]any{}, description: "Fast clips with audio."}
+		goneFiles: map[string]bool{}, library: map[string]map[string]any{}, started: map[string]bool{}, fixed: map[string]map[string]any{}, description: "Fast clips with audio."}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
 	return f
@@ -153,6 +165,19 @@ func audioModel(id, endpoint string) map[string]any {
 	}
 }
 
+// video is clip-1, as a model on its way out when retiring is set.
+func (f *fakeAPI) video() map[string]any {
+	if !f.retiring {
+		return videoModel
+	}
+	out := map[string]any{}
+	for k, v := range videoModel {
+		out[k] = v
+	}
+	out["status"], out["retires_at"], out["replacement"] = "deprecated", int64(1799625600), "clip-2"
+	return out
+}
+
 func withDetail(m map[string]any, schema map[string]any, desc string) map[string]any {
 	out := map[string]any{}
 	for k, v := range m {
@@ -244,9 +269,9 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.URL.Path == "/v1/models":
-		writeJSON(w, 200, map[string]any{"object": "list", "data": []any{chatModel, videoModel, imageModel, upscaleModel}})
+		writeJSON(w, 200, map[string]any{"object": "list", "data": []any{chatModel, f.video(), imageModel, upscaleModel}})
 	case r.URL.Path == "/v1/models/clip-1":
-		writeJSON(w, 200, withDetail(videoModel, videoSchema, f.description))
+		writeJSON(w, 200, withDetail(f.video(), videoSchema, f.description))
 	case r.URL.Path == "/v1/models/img-up":
 		writeJSON(w, 200, withDetail(upscaleModel, map[string]any{"type": "object", "required": []string{"image_url"},
 			"properties": map[string]any{"image_url": map[string]any{"type": "string", "x-ui": "image-upload"}, "scale": map[string]any{"type": "number", "minimum": 1, "maximum": 8}}}, "Upscale."))
@@ -293,6 +318,15 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 			"usage": map[string]any{"audio_minutes": 0.025}, "cost": "0.0010", "currency": "USD"})
 	case r.URL.Path == "/v1/models/talk-1":
 		writeJSON(w, 200, withDetail(chatModel, map[string]any{"type": "object"}, "Talks."))
+	case r.URL.Path == "/v1/models/old-1", r.URL.Path == "/v1/models/gone-1":
+		// Retired within the last 90 days: old-1 names its replacement, gone-1 has none.
+		message, replacement := "The model gone-1 was retired on 2027-03-01.", any(nil)
+		if r.URL.Path == "/v1/models/old-1" {
+			message, replacement = "The model old-1 was retired on 2027-03-01. Use talk-1 instead.", "talk-1"
+		}
+		w.Header().Set("X-Request-Id", "req_test")
+		writeJSON(w, 404, map[string]any{"error": map[string]any{"type": "not_found_error", "code": "model_retired",
+			"message": message, "request_id": "req_test", "details": map[string]any{"retired_at": 1803859200, "replacement": replacement}}})
 	case strings.HasPrefix(r.URL.Path, "/v1/models/"):
 		apiErr(w, 404, "not_found_error", "model_not_found", "The model does not exist.")
 	case r.URL.Path == "/v1/account":
@@ -308,12 +342,73 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/v1/files" && r.Method == http.MethodPost:
 		var fc map[string]any
 		_ = json.Unmarshal(body, &fc)
+		if fc["purpose"] == "library" {
+			if f.createLibraryFile(w, fc) {
+				return
+			}
+		}
 		f.mu.Lock()
 		f.fileSeq++
 		id := "file_" + strconv.Itoa(f.fileSeq)
+		if fc["purpose"] == "library" {
+			tags := fc["tags"]
+			if tags == nil {
+				tags = []any{}
+			}
+			folder, _ := fc["folder"].(string)
+			f.library[id] = map[string]any{"id": id, "object": "file", "filename": fc["filename"], "content_type": fc["content_type"], "size": fc["size"],
+				"created_at": 1797000000 + f.fileSeq, "expires_at": nil, "purpose": "library", "folder": folder, "tags": tags, "sha256": fc["sha256"]}
+			f.libOrder = append(f.libOrder, id)
+		}
 		f.mu.Unlock()
 		writeJSON(w, 200, map[string]any{"id": id, "object": "file", "filename": fc["filename"], "status": "pending", "url": nil,
 			"upload": map[string]any{"url": f.srv.URL + "/upload/" + id, "method": "PUT", "headers": map[string]string{"Content-Type": fmt.Sprint(fc["content_type"])}}})
+	case r.URL.Path == "/v1/files/enable" && r.Method == http.MethodPost:
+		f.mu.Lock()
+		minPaid, paid := f.libraryAmounts()
+		if f.libraryClosed && paid < minPaid {
+			f.mu.Unlock()
+			writeJSON(w, 400, map[string]any{"error": map[string]any{"type": "invalid_request_error", "code": "invalid_parameter",
+				"message":    fmt.Sprintf("The asset library opens once the account has paid $%.4f in total; it has paid $%.4f so far.", minPaid, paid),
+				"request_id": "req_err000000000000000000000003"}})
+			return
+		}
+		f.libraryClosed = false
+		f.mu.Unlock()
+		writeJSON(w, 200, map[string]any{"object": "file.usage", "bytes_used": 0, "bytes_limit": 1000, "files": 0, "enabled": true, "enabled_at": 1797000000,
+			"min_paid": fmt.Sprintf("%.4f", minPaid), "paid": fmt.Sprintf("%.4f", paid), "eligible": true, "folders": []any{}})
+	case r.URL.Path == "/v1/files/usage":
+		f.mu.Lock()
+		var used, n int64
+		folders := map[string][2]int64{}
+		var paths []string
+		for _, id := range f.libOrder {
+			e := f.library[id]
+			size := int64(e["size"].(float64))
+			folder := e["folder"].(string)
+			if _, ok := folders[folder]; !ok {
+				paths = append(paths, folder)
+			}
+			folders[folder] = [2]int64{folders[folder][0] + 1, folders[folder][1] + size}
+			used, n = used+size, n+1
+		}
+		minPaid, paid := f.libraryAmounts()
+		closed := f.libraryClosed
+		f.mu.Unlock()
+		var enabledAt any
+		if !closed {
+			enabledAt = 1797000000
+		}
+		sort.Strings(paths)
+		list := []any{}
+		for _, p := range paths {
+			list = append(list, map[string]any{"path": p, "files": folders[p][0], "bytes": folders[p][1]})
+		}
+		writeJSON(w, 200, map[string]any{"object": "file.usage", "bytes_used": used, "bytes_limit": 1000, "files": n, "enabled": !closed, "enabled_at": enabledAt,
+			"min_paid": fmt.Sprintf("%.4f", minPaid), "paid": fmt.Sprintf("%.4f", paid), "eligible": !closed || paid >= minPaid, "folders": list})
+	case r.URL.Path == "/v1/files" && r.Method == http.MethodGet:
+		f.listLibrary(w, r)
+	case strings.HasPrefix(r.URL.Path, "/v1/files/file_") && f.libraryFile(w, r, body):
 	case strings.HasPrefix(r.URL.Path, "/v1/files/file_"):
 		id := strings.TrimPrefix(r.URL.Path, "/v1/files/")
 		f.mu.Lock()
@@ -428,6 +523,122 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 // queuedAt sets a queued task's place in the queue.
+// libraryAmounts are the library's opening condition and what the account has paid (f.mu held).
+func (f *fakeAPI) libraryAmounts() (minPaid, paid float64) {
+	minPaid, _ = strconv.ParseFloat(f.libraryMinPaid, 64)
+	paid, _ = strconv.ParseFloat(f.libraryPaid, 64)
+	return minPaid, paid
+}
+
+// createLibraryFile answers a library upload that needs no new file: a full library, or bytes the
+// library already holds (that file, ready, without upload instructions).
+func (f *fakeAPI) createLibraryFile(w http.ResponseWriter, fc map[string]any) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.libraryClosed {
+		writeJSON(w, 400, map[string]any{"error": map[string]any{"type": "invalid_request_error", "code": "invalid_parameter",
+			"message": "The asset library is not open for this account. Open it first: in the console under Library, or with POST /v1/files/enable.",
+			"param":   "purpose", "request_id": "req_err000000000000000000000002"}})
+		return true
+	}
+	if f.libraryFull {
+		writeJSON(w, 400, map[string]any{"error": map[string]any{"type": "invalid_request_error", "code": "invalid_parameter",
+			"message": "The asset library has no room for this file.", "param": "size", "request_id": "req_err000000000000000000000001"}})
+		return true
+	}
+	for _, id := range f.libOrder {
+		if e := f.library[id]; e["sha256"] == fc["sha256"] {
+			writeJSON(w, 200, f.libraryView(e))
+			return true
+		}
+	}
+	return false
+}
+
+// libraryView is a library file as the API shows it: ready once its bytes arrived.
+func (f *fakeAPI) libraryView(e map[string]any) map[string]any {
+	out := map[string]any{"status": "pending", "url": nil}
+	for k, v := range e {
+		out[k] = v
+	}
+	if _, ok := f.files[e["id"].(string)]; ok {
+		out["status"], out["url"] = "ready", "https://api.test/v1/files/"+e["id"].(string)
+	}
+	return out
+}
+
+func (f *fakeAPI) listLibrary(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	data := []any{}
+	for i := len(f.libOrder) - 1; i >= 0; i-- { // newest first
+		e := f.library[f.libOrder[i]]
+		folder := e["folder"].(string)
+		if q.Has("folder") && folder != q.Get("folder") && (q.Get("recursive") != "true" || !strings.HasPrefix(folder, q.Get("folder")+"/")) {
+			continue
+		}
+		if t := q.Get("type"); t != "" && !strings.HasPrefix(fmt.Sprint(e["content_type"]), t+"/") {
+			continue
+		}
+		if t := q.Get("tag"); t != "" && !strings.Contains(fmt.Sprint(e["tags"]), t) {
+			continue
+		}
+		if t := q.Get("q"); t != "" && !strings.Contains(strings.ToLower(fmt.Sprint(e["filename"])), strings.ToLower(t)) {
+			continue
+		}
+		data = append(data, f.libraryView(e))
+	}
+	// Pages of --limit; the cursor is the number of files already served.
+	start, _ := strconv.Atoi(q.Get("cursor"))
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	var next any
+	if start > len(data) {
+		start = len(data)
+	}
+	data = data[start:]
+	if limit > 0 && len(data) > limit {
+		data, next = data[:limit], strconv.Itoa(start+limit)
+	}
+	writeJSON(w, 200, map[string]any{"object": "list", "data": data, "next_cursor": next})
+}
+
+// libraryFile serves /v1/files/{id}[/content] for a file of the library; false for any other file.
+func (f *fakeAPI) libraryFile(w http.ResponseWriter, r *http.Request, body []byte) bool {
+	id, content := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/v1/files/"), "/content")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e, ok := f.library[id]
+	if !ok {
+		return false
+	}
+	switch {
+	case content:
+		w.Header().Set("Location", f.srv.URL+"/cdn/library/"+id)
+		w.WriteHeader(http.StatusFound)
+	case r.Method == http.MethodPatch:
+		var u map[string]any
+		_ = json.Unmarshal(body, &u)
+		for k, v := range u {
+			e[k] = v
+		}
+		writeJSON(w, 200, f.libraryView(e))
+	case r.Method == http.MethodDelete:
+		delete(f.library, id)
+		delete(f.files, id)
+		for i, x := range f.libOrder {
+			if x == id {
+				f.libOrder = append(f.libOrder[:i], f.libOrder[i+1:]...)
+				break
+			}
+		}
+		writeJSON(w, 200, map[string]any{"id": id, "object": "file.deleted", "deleted": true})
+	default:
+		writeJSON(w, 200, f.libraryView(e))
+	}
+	return true
+}
+
 func queuedAt(t map[string]any, position int) map[string]any {
 	t["queue_position"] = position
 	return t

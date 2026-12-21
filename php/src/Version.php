@@ -6,5 +6,5 @@ namespace Vber;
 
 final class Version
 {
-    public const VERSION = '0.1.5';
+    public const VERSION = '0.1.6';
 }

@@ -10,7 +10,7 @@ const (
 	Usage          = 2   // invalid command, flag, argument or input file
 	Auth           = 3   // no key, or the key is invalid / revoked
 	Permission     = 4   // account suspended, IP not allowed, key scope
-	NotFound       = 5   // model or resource does not exist
+	NotFound       = 5   // model or resource does not exist, or the model was retired
 	Billing        = 6   // insufficient balance, spend limit, max cost exceeded, account restricted
 	RateLimit      = 7   // concurrency or request-rate limit, or a full task queue
 	InvalidRequest = 8   // the API rejected the request parameters or input media
@@ -64,7 +64,7 @@ var Table = []Entry{
 	{Usage, "usage", "invalid command, flag, argument or input file"},
 	{Auth, "auth", "not logged in, or the API key is invalid or revoked"},
 	{Permission, "permission", "account suspended, IP not allowed or key scope too narrow"},
-	{NotFound, "not_found", "the model or resource does not exist"},
+	{NotFound, "not_found", "the model or resource does not exist, or the model was retired"},
 	{Billing, "billing", "insufficient balance, spend limit reached, estimate above --max-cost or account restricted"},
 	{RateLimit, "rate_limit", "concurrency or request-rate limit reached, or the task queue is full (retry later)"},
 	{InvalidRequest, "invalid_request", "the API rejected the parameters or the input media"},

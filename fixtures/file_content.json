@@ -1,0 +1,19 @@
+{
+  "note": "The redirect of a library download; shape from the OpenAPI contract.",
+  "synthetic": true,
+  "request": {
+    "method": "GET",
+    "path": "/v1/files/file_01MAB3PDGVF13BC6QRF30W7B7G/content"
+  },
+  "response": {
+    "status": 302,
+    "headers": {
+      "Cache-Control": "private, no-store",
+      "X-Ratelimit-Limit": "3000",
+      "X-Ratelimit-Remaining": "2984",
+      "X-Ratelimit-Reset": "1",
+      "X-Request-Id": "req_01M9T0SYNTHETIC0000000L06",
+      "Location": "https://storage.vber.ai/library/51421875277a872616ab5ab8b5bd0d0d/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=EXAMPLEKEY%2F20261221%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261221T013312Z&X-Amz-Expires=300&X-Amz-SignedHeaders=host&X-Amz-Signature=7a1c0de94b1265d81749f1438e79c197bbd19b4555a5284c246660b44fe6aa01"
+    }
+  }
+}

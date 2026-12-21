@@ -83,6 +83,43 @@ func TestModelsGetRendersSchemaAndExample(t *testing.T) {
 	}
 }
 
+// A model retired within the last 90 days: the same exit code as an unknown model, the API's own
+// message (when, and what replaces it), a hint that names the replacement, and the details
+// unchanged under --json.
+func TestModelRetired(t *testing.T) {
+	h := newHarness(t)
+	r := h.run("models", "get", "old-1")
+	if r.code != exitcode.NotFound {
+		t.Fatalf("exit %d: %s", r.code, r.stderr)
+	}
+	for _, want := range []string{"The model old-1 was retired on 2027-03-01. Use talk-1 instead.", "model_retired",
+		"run the same command with talk-1", "vber models get talk-1"} {
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("missing %q in:\n%s", want, r.stderr)
+		}
+	}
+	none := h.run("models", "get", "gone-1")
+	if none.code != exitcode.NotFound || !strings.Contains(none.stderr, "no replacement is named") || !strings.Contains(none.stderr, "vber models list") {
+		t.Fatalf("no replacement: %d %s", none.code, none.stderr)
+	}
+	for model, replacement := range map[string]any{"old-1": "talk-1", "gone-1": nil} {
+		j := h.run("models", "get", model, "--json")
+		var out struct {
+			Error map[string]any `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(j.stderr), &out); err != nil {
+			t.Fatalf("%s --json: %v in %s", model, err, j.stderr)
+		}
+		e := out.Error
+		d, _ := e["details"].(map[string]any)
+		got, sent := d["replacement"]
+		if j.code != exitcode.NotFound || e["type"] != "not_found_error" || e["code"] != "model_retired" || e["exit_code"] != float64(exitcode.NotFound) ||
+			d["retired_at"] != float64(1803859200) || !sent || got != replacement {
+			t.Fatalf("%s --json: %d %s", model, j.code, j.stderr)
+		}
+	}
+}
+
 func TestAuthLoginStatusLogout(t *testing.T) {
 	h := newHarness(t)
 	h.stdin = testKey + "\n"
@@ -289,7 +326,7 @@ func TestRunUsageErrors(t *testing.T) {
 		{[]string{"run", "video", "clip-1", "fox", "--nope"}, "unknown flag"},
 		{[]string{"run", "image", "clip-1", "fox"}, "run it with: vber run video clip-1"},
 		{[]string{"run", "video", "--duration", "5", "clip-1"}, "put the model first"},
-		{[]string{"run", "video", "clip-1", "fox", "--image-url", "/does/not/exist.png"}, "neither a URL nor a readable file"},
+		{[]string{"run", "video", "clip-1", "fox", "--image-url", "/does/not/exist.png"}, "neither a URL, a file ID nor a readable file"},
 		{[]string{"quote", "clip-1", "--input", "{bad"}, "not a JSON object"},
 		{[]string{"tasks", "list", "--status", "done"}, "--status must be one of"},
 		{[]string{"nosuchcommand"}, "Unknown command"},
@@ -836,5 +873,52 @@ func TestRunAudio(t *testing.T) {
 	}
 	if h.api.last("POST", "/v1/files") != nil {
 		t.Fatal("transcriptions send the bytes in the request, not through /v1/files")
+	}
+}
+
+func TestRetiringModel(t *testing.T) {
+	h := newHarness(t).loggedIn()
+	h.api.retiring = true
+
+	l := h.run("models", "list")
+	if l.code != 0 || !strings.Contains(l.stdout, "deprecated · retires 2027-01-11") {
+		t.Fatalf("list marker: %d\n%s", l.code, l.stdout)
+	}
+	g := h.run("models", "get", "clip-1")
+	for _, want := range []string{"Retires", "2027-01-11 00:00 UTC", "Replacement", "clip-2"} {
+		if !strings.Contains(g.stdout, want) {
+			t.Errorf("detail misses %q:\n%s", want, g.stdout)
+		}
+	}
+	j := h.run("models", "get", "clip-1", "--json")
+	if v := mustJSON(t, j.stdout); v["retires_at"] != float64(1799625600) || v["replacement"] != "clip-2" {
+		t.Fatalf("json passes the fields through: %s", j.stdout)
+	}
+
+	// One warning line on stderr when the model is run or priced; never on stdout.
+	const warning = "clip-1 retires on 2027-01-11 00:00 UTC; move to clip-2"
+	for _, args := range [][]string{
+		{"run", "video", "clip-1", "fox", "--dry-run"},
+		{"quote", "clip-1", "--input", `{"prompt":"fox"}`},
+	} {
+		r := h.run(args...)
+		if r.code != 0 || strings.Count(r.stderr, warning) != 1 || strings.Contains(r.stdout, "retires") {
+			t.Fatalf("%v: %d\nstdout: %s\nstderr: %s", args, r.code, r.stdout, r.stderr)
+		}
+		// Silent for machines and with --quiet.
+		for _, flag := range []string{"--json", "--quiet"} {
+			if s := h.run(append(append([]string{}, args...), flag)...); s.code != 0 || strings.Contains(s.stderr+s.stdout, "retires") {
+				t.Fatalf("%v %s: %d\nstdout: %s\nstderr: %s", args, flag, s.code, s.stdout, s.stderr)
+			}
+		}
+	}
+
+	// An active model, and a deprecated one without an end time, say nothing.
+	h.api.retiring = false
+	if r := h.run("quote", "clip-1", "--input", `{"prompt":"fox"}`); strings.Contains(r.stderr, "retires") {
+		t.Fatalf("no warning expected: %s", r.stderr)
+	}
+	if g := h.run("models", "get", "clip-1"); strings.Contains(g.stdout, "Retires") || strings.Contains(g.stdout, "Replacement") {
+		t.Fatalf("no retirement lines expected:\n%s", g.stdout)
 	}
 }

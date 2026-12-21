@@ -177,7 +177,17 @@ func (a *App) withNote(text, note string) string {
 // ask prints a yes/no question on stderr and reads the answer; Enter means yes. Ctrl-C while
 // waiting interrupts the command, end of input (Ctrl-D) answers no.
 func (a *App) ask(ctx context.Context, question string) (bool, error) {
-	fmt.Fprintf(a.Stderr, "  %s %s ", question, a.errs().Dim("[Y/n]"))
+	return a.askDefault(ctx, question, true, "nothing was run or charged")
+}
+
+// askDefault is ask with the answer Enter gives (def) and what an interrupt left undone: a question
+// before something is destroyed defaults to no.
+func (a *App) askDefault(ctx context.Context, question string, def bool, undone string) (bool, error) {
+	choices := "[Y/n]"
+	if !def {
+		choices = "[y/N]"
+	}
+	fmt.Fprintf(a.Stderr, "  %s %s ", question, a.errs().Dim(choices))
 	type answer struct {
 		line string
 		err  error
@@ -191,7 +201,7 @@ func (a *App) ask(ctx context.Context, question string) (bool, error) {
 	select {
 	case <-ctx.Done():
 		fmt.Fprintln(a.Stderr)
-		return false, &interruptedError{hint: "nothing was run or charged"}
+		return false, &interruptedError{hint: undone}
 	case r := <-got:
 		if r.err != nil && !errors.Is(r.err, io.EOF) {
 			return false, r.err
@@ -201,7 +211,10 @@ func (a *App) ask(ctx context.Context, question string) (bool, error) {
 			fmt.Fprintln(a.Stderr) // Ctrl-D: the prompt line has no newline of its own
 			return false, nil
 		}
-		return ans == "" || ans == "y" || ans == "yes", nil
+		if ans == "" {
+			return def, nil
+		}
+		return ans == "y" || ans == "yes", nil
 	}
 }
 
@@ -217,6 +230,11 @@ func (a *App) stdinReader() *bufio.Reader {
 // errDeclined: the person answered no at the confirmation prompt.
 var errDeclined = &declinedError{}
 
-type declinedError struct{}
+type declinedError struct{ msg string }
 
-func (e *declinedError) Error() string { return "not run; nothing was charged" }
+func (e *declinedError) Error() string {
+	if e.msg != "" {
+		return e.msg
+	}
+	return "not run; nothing was charged"
+}

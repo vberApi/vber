@@ -3,9 +3,12 @@ package vber
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -87,5 +90,55 @@ func TestTransferErrorWithoutResponseRequest(t *testing.T) {
 		if apiErr.Message != want || len(apiErr.Body) != 0 {
 			t.Fatalf("%s: message %q", method, apiErr.Message)
 		}
+	}
+}
+
+// Result downloads follow at most five redirects and never from https to http, like every SDK.
+func TestDownloadRedirectPolicy(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/hop" {
+			n, _ := strconv.Atoi(r.URL.Query().Get("n"))
+			if n > 0 {
+				http.Redirect(w, r, fmt.Sprintf("/hop?n=%d&sig=secret", n-1), http.StatusFound)
+				return
+			}
+		}
+		_, _ = io.WriteString(w, "file")
+	}))
+	defer plain.Close()
+	var tlsHits int
+	tls := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tlsHits++
+		http.Redirect(w, r, plain.URL+"/out.mp4?sig=secret", http.StatusFound)
+	}))
+	defer tls.Close()
+
+	c, err := NewClient(WithBaseURL("https://api.vber.ai"), WithAPIKey("sk-vb-x"), WithMaxRetries(2), WithHTTPClient(tls.Client()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	b, err := c.download(ctx, plain.URL+"/hop?n=5", nil)
+	if err != nil {
+		t.Fatalf("five redirects: %v", err)
+	}
+	got, _ := b.Bytes()
+	if string(got) != "file" {
+		t.Fatalf("body %q", got)
+	}
+
+	_, err = c.download(ctx, plain.URL+"/hop?n=6", nil)
+	if err == nil || !strings.Contains(err.Error(), "too many redirects downloading the file from 127.0.0.1:") || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("six redirects: %v", err)
+	}
+
+	_, err = c.download(ctx, tls.URL+"/out.mp4", nil)
+	var re *redirectError
+	if !errors.As(err, &re) || !strings.Contains(err.Error(), "refusing a redirect from https to http downloading the file from 127.0.0.1:") || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("https to http: %v", err)
+	}
+	if tlsHits != 1 {
+		t.Fatalf("a refused redirect is not retried: %d requests", tlsHits)
 	}
 }

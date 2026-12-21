@@ -1,0 +1,34 @@
+{
+  "note": "A model retired within the last 90 days (2027-01-11T00:00:00Z); shape from the OpenAPI contract.",
+  "synthetic": true,
+  "request": {
+    "method": "POST",
+    "path": "/v1/tasks",
+    "body": {
+      "model": "seedance-1-0-pro-fast",
+      "input": {
+        "prompt": "A red fox in fresh snow"
+      }
+    }
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Request-Id": "req_01M9T0SYNTHETIC0000000R12"
+    },
+    "body": {
+      "error": {
+        "type": "not_found_error",
+        "code": "model_retired",
+        "message": "The model seedance-1-0-pro-fast was retired on 2027-01-11. Use seedance-2-5 instead.",
+        "request_id": "req_01M9T0SYNTHETIC0000000R12",
+        "details": {
+          "retired_at": 1799625600,
+          "replacement": "seedance-2-5"
+        }
+      }
+    }
+  }
+}

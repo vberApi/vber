@@ -3,7 +3,7 @@ title: Rust SDK
 description: The official Rust client — async on tokio, typed requests and responses, rustls by default.
 sdk: rust
 package: vber
-version: 0.1.5
+version: 0.1.6
 install: cargo add vber
 order: 6
 ---
@@ -329,7 +329,7 @@ while let Some(task) = all.next().await {
 }
 ```
 
-`videos().list_all` pages the same way.
+`videos().list_all` and `files().list_all` page the same way.
 
 ## Images, embeddings, audio
 
@@ -401,6 +401,68 @@ let task = client
 A failed upload to storage is likewise classified by its HTTP status, with the host alone in its
 message: `could not upload the file: HTTP 403 to <host>`.
 
+## Asset library
+
+Files uploaded with `purpose: "library"` (`files().upload_with` and `FileUploadOptions::library()`) stay in
+the account's asset library until you delete them (one-off inputs expire after a day). The library is
+deduplicated by SHA-256: uploading bytes it already holds returns the existing file and sends nothing. A
+library file is usable as an input by its id (`file_…`) wherever a URL is accepted. `list` and `list_all`
+filter by folder, type, tag and name; `update` renames, moves and re-tags; `delete` frees the space;
+`download_content` fetches the bytes; `usage` reports the quota (`bytes_used` of `bytes_limit`) with the
+folders.
+
+**The library is opened once.** Nothing can be added to the asset library before the account has
+opened it: in the console under Library, or with `client.files().enable().await?`. Opening is free and done once per
+account, and the platform may require the account to have paid a total amount first (`min_paid`;
+`"0.0000"` means there is no condition). `usage` says where the account stands: `enabled`, and
+while the library is not open `min_paid`, `paid` and `eligible` (whether opening it would succeed now).
+Before that amount is reached, opening fails with an error of kind `ErrorKind::BadRequest` (`invalid_parameter`) whose message
+names both amounts, and a library upload fails with `invalid_parameter` on `purpose`. `upload` and `upload_with`
+never open the library for you.
+
+```rust
+let library = client.files().usage().await?;
+if !library.enabled {
+    if library.eligible {
+        client.files().enable().await?; // once per account, free
+    } else {
+        println!("opens at {} paid in total; {} so far", library.min_paid, library.paid);
+    }
+}
+```
+
+```rust
+let data = std::fs::read("fox.png")?;
+let options = FileUploadOptions::library().folder("characters/fox").tags(["reference"]);
+let file = client.files().upload_with("fox.png", "image/png", data, options).await?;
+
+let task = client
+    .tasks()
+    .run(
+        TaskCreateParams {
+            model: "seedance-2-5".into(),
+            input: json!({"prompt": prompt, "image_url": file.id}),
+            ..Default::default()
+        },
+        WaitOptions::new(),
+    )
+    .await?;
+
+let mut files = client
+    .files()
+    .list_all(FileListParams { folder: Some("characters/fox".into()), ..Default::default() });
+while let Some(file) = files.next().await {
+    let file = file?;
+    println!("{} {} {:?}", file.id, file.filename, file.tags);
+}
+
+let usage = client.files().usage().await?;
+println!("{} of {} bytes in {} files", usage.bytes_used, usage.bytes_limit, usage.files);
+```
+
+`expires_at` is `None` for a library file. In `FileListParams`, `folder: Some("".into())` is the top level
+and `None` every folder.
+
 ## Account and models
 
 ```rust
@@ -412,6 +474,10 @@ acct.concurrency.models;     // models with a pool of their own
 let models = client.models().list(ModelListParams { modality: Some("video".into()), ..Default::default() }).await?;
 let detail = client.models().get("seedance-2-5", None).await?; // input_schema, output_schema, pricing
 ```
+
+A model being retired has `status` `"deprecated"` and keeps working. `retires_at` (Unix seconds; `None` when no
+end time is set) is when it stops: from then on it leaves the list and calls to it fail with
+`model_retired` for 90 days, then with `model_not_found`. `replacement` is the ID of the model to move to, when one is named.
 
 ## Compatibility surfaces
 
@@ -459,6 +525,7 @@ the class with `err.is(ErrorKind::…)`:
 | `MaxCostExceeded` | 402 | `max_cost_exceeded` |
 | `PermissionDenied` | 403 | `account_suspended`, `ip_not_allowed`, `scope_not_allowed` |
 | `NotFound` | 404 | `model_not_found`, `resource_not_found` |
+| `ModelRetired` | 404 | `model_retired` |
 | `Conflict` | 409 | `request_in_progress` |
 | `TaskNotCancellable` | 409 | `task_not_cancellable` |
 | `IdempotencyKeyReused` | 422 | `idempotency_key_reused` |
@@ -491,6 +558,26 @@ match client.tasks().create(params).await {
         Some(e) => eprintln!("{} {} {:?}", e.code, e.message, e.request_id), // quote the request id to support
         None => return Err(err),
     },
+}
+```
+
+A model that was on sale and was retired within the last 90 days answers `model_retired` instead of
+`model_not_found`. `ModelRetired` also matches `NotFound`, so a handler for a missing model still catches it; it is
+never retried and nothing is charged. `details.retired_at` is when the model was retired (Unix seconds) and `details.replacement`
+the ID of the model to use instead: `None` when none is named or it is no longer on sale. After 90 days the ID
+answers `model_not_found` like any unknown name. A replacement can take different input and has its own
+price: read its model detail before switching.
+
+```rust
+if let Err(err) = client.tasks().create(params).await {
+    match err.api() {
+        Some(e) if e.is(ErrorKind::ModelRetired) => {
+            // retired_at is Unix seconds; replacement is None when no model is named
+            let d = e.details.clone().unwrap_or_default();
+            eprintln!("retired at {:?}; switch to {:?}", d.retired_at, d.replacement);
+        }
+        _ => return Err(err),
+    }
 }
 ```
 

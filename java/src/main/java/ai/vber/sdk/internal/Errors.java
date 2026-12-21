@@ -13,6 +13,7 @@ import ai.vber.sdk.errors.IdempotencyKeyReusedException;
 import ai.vber.sdk.errors.InputUnprocessableException;
 import ai.vber.sdk.errors.InternalServerException;
 import ai.vber.sdk.errors.MaxCostExceededException;
+import ai.vber.sdk.errors.ModelRetiredException;
 import ai.vber.sdk.errors.NotFoundException;
 import ai.vber.sdk.errors.PermissionDeniedException;
 import ai.vber.sdk.errors.QueueFullException;
@@ -52,6 +53,7 @@ public final class Errors {
             Map.entry("ip_not_allowed", PermissionDeniedException::new),
             Map.entry("scope_not_allowed", PermissionDeniedException::new),
             Map.entry("model_not_found", NotFoundException::new),
+            Map.entry("model_retired", ModelRetiredException::new),
             Map.entry("resource_not_found", NotFoundException::new),
             Map.entry("request_in_progress", ConflictException::new),
             Map.entry("task_not_cancellable", TaskNotCancellableException::new),

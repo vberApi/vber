@@ -71,7 +71,7 @@ func NewRoot(a *App) *cobra.Command {
 	}
 	add("gen", newRunCmd(a), newQuoteCmd(a), newTasksCmd(a))
 	add("explore", newModelsCmd(a))
-	add("account", newAccountCmd(a), newUsageCmd(a), newWebhooksCmd(a))
+	add("account", newAccountCmd(a), newUsageCmd(a), newFilesCmd(a), newWebhooksCmd(a))
 	add("setup", newAuthCmd(a), newConfigCmd(a), newVersionCmd(a))
 	root.SetHelpCommandGroupID("setup")
 	root.SetCompletionCommandGroupID("setup")
