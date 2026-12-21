@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"runtime"
 	"runtime/debug"
+	"strings"
 )
 
 // Values overridden by -ldflags. The defaults describe a development build.
@@ -35,7 +36,7 @@ type Info struct {
 // Current returns the build information, falling back to the module's VCS stamp when the binary was
 // built with plain `go build`.
 func Current() Info {
-	info := Info{Version: Version, Commit: Commit, Date: Date, Go: runtime.Version(), OS: runtime.GOOS, Arch: runtime.GOARCH}
+	info := Info{Version: version(), Commit: Commit, Date: Date, Go: runtime.Version(), OS: runtime.GOOS, Arch: runtime.GOARCH}
 	if info.Commit == "" {
 		if bi, ok := debug.ReadBuildInfo(); ok {
 			for _, s := range bi.Settings {
@@ -57,5 +58,26 @@ func Current() Info {
 
 // UserAgent is sent with every request.
 func UserAgent() string {
-	return fmt.Sprintf("vber-cli/%s (%s; %s)", Version, runtime.GOOS, runtime.GOARCH)
+	return fmt.Sprintf("vber-cli/%s (%s; %s)", version(), runtime.GOOS, runtime.GOARCH)
+}
+
+// version is the stamped version, else the module version `go install go.vber.ai/cli/cmd/vber@v1.2.3`
+// records in the binary (1.2.3), else "dev".
+func version() string {
+	if Version != "dev" {
+		return Version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		return moduleVersion(bi.Main.Version)
+	}
+	return Version
+}
+
+// moduleVersion turns a main-module version into the CLI's spelling: v1.2.3 → 1.2.3; a local
+// build's "(devel)" or an empty one → "dev".
+func moduleVersion(v string) string {
+	if !strings.HasPrefix(v, "v") {
+		return "dev"
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(v, "v"), "+incompatible")
 }

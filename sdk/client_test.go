@@ -64,7 +64,7 @@ func TestHeadersMetaAndIdempotency(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := s.call(0).Header
-	if h.Get("Authorization") != "Bearer "+testKey || !strings.HasPrefix(h.Get("User-Agent"), "vber-sdk-go/0.1.2") || h.Get("X-Trace") != "abc" || h.Get("Idempotency-Key") != "" {
+	if h.Get("Authorization") != "Bearer "+testKey || !strings.HasPrefix(h.Get("User-Agent"), "vber-sdk-go/0.1.3") || h.Get("X-Trace") != "abc" || h.Get("Idempotency-Key") != "" {
 		t.Fatalf("headers %v", h)
 	}
 	if acct.Meta().RequestID != fixture(t, "account").Headers["X-Request-Id"] || acct.Meta().RateLimit.Limit != 3000 || acct.Object != "account" || acct.Meta().Concurrency != nil {

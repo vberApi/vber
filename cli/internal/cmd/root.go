@@ -35,7 +35,7 @@ func NewRoot(a *App) *cobra.Command {
 	root := &cobra.Command{
 		Use:           brand.Binary,
 		Short:         brand.Name + " — one API for video, image, audio and text models",
-		Version:       build.Version,
+		Version:       build.Current().Version,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		PersistentPreRunE: func(*cobra.Command, []string) error {

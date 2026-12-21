@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "5658c25ef8d580bd32ba2fb1a48ef69e",
+    "content-hash": "2e3e4760cbf2b46cda45ffa59899be28",
     "packages": [
         {
             "name": "php-http/discovery",

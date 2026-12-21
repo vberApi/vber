@@ -1,0 +1,493 @@
+//! Errors: the API's error table as [`ErrorKind`], transport failures, and the task helpers'
+//! outcomes.
+
+use std::fmt;
+use std::time::Duration;
+
+use bytes::Bytes;
+use reqwest::header::HeaderMap;
+use serde::{Deserialize, Serialize};
+
+use crate::types::{File, Money, Task, TaskStatus};
+
+/// Result of every SDK call.
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// The classes of the platform's error table. A class matches itself and the classes above it
+/// with [`ErrorKind::is`]: `MaxCostExceeded` is also `Billing`, `QueueFull` is also `RateLimit`,
+/// `ContentRejected` is also `Unprocessable`, every 5xx class is also `Server`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ErrorKind {
+    /// 400 `invalid_request_error`.
+    BadRequest,
+    /// 401: the key is missing, invalid or revoked.
+    Authentication,
+    /// 402: balance, spend limit or account restriction.
+    Billing,
+    /// 402 `max_cost_exceeded`: the estimate is above the request's `max_cost`; nothing ran or was
+    /// charged.
+    MaxCostExceeded,
+    /// 403.
+    PermissionDenied,
+    /// 404.
+    NotFound,
+    /// 409 `conflict_error`.
+    Conflict,
+    /// 409 `task_not_cancellable`: the task has started or finished; never retried.
+    TaskNotCancellable,
+    /// 422.
+    Unprocessable,
+    /// 422 `idempotency_key_reused`.
+    IdempotencyKeyReused,
+    /// 422 `content_rejected`.
+    ContentRejected,
+    /// 422 `input_unprocessable`.
+    InputUnprocessable,
+    /// 429.
+    RateLimit,
+    /// 429 `queue_full`: nothing was created or charged.
+    QueueFull,
+    /// Every 5xx.
+    Server,
+    /// 500.
+    Internal,
+    /// 502.
+    GenerationFailed,
+    /// 503.
+    ServiceUnavailable,
+    /// 504.
+    GatewayTimeout,
+    /// A status and code outside the table.
+    Other,
+}
+
+impl ErrorKind {
+    /// The class above this one, if any.
+    pub fn parent(self) -> Option<ErrorKind> {
+        use ErrorKind::*;
+        match self {
+            MaxCostExceeded => Some(Billing),
+            TaskNotCancellable => Some(Conflict),
+            QueueFull => Some(RateLimit),
+            IdempotencyKeyReused | ContentRejected | InputUnprocessable => Some(Unprocessable),
+            Internal | GenerationFailed | ServiceUnavailable | GatewayTimeout => Some(Server),
+            _ => None,
+        }
+    }
+
+    /// Whether this class is `class` or below it.
+    pub fn is(self, class: ErrorKind) -> bool {
+        let mut k = Some(self);
+        while let Some(c) = k {
+            if c == class {
+                return true;
+            }
+            k = c.parent();
+        }
+        false
+    }
+
+    fn of_code(code: &str) -> Option<ErrorKind> {
+        use ErrorKind::*;
+        Some(match code {
+            "invalid_parameter"
+            | "missing_parameter"
+            | "unsupported_parameter"
+            | "invalid_json" => BadRequest,
+            "invalid_api_key" | "revoked_api_key" => Authentication,
+            "insufficient_balance" | "spend_limit_exceeded" | "account_restricted" => Billing,
+            "max_cost_exceeded" => MaxCostExceeded,
+            "account_suspended" | "ip_not_allowed" | "scope_not_allowed" => PermissionDenied,
+            "model_not_found" | "resource_not_found" => NotFound,
+            "request_in_progress" => Conflict,
+            "task_not_cancellable" => TaskNotCancellable,
+            "idempotency_key_reused" => IdempotencyKeyReused,
+            "content_rejected" => ContentRejected,
+            "input_unprocessable" => InputUnprocessable,
+            "concurrency_limit_exceeded" | "rate_limit_exceeded" | "rejection_rate_exceeded" => {
+                RateLimit
+            }
+            "queue_full" => QueueFull,
+            // Only ever the error code of a task that waited too long in the queue, never an HTTP error.
+            "queue_timeout" => RateLimit,
+            "internal_error" => Internal,
+            "generation_failed" => GenerationFailed,
+            "service_unavailable" => ServiceUnavailable,
+            "timeout" => GatewayTimeout,
+            _ => return None,
+        })
+    }
+
+    fn of_status(status: u16) -> ErrorKind {
+        use ErrorKind::*;
+        match status {
+            400 => BadRequest,
+            401 => Authentication,
+            402 => Billing,
+            403 => PermissionDenied,
+            404 => NotFound,
+            409 => Conflict,
+            422 => Unprocessable,
+            429 => RateLimit,
+            500 => Internal,
+            502 => GenerationFailed,
+            503 => ServiceUnavailable,
+            504 => GatewayTimeout,
+            _ => Other,
+        }
+    }
+}
+
+/// Accompanies `concurrency_limit_exceeded` and `queue_full` (the refusing pool) and
+/// `spend_limit_exceeded` (the refusing spend limit).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ErrorDetails {
+    /// The concurrency limit of the pool that refused (the API key's own limit when that refused).
+    pub limit: i64,
+    /// Slots of that pool in use.
+    pub in_use: i64,
+    /// Category of the refusing pool; `None` when the API key's own limit refused.
+    pub category: Option<String>,
+    /// The model whose own pool refused; `None` when the category's pool (or the key's limit) did.
+    pub model: Option<String>,
+    /// `queue_full`: tasks waiting in that pool.
+    pub queued: Option<i64>,
+    /// `queue_full`: the most that pool's queue may hold.
+    pub queue_limit: Option<i64>,
+    /// `spend_limit_exceeded`: which limit refused.
+    pub scope: Option<String>,
+    /// `spend_limit_exceeded`: the limit's amount.
+    pub spend_limit: Option<Money>,
+    /// `spend_limit_exceeded`: what is left of it.
+    pub remaining: Option<Money>,
+    /// `spend_limit_exceeded`: when it resets (Unix seconds).
+    pub resets_at: Option<i64>,
+}
+
+/// An error answered by the API, or an error event inside a stream (status 0).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ApiError {
+    /// The HTTP status; 0 for an error event inside a stream.
+    pub status: u16,
+    /// The error type (`invalid_request_error`, …).
+    pub error_type: String,
+    /// The error code (`invalid_parameter`, …); empty when the body had none.
+    pub code: String,
+    /// The human-readable message.
+    pub message: String,
+    /// The request member at fault, when one is.
+    pub param: Option<String>,
+    /// The request id: quote it in support requests.
+    pub request_id: Option<String>,
+    /// `Retry-After` (429, 503).
+    pub retry_after: Option<Duration>,
+    /// Set for `concurrency_limit_exceeded`, `queue_full` and `spend_limit_exceeded`.
+    pub details: Option<ErrorDetails>,
+    /// The response headers.
+    pub headers: HeaderMap,
+    /// The raw response body.
+    pub body: Bytes,
+    kind: ErrorKind,
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    error: Option<EnvelopeError>,
+    request_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct EnvelopeError {
+    #[serde(rename = "type")]
+    error_type: Option<String>,
+    code: Option<String>,
+    message: Option<String>,
+    param: Option<String>,
+    request_id: Option<String>,
+    details: Option<ErrorDetails>,
+}
+
+impl ApiError {
+    /// Builds the typed error of an error body: the platform envelope or the Anthropic one of
+    /// `/v1/messages`. The class follows the code, then the HTTP status (0 for a stream event).
+    pub fn from_response(status: u16, body: impl Into<Bytes>, headers: HeaderMap) -> ApiError {
+        let body: Bytes = body.into();
+        let env: Option<Envelope> = serde_json::from_slice(&body).ok();
+        let (err, top_id) = match env {
+            Some(e) => (e.error, e.request_id),
+            None => (None, None),
+        };
+        let has_envelope = err.is_some();
+        let e = err.unwrap_or(EnvelopeError {
+            error_type: None,
+            code: None,
+            message: None,
+            param: None,
+            request_id: None,
+            details: None,
+        });
+        let request_id = e
+            .request_id
+            .filter(|s| !s.is_empty())
+            .or(top_id.filter(|s| !s.is_empty()))
+            .or_else(|| header(&headers, "x-request-id"));
+        let mut message = e.message.unwrap_or_default();
+        if message.is_empty() {
+            message = if !body.is_empty() && !has_envelope {
+                let text = String::from_utf8_lossy(&body[..body.len().min(500)]);
+                text.trim().to_string()
+            } else if status != 0 {
+                format!("HTTP {status}")
+            } else {
+                "the stream ended with an error event".to_string()
+            };
+        }
+        let code = e.code.unwrap_or_default();
+        let kind = ErrorKind::of_code(&code).unwrap_or_else(|| ErrorKind::of_status(status));
+        let retry_after = header(&headers, "retry-after").and_then(|v| parse_retry_after(&v));
+        ApiError {
+            status,
+            error_type: e.error_type.unwrap_or_default(),
+            code,
+            message,
+            param: e.param.filter(|s| !s.is_empty()),
+            request_id,
+            retry_after,
+            details: e.details,
+            headers,
+            body,
+            kind,
+        }
+    }
+
+    pub(crate) fn local(status: u16, message: impl Into<String>, kind: ErrorKind) -> ApiError {
+        ApiError {
+            status,
+            error_type: String::new(),
+            code: String::new(),
+            message: message.into(),
+            param: None,
+            request_id: None,
+            retry_after: None,
+            details: None,
+            headers: HeaderMap::new(),
+            body: Bytes::new(),
+            kind,
+        }
+    }
+
+    /// The most specific class of the error.
+    pub fn kind(&self) -> ErrorKind {
+        self.kind
+    }
+
+    /// Whether the error is of `class` or a class below it.
+    pub fn is(&self, class: ErrorKind) -> bool {
+        self.kind.is(class)
+    }
+}
+
+impl fmt::Display for ApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("vber: ")?;
+        if self.status != 0 {
+            write!(f, "{} ", self.status)?;
+        }
+        if !self.code.is_empty() {
+            write!(f, "{}: ", self.code)?;
+        }
+        f.write_str(&self.message)?;
+        if let Some(id) = &self.request_id {
+            write!(f, " (request {id})")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for ApiError {}
+
+/// Every error an SDK call can return.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    /// The API answered with an error (or a stream ended with an error event).
+    Api(Box<ApiError>),
+    /// The request produced no response (DNS, TLS, reset) or timed out.
+    Connection {
+        /// The attempt ran out of time.
+        timeout: bool,
+        /// The transport error, when there is one.
+        source: Option<reqwest::Error>,
+    },
+    /// `Tasks::wait` / `Tasks::run` gave up before the task was terminal. The task carries on
+    /// (running, or waiting in its queue); this is the last state seen. A queued task can still be
+    /// canceled free of charge.
+    WaitTimeout(Box<Task>),
+    /// `Tasks::run` ended failed or canceled; any charge is on the task's `cost`. Its error code
+    /// is `queue_timeout` for a task that never started (not charged).
+    TaskFailed(Box<Task>),
+    /// An uploaded file failed validation.
+    FileRejected(Box<File>),
+    /// A webhook signature is missing, malformed, stale or wrong.
+    WebhookVerification(String),
+    /// A response was not the JSON its type expects.
+    Decode {
+        /// The response's request id.
+        request_id: Option<String>,
+        /// What failed.
+        source: serde_json::Error,
+    },
+    /// Reading or writing a local file.
+    Io(std::io::Error),
+    /// A configuration or argument the SDK cannot use (missing key, bad URL, empty id, …).
+    Invalid(String),
+}
+
+impl Error {
+    /// The API error, when the API answered with one.
+    pub fn api(&self) -> Option<&ApiError> {
+        match self {
+            Error::Api(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// Whether the API answered with an error of `class` (or a class below it).
+    pub fn is(&self, class: ErrorKind) -> bool {
+        self.api().is_some_and(|e| e.is(class))
+    }
+
+    /// Whether the request produced no response (timeouts included).
+    pub fn is_connection(&self) -> bool {
+        matches!(self, Error::Connection { .. })
+    }
+
+    /// Whether an attempt ran out of time.
+    pub fn is_timeout(&self) -> bool {
+        matches!(self, Error::Connection { timeout: true, .. })
+    }
+
+    /// The task of a `WaitTimeout` or `TaskFailed` error.
+    pub fn task(&self) -> Option<&Task> {
+        match self {
+            Error::WaitTimeout(t) | Error::TaskFailed(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn invalid(message: impl Into<String>) -> Error {
+        Error::Invalid(message.into())
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Api(e) => e.fmt(f),
+            Error::Connection {
+                timeout: true,
+                source,
+            } => match source {
+                Some(s) => write!(f, "vber: request timed out: {s}"),
+                None => f.write_str("vber: request timed out"),
+            },
+            Error::Connection {
+                timeout: false,
+                source,
+            } => match source {
+                Some(s) => write!(f, "vber: connection error: {s}"),
+                None => f.write_str("vber: connection error"),
+            },
+            Error::WaitTimeout(t) => {
+                let status = t.status.as_str();
+                match (t.status == TaskStatus::Queued, t.queue_position) {
+                    (true, Some(p)) => write!(
+                        f,
+                        "vber: task {} is still queued (position {p}) after the wait timeout",
+                        t.id
+                    ),
+                    _ => write!(
+                        f,
+                        "vber: task {} is still {status} after the wait timeout",
+                        t.id
+                    ),
+                }
+            }
+            Error::TaskFailed(t) => match &t.error {
+                Some(e) => write!(
+                    f,
+                    "vber: task {} {}: {}: {}",
+                    t.id,
+                    t.status.as_str(),
+                    e.code,
+                    e.message
+                ),
+                None => write!(f, "vber: task {} {}", t.id, t.status.as_str()),
+            },
+            Error::FileRejected(file) => {
+                write!(f, "vber: file rejected: file {} failed validation", file.id)
+            }
+            Error::WebhookVerification(m) => write!(f, "vber: webhook verification failed: {m}"),
+            Error::Decode { source, request_id } => match request_id {
+                Some(id) => write!(
+                    f,
+                    "vber: invalid JSON in the response (request {id}): {source}"
+                ),
+                None => write!(f, "vber: invalid JSON in the response: {source}"),
+            },
+            Error::Io(e) => write!(f, "vber: {e}"),
+            Error::Invalid(m) => write!(f, "vber: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Api(e) => Some(e.as_ref()),
+            Error::Connection {
+                source: Some(s), ..
+            } => Some(s),
+            Error::Decode { source, .. } => Some(source),
+            Error::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<ApiError> for Error {
+    fn from(e: ApiError) -> Self {
+        Error::Api(Box::new(e))
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Error::Io(e)
+    }
+}
+
+pub(crate) fn header(h: &HeaderMap, name: &str) -> Option<String> {
+    h.get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .filter(|s| !s.is_empty())
+}
+
+/// `Retry-After` as seconds (fractions accepted) or an HTTP date.
+pub(crate) fn parse_retry_after(v: &str) -> Option<Duration> {
+    let v = v.trim();
+    if let Ok(s) = v.parse::<f64>() {
+        return (s.is_finite() && s >= 0.0)
+            .then(|| Duration::from_secs_f64(s.min(86_400.0 * 365.0)));
+    }
+    let at = crate::time::parse_http_date(v)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
+    (at > now).then(|| Duration::from_secs((at - now) as u64))
+}

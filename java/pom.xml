@@ -6,7 +6,7 @@
   <!-- groupId and package follow the reversed brand root domain (packages/config brand.rootDomain). -->
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.1.2</version>
+  <version>0.1.3</version>
   <packaging>jar</packaging>
 
   <name>vber.ai Java SDK</name>
@@ -25,7 +25,8 @@
     </developer>
   </developers>
   <scm>
-    <url>https://www.vber.ai/developers/sdks?language=java</url>
+    <url>https://github.com/vberApi/vber/tree/main/java</url>
+    <connection>scm:git:https://github.com/vberApi/vber.git</connection>
   </scm>
 
   <properties>
@@ -86,7 +87,9 @@
   </build>
 
   <profiles>
-    <!-- mvn -P release package: sources and javadoc jars for publishing. -->
+    <!-- mvn -P release deploy: sources and javadoc jars, signatures, and the upload to Maven Central
+         (the public repository's release workflow; the key in MAVEN_GPG_KEY, the Central Portal user
+         token in the server "central"). mvn -P release verify builds and signs without uploading. -->
     <profile>
       <id>release</id>
       <build>
@@ -100,8 +103,29 @@
           <plugin>
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-javadoc-plugin</artifactId>
-            <version>3.11.2</version>
+            <version>3.12.0</version>
             <executions><execution><id>attach-javadocs</id><goals><goal>jar</goal></goals></execution></executions>
+          </plugin>
+          <!-- Signs with the armored key in MAVEN_GPG_KEY (passphrase, if any, in MAVEN_GPG_PASSPHRASE):
+               the Bouncy Castle signer needs no gpg binary or keyring. -->
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-gpg-plugin</artifactId>
+            <version>3.2.8</version>
+            <configuration><signer>bc</signer></configuration>
+            <executions><execution><id>sign-artifacts</id><phase>verify</phase><goals><goal>sign</goal></goals></execution></executions>
+          </plugin>
+          <plugin>
+            <groupId>org.sonatype.central</groupId>
+            <artifactId>central-publishing-maven-plugin</artifactId>
+            <version>0.12.0</version>
+            <extensions>true</extensions>
+            <configuration>
+              <publishingServerId>central</publishingServerId>
+              <autoPublish>true</autoPublish>
+              <waitUntil>validated</waitUntil>
+              <deploymentName>vber-sdk ${project.version}</deploymentName>
+            </configuration>
           </plugin>
         </plugins>
       </build>

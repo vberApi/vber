@@ -1,0 +1,499 @@
+---
+title: Rust SDK
+description: The official Rust client — async on tokio, typed requests and responses, rustls by default.
+sdk: rust
+package: vber
+version: 0.1.3
+install: cargo add vber
+order: 6
+---
+
+# Rust SDK
+
+The `vber` crate wraps the whole public API, asynchronously on tokio. One `Client` is cheap to clone
+and safe to share between tasks: clones share one connection pool. Rust 1.85+. 繁體中文版：[`DOCS.zh-TW.md`](DOCS.zh-TW.md).
+
+## Install
+
+```sh
+cargo add vber
+cargo add tokio --features macros,rt-multi-thread
+cargo add serde_json  # the json! macro for model inputs
+```
+
+TLS is rustls by default; `vber = { version = "0.1", default-features = false, features = ["native-tls"] }`
+uses the platform's TLS instead.
+
+## Configure
+
+```rust
+use std::time::Duration;
+use vber::Client;
+
+let client = Client::builder()
+    .timeout(Duration::from_secs(120))
+    .max_retries(3)
+    .build()?;
+```
+
+| Builder method | Default | Meaning |
+|---|---|---|
+| `api_key` | `VBER_API_KEY` | Your key (`sk-vb-…`). `anonymous()` reads the public catalogue without one. |
+| `base_url` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
+| `timeout` | 10 min | Bound of one buffered attempt; streams and downloads run until you drop them. |
+| `max_retries` | 2 | Retries after connection errors, timeouts, `409`, `429` and `503`. |
+| `max_retry_delay` | 60 s | Longest `Retry-After` waited out automatically; a longer one is returned at once. |
+| `header` | — | Extra header on every API request (never sent to result downloads). |
+| `http_client` | `reqwest::ClientBuilder::new()` | Your own reqwest settings (proxies, TLS roots, pool). The SDK follows redirects itself. |
+| `webhook_secret(s)` | `VBER_WEBHOOK_SECRET` | Secret(s) for `client.webhooks()`. |
+
+`Client::new()` is `Client::builder().build()`. Per-call options go through `with_options` on any
+resource: `RequestOptions::new()` with `idempotency_key`, `timeout`, `max_retries`, `header` and
+`wait` (task and video creation).
+
+```rust
+let tasks = client.tasks().with_options(RequestOptions::new().wait(Duration::from_secs(30)));
+```
+
+Request structs have a typed field for every documented member and `extra` for anything else (model
+parameters from the model's `input_schema`, for example); fill the rest with `..Default::default()`.
+Response structs are `#[non_exhaustive]`: read their fields, and new API fields arrive without a
+breaking change.
+
+## Chat
+
+```rust
+use vber::{ChatCompletionParams, ChatMessage};
+
+let out = client
+    .chat()
+    .completions()
+    .create(ChatCompletionParams {
+        model: "seed-2-1-turbo".into(),
+        messages: vec![
+            ChatMessage::system("You are a concise copywriter."),
+            ChatMessage::user("Write a one-line tagline for a documentary about red foxes."),
+        ],
+        temperature: Some(0.7),
+        ..Default::default()
+    })
+    .await?;
+out.choices[0].message.text();
+out.usage.cost; // "0.0001" — the final charge, 4 decimals
+```
+
+A stream yields chunks with `next().await`. The final chunk carries the usage and the charge, and
+`final_completion()` joins everything read into one completion:
+
+```rust
+let mut stream = client.chat().completions().create_stream(params).await?;
+while let Some(chunk) = stream.next().await {
+    let chunk = chunk?; // an ApiError when the stream ended with an error event
+    if let Some(text) = chunk.choices.first().and_then(|c| c.delta.content.as_deref()) {
+        print!("{text}");
+    }
+}
+if let Some(usage) = stream.usage() {
+    println!("{}", usage.cost);
+}
+```
+
+Dropping the stream closes the connection and cancels the request; the tokens produced so far are
+charged.
+
+## Quotes
+
+Every generating resource has `quote`: the request is validated and priced (`dry_run`), nothing runs
+and nothing is charged.
+
+```rust
+let q = client
+    .tasks()
+    .quote(TaskCreateParams { model: "seedance-2-5".into(), input: input.clone(), ..Default::default() })
+    .await?;
+q.cost_estimate; // "1.4071": a conservative estimate, not a cap
+q.charge_basis;  // "actual_usage": the charge is the price of what the model actually used
+```
+
+Available on `chat().completions()`, `embeddings()`, `images()`, `audio().speech()`, `tasks()`,
+`videos()`, `messages()` and `responses()`. The quote is not a cap: the final charge follows the
+actual usage (tokens, images, output seconds …), usually below the quote, and above it only when the
+model used more than estimated — unless the call carries `max_cost`, which the charge never exceeds.
+
+## Max cost
+
+Every billable params struct has `max_cost`, the most the call may charge in USD (a string with at
+most 4 decimals; `None` means no cap). A request whose estimate is above it fails with
+`ErrorKind::MaxCostExceeded` (402, also `ErrorKind::Billing`) before any work; a stream stops where
+the next output would pass it (finish reason `length`); the charge never exceeds it. Set it on every
+call an agent or a batch job makes.
+
+```rust
+let params = TaskCreateParams {
+    model: "seedance-2-5".into(),
+    input: input.clone(),
+    max_cost: Some("1.5000".into()),
+    ..Default::default()
+};
+match client.tasks().run(params, WaitOptions::new()).await {
+    Ok(task) => println!("{} {:?}", task.id, task.cost),
+    Err(err) if err.is(ErrorKind::MaxCostExceeded) => {} // nothing ran, nothing was charged
+    Err(err) => return Err(err),
+}
+```
+
+`quote` with `max_cost` returns the quote of the capped request (`q.max_cost`), or the same error when
+the estimate is above it.
+
+## Video and other long-running tasks
+
+`tasks().run` creates the task with `Prefer: wait` (tasks that finish within a minute come back in
+the same call), polls with a growing interval otherwise, and returns the succeeded task:
+
+```rust
+use serde_json::json;
+use vber::{Error, TaskCreateParams, WaitOptions};
+
+let params = TaskCreateParams {
+    model: "seedance-2-5".into(),
+    input: json!({"prompt": "A red fox running through snow", "duration": 5, "resolution": "720p"}),
+    ..Default::default()
+};
+match client.tasks().run(params, WaitOptions::new().max_wait(Duration::from_secs(600))).await {
+    Ok(task) => println!("{:?}", task.output_urls()), // every result URL, main artefact first
+    Err(Error::TaskFailed(task)) => {
+        // task.cost is "0.0000" when refunded
+        let code = task.error.as_ref().map(|e| e.code.as_str()).unwrap_or_default();
+        eprintln!("task {} {}: {code}", task.id, task.status);
+    }
+    Err(Error::WaitTimeout(task)) => eprintln!("still {}", task.status),
+    Err(err) => return Err(err),
+}
+```
+
+The building blocks are available on their own:
+
+```rust
+let created = client
+    .tasks()
+    .with_options(RequestOptions::new().wait(Duration::from_secs(30)))
+    .create(params.clone())
+    .await?;
+let done = client.tasks().wait(&created.id, WaitOptions::new().poll_interval(Duration::from_secs(2))).await?;
+client.tasks().cancel(&created.id).await?;
+let one = client.tasks().get(&created.id).await?;
+```
+
+Download results without handing your key to the CDN:
+
+```rust
+let n = client.tasks().download_to(&task, "fox.mp4").await?; // streams to disk
+let mut file = client.tasks().download(&task, 1).await?;    // any result, chunk by chunk
+while let Some(bytes) = file.chunk().await? {
+    sink.extend_from_slice(&bytes);
+}
+```
+
+Result files expire at `task.expires_at` (7 days by default).
+
+## Queue and cancellation
+
+Your account has a concurrency limit per model category (`text`, `image`, `video`, `audio`,
+`embedding`), and some models have a limit of their own; every request to a model counts in exactly
+one pool. A task over its pool's limit is not refused: it is accepted as `queued` with a queue
+position, `queue_position` (1 = next to start), and starts in creation order as slots free. Its price
+is fixed and its amount authorized when it is created; while it waits it holds no slot. `on_update`
+sees every state the SDK polls:
+
+```rust
+let waits = WaitOptions::new().max_wait(Duration::from_secs(1800)).on_update(|t: &Task| {
+    match (&t.status, t.queue_position) {
+        (TaskStatus::Queued, Some(position)) => println!("queued, position {position}"),
+        (status, _) => println!("{status}"),
+    }
+});
+let task = client.tasks().run(params, waits).await?;
+```
+
+Only a task that is still `queued` can be canceled: it is free and the authorized amount is released
+in full. Once the task has started (`processing`), canceling fails with
+`ErrorKind::TaskNotCancellable` (409 `task_not_cancellable`) and the task is not affected; it is
+charged only for what it produces. A running task can return to `queued` (its place kept) and is then
+cancelable again, free. A canceled task carries its `cost`: free when it was canceled while queued,
+possibly charged when support stopped it after it started:
+
+```rust
+if created.status.is_cancellable() {
+    match client.tasks().cancel(&created.id).await {
+        Ok(canceled) => println!("{} {:?}", canceled.status, canceled.cost), // canceled Some("0.0000")
+        Err(err) if err.is(ErrorKind::TaskNotCancellable) => {}            // it started in the meantime
+        Err(err) => return Err(err),
+    }
+}
+```
+
+- `queue_position` is a place in your own queue, not a time estimate; `queued_at` and `started_at`
+  tell when the task began waiting and when it started.
+- A full queue refuses the create with `ErrorKind::QueueFull` (429 `queue_full`): nothing is created
+  or charged, and `details` (`category`, `model`, `queued`, `queue_limit`) names the pool. A task
+  that waits longer than the maximum queue time fails with `queue_timeout` and is not charged.
+- `max_wait` bounds only your wait: after it, `Error::WaitTimeout` carries the last state and the
+  task carries on, queued or running.
+- Synchronous requests never queue: over the limit they are refused with `ErrorKind::RateLimit`
+  (`concurrency_limit_exceeded`). Their responses report the pool in `meta().concurrency`: `limit` is
+  the pool's limit, `remaining` how many more requests you can start now — the pool's free slots, or
+  fewer when your API key's own concurrency limit leaves fewer. A refusal by the key's own limit names
+  no pool (`details` has the key's `limit` and `in_use`, no `category`) and sends no
+  `X-Concurrency-*` headers. Synchronous requests share the pool with your tasks, so heavy
+  synchronous traffic delays the queued tasks of the same pool.
+- `account().get()` lists each pool's limit with what is in use and queued. A model listed in
+  `concurrency.models` has a pool of its own; every other model counts in its category's pool.
+
+## Lists and pagination
+
+```rust
+let page = client
+    .tasks()
+    .list(&TaskListParams { status: Some(TaskStatus::Succeeded), limit: Some(50), ..Default::default() })
+    .await?;
+
+let mut all = client.tasks().list_all(TaskListParams { limit: Some(100), ..Default::default() });
+while let Some(task) = all.next().await {
+    let task = task?;
+    println!("{} {}", task.id, task.status);
+}
+```
+
+`videos().list_all` pages the same way.
+
+## Images, embeddings, audio
+
+```rust
+let images = client
+    .images()
+    .generate(ImageGenerateParams {
+        model: "seedream-5-5".into(),
+        prompt: "A red fox in fresh snow".into(),
+        size: Some("1024x1024".into()),
+        ..Default::default()
+    })
+    .await?;
+images.data[0].url.as_deref();
+
+let edited = client
+    .images()
+    .edit(ImageEditParams {
+        model: model.into(),
+        prompt: "Snowy pine forest background".into(),
+        image_files: vec![FileData::from_path("fox.png").await?], // or image: URLs
+        ..Default::default()
+    })
+    .await?;
+
+let vectors = client
+    .embeddings()
+    .create(EmbeddingParams { model: model.into(), input: json!(["red fox", "arctic fox"]), ..Default::default() })
+    .await?;
+let v: Vec<f64> = vectors.vector(0)?;
+
+let speech = client
+    .audio()
+    .speech()
+    .create(SpeechParams { model: model.into(), input: "Red foxes hunt by sound.".into(), voice: voice.into(), ..Default::default() })
+    .await?;
+speech.meta().cost.as_deref(); // charge from X-Cost
+speech.save("fox.mp3").await?;
+
+let text = client
+    .audio()
+    .transcriptions()
+    .create(TranscriptionParams { model: model.into(), file: FileData::from_path("clip.mp3").await?, ..Default::default() })
+    .await?;
+```
+
+## Files
+
+Upload reference images, audio or video once and pass the returned URL to any URL parameter. The SDK
+registers the file with its SHA-256, uploads the bytes to the pre-signed URL (without your key) and
+waits until the file is `ready`:
+
+```rust
+let data = std::fs::read("first-frame.png")?;
+let file = client.files().upload("first-frame.png", "image/png", data).await?;
+let task = client
+    .tasks()
+    .run(
+        TaskCreateParams {
+            model: "seedance-2-5".into(),
+            input: json!({"prompt": prompt, "image_url": file.url}),
+            ..Default::default()
+        },
+        WaitOptions::new(),
+    )
+    .await?;
+```
+
+## Account and models
+
+```rust
+let acct = client.account().get().await?;
+acct.available;              // what can be authorized right now
+acct.concurrency.categories; // per category: limit (None: unlimited), in_use, queued, next_tier
+acct.concurrency.models;     // models with a pool of their own
+
+let models = client.models().list(ModelListParams { modality: Some("video".into()), ..Default::default() }).await?;
+let detail = client.models().get("seedance-2-5", None).await?; // input_schema, output_schema, pricing
+```
+
+## Compatibility surfaces
+
+OpenAI Videos, Anthropic Messages and OpenAI Responses are available too, for code that already speaks them:
+
+```rust
+let video = client
+    .videos()
+    .with_options(RequestOptions::new().wait(Duration::from_secs(30)))
+    .create(VideoCreateParams {
+        model: "seedance-2-5".into(),
+        prompt: Some(prompt.into()),
+        seconds: Some("5".into()),
+        size: Some("1280x720".into()),
+        ..Default::default()
+    })
+    .await?;
+let mp4 = client.videos().download_content(&video.id, None).await?; // or Some("thumbnail")
+
+let msg = client
+    .messages()
+    .create(MessageParams { model: model.into(), max_tokens: 1024, messages: messages.clone(), ..Default::default() })
+    .await?;
+msg.text();
+let mut events = client.messages().create_stream(message_params).await?; // StreamEvent: r#type + data JSON
+
+let resp = client
+    .responses()
+    .create(ResponseParams { model: model.into(), input: json!("Write a tagline."), ..Default::default() })
+    .await?;
+resp.output_text();
+```
+
+## Errors
+
+Every call returns `vber::Result<T>`. API errors are `Error::Api` with an `ApiError` (`status`,
+`error_type`, `code`, `message`, `param`, `request_id`, `retry_after`, `details`, `headers`); match
+the class with `err.is(ErrorKind::…)`:
+
+| `ErrorKind` | HTTP | Codes |
+|---|---|---|
+| `BadRequest` | 400 | `invalid_parameter`, `missing_parameter`, `unsupported_parameter`, `invalid_json` |
+| `Authentication` | 401 | `invalid_api_key`, `revoked_api_key` |
+| `Billing` | 402 | `insufficient_balance`, `spend_limit_exceeded`, `account_restricted` |
+| `MaxCostExceeded` | 402 | `max_cost_exceeded` |
+| `PermissionDenied` | 403 | `account_suspended`, `ip_not_allowed`, `scope_not_allowed` |
+| `NotFound` | 404 | `model_not_found`, `resource_not_found` |
+| `Conflict` | 409 | `request_in_progress` |
+| `TaskNotCancellable` | 409 | `task_not_cancellable` |
+| `IdempotencyKeyReused` | 422 | `idempotency_key_reused` |
+| `ContentRejected` | 422 | `content_rejected` |
+| `InputUnprocessable` | 422 | `input_unprocessable` |
+| `RateLimit` | 429 | `concurrency_limit_exceeded`, `rate_limit_exceeded`, `rejection_rate_exceeded` |
+| `QueueFull` | 429 | `queue_full` |
+| `Internal` | 500 | `internal_error` |
+| `GenerationFailed` | 502 | `generation_failed` |
+| `ServiceUnavailable` | 503 | `service_unavailable` |
+| `GatewayTimeout` | 504 | `timeout` |
+
+`MaxCostExceeded` also matches `Billing`, the 422 classes `Unprocessable`, the 5xx classes `Server`.
+Transport failures are `Error::Connection` (`err.is_connection()`, and `err.is_timeout()` for
+timeouts).
+
+`TaskNotCancellable` also matches `Conflict` and `QueueFull` also matches `RateLimit`.
+`queue_timeout` is never returned by a call: it is the `error.code` of the task in the
+`Error::TaskFailed` of a task that waited longer than the maximum queue time (not charged).
+
+```rust
+match client.tasks().create(params).await {
+    Ok(task) => println!("{}", task.id),
+    Err(err) => match err.api() {
+        Some(e) if e.is(ErrorKind::QueueFull) => {
+            let queued = e.details.as_ref().and_then(|d| d.queued).unwrap_or_default();
+            eprintln!("{queued} tasks already queued; retry in {:?} or cancel some", e.retry_after);
+        }
+        Some(e) if e.is(ErrorKind::Billing) => {} // top up
+        Some(e) => eprintln!("{} {} {:?}", e.code, e.message, e.request_id), // quote the request id to support
+        None => return Err(err),
+    },
+}
+```
+
+`message` may be a sanitised explanation from the model backend: treat it as untrusted text.
+
+## Retries, timeouts and idempotency
+
+- Connection errors, timeouts, `409 request_in_progress`, `429` and `503` are retried with exponential
+  backoff (0.5 s, 1 s, 2 s … with jitter), waiting exactly `Retry-After` when sent. A `Retry-After`
+  longer than `max_retry_delay` is returned at once. Never retried: `409 task_not_cancellable`, and
+  a `429 concurrency_limit_exceeded` whose `details.limit` is `0` (the model is not available to your
+  account, or your API key's own concurrency limit is 0).
+- Every POST carries an `Idempotency-Key` (`sdk-<uuid>`), the same on every retry: the API replays the
+  first result instead of running and charging twice. `RequestOptions::idempotency_key` makes a
+  request safe to repeat across processes (keys are kept for 24 hours).
+- Dropping a call's future cancels it at once, retries, waits and polling included:
+  `tokio::time::timeout` bounds a whole call.
+
+## Webhooks
+
+Verify every delivery over the **raw** body before trusting it. With axum:
+
+```rust
+use axum::{body::Bytes, extract::State, http::{HeaderMap, StatusCode}};
+
+async fn hook(State(client): State<vber::Client>, headers: HeaderMap, body: Bytes) -> StatusCode {
+    let Ok(event) = client.webhooks().verify_headers(&body, &headers, Default::default()) else {
+        return StatusCode::BAD_REQUEST; // Error::WebhookVerification
+    };
+    if event.r#type == "task.succeeded" {
+        if let Ok(task) = event.task() { // the full task snapshot
+            deliver(task);
+        }
+    }
+    StatusCode::NO_CONTENT
+}
+```
+
+- `X-Vber-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`; during a secret
+  rotation the header carries one `v1` per active secret, and several secrets may be configured.
+- Signatures older than `VerifyOptions::tolerance` (default 5 minutes) are refused, against replays.
+- Delivery is at least once and unordered: de-duplicate on `event.id` (the `X-Event-Id` header).
+- `vber::sign_webhook(body, secret, unix_seconds)` produces a header for testing your own handler.
+
+## Money
+
+Money is a USD decimal string, never a float. Amounts (`cost`, `cost_estimate`, `balance`,
+`available`, `min_charge`, limits) have exactly four places (`"1.3955"`); catalogue unit prices
+(`PriceItem::price`) have 4 to 9 (`"0.2790924"`) and are never rounded: a charge sums quantity × unit
+price and rounds up once to $0.0001. The helpers parse both exactly:
+
+```rust
+use vber::{format_usd, to_nano_usd};
+
+let mut total: i64 = 0;
+for task in &page.data {
+    if let Some(cost) = &task.cost {
+        total += to_nano_usd(cost)?;
+    }
+}
+format_usd(total); // "12.4310"
+
+let per_second = to_nano_usd("0.2790924")?;
+format_usd(30 * per_second); // "8.3728": 30 s, rounded up once
+```
+
+## Response metadata and raw JSON
+
+Every response has `meta()` (`request_id`, `cost` from `X-Cost`, `rate_limit`, `concurrency` — from
+`X-Concurrency-*` on a synchronous generation response: the `limit` of the pool it counted in and
+`remaining`, how many more requests you can start now (the pool's free slots, or fewer when your API
+key's own concurrency limit leaves fewer); `None` when the pool is unlimited — `idempotency_key`,
+`headers`) and `raw_json()`, the body exactly as received — fields added to the API after this SDK
+version included.

@@ -1,8 +1,10 @@
 # Publishes a release when its tag v<version> is pushed, or when run by hand on that tag
 # (Actions → release → Run workflow → the tag), which also retries a release whose push started nothing.
-# No registry token is stored: npm and PyPI trust this workflow by name (trusted publishing).
-# The npm job fails for the very first version, which npm wants published by a person: it has
-# nothing to trust before the package exists.
+# npm, PyPI and crates.io trust this workflow by name (trusted publishing): no token is stored for them.
+# The npm and crates.io jobs fail for the very first version, which those registries want published by
+# a person: they have nothing to trust before the package exists. Maven Central has no trusted
+# publishing; its token and signing key are secrets of the environment maven-central, which only runs
+# on a tag v* can use.
 name: release
 
 on:
@@ -32,10 +34,22 @@ jobs:
         with: { node-version: 24 }
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "11", cache: maven }
       - run: cd sdk && go vet ./... && go test ./...
       - run: cd cli && go vet ./... && go test ./...
       - run: cd typescript && npm ci && npm run typecheck && npm test
       - run: cd python && pip install -e '.[dev]' && python -m pytest tests/unit -q
+      - run: cd java && mvn -B -q verify
+      - name: Rust (stable, and the oldest supported 1.85)
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup toolchain install 1.85 --profile minimal
+          cd rust
+          cargo +stable fmt --check
+          cargo +stable clippy --locked --all-targets -- -D warnings
+          cargo +stable test --locked
+          cargo +1.85 test --locked
 
   npm:
     needs: verify
@@ -60,6 +74,41 @@ jobs:
       - run: pip install build && python -m build python
       - uses: pypa/gh-action-pypi-publish@release/v1
         with: { packages-dir: python/dist }
+
+  crates:
+    needs: verify
+    runs-on: ubuntu-24.04
+    environment: crates-io
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      - run: cd rust && cargo publish --locked
+        env: { CARGO_REGISTRY_TOKEN: "${{ steps.auth.outputs.token }}" }
+
+  maven:
+    needs: verify
+    runs-on: ubuntu-24.04
+    environment: maven-central
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "11"
+          cache: maven
+          server-id: central
+          server-username: CENTRAL_USERNAME
+          server-password: CENTRAL_PASSWORD
+      # Signs with MAVEN_GPG_KEY (Bouncy Castle, no keyring), uploads the bundle and publishes it once
+      # Central has validated it.
+      - run: cd java && mvn -B -P release -DskipTests deploy
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+          MAVEN_GPG_KEY: ${{ secrets.MAVEN_GPG_KEY }}
 
   cli:
     needs: verify

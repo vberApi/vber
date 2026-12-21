@@ -1,0 +1,482 @@
+---
+title: Rust SDK
+description: 官方 Rust 用戶端：以 tokio 非同步執行、有型別的請求與回應，預設使用 rustls。
+sdk: rust
+package: vber
+version: 0.1.3
+install: cargo add vber
+order: 6
+---
+
+# Rust SDK
+
+`vber` crate 以 tokio 非同步地包裝整個公開 API。一個 `Client` 複製成本很低，可以安全地在多個 task 之間
+共用：所有複本共用同一個連線池。需要 Rust 1.85+。English: [`DOCS.md`](DOCS.md)。
+
+## 安裝
+
+```sh
+cargo add vber
+cargo add tokio --features macros,rt-multi-thread
+cargo add serde_json  # the json! macro for model inputs
+```
+
+預設使用 rustls 處理 TLS；`vber = { version = "0.1", default-features = false, features = ["native-tls"] }`
+則改用作業系統的 TLS。
+
+## 設定
+
+```rust
+use std::time::Duration;
+use vber::Client;
+
+let client = Client::builder()
+    .timeout(Duration::from_secs(120))
+    .max_retries(3)
+    .build()?;
+```
+
+| Builder 方法 | 預設值 | 說明 |
+|---|---|---|
+| `api_key` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。`anonymous()` 不帶金鑰讀取公開的模型目錄。 |
+| `base_url` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
+| `timeout` | 10 分鐘 | 單次緩衝式嘗試的時間上限；串流與下載會持續到你 drop 它們為止。 |
+| `max_retries` | 2 | 連線錯誤、逾時、`409`、`429` 與 `503` 之後的重試次數。 |
+| `max_retry_delay` | 60 秒 | 自動等待的 `Retry-After` 上限；更長的會立即回傳錯誤。 |
+| `header` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
+| `http_client` | `reqwest::ClientBuilder::new()` | 你自己的 reqwest 設定（代理伺服器、TLS 根憑證、連線池）。重新導向由 SDK 自行處理。 |
+| `webhook_secret(s)` | `VBER_WEBHOOK_SECRET` | `client.webhooks()` 使用的密鑰（可多組）。 |
+
+`Client::new()` 等同 `Client::builder().build()`。單次呼叫的選項透過任何資源的 `with_options` 設定：
+`RequestOptions::new()` 提供 `idempotency_key`、`timeout`、`max_retries`、`header`，以及建立任務與影片時的
+`wait`。
+
+```rust
+let tasks = client.tasks().with_options(RequestOptions::new().wait(Duration::from_secs(30)));
+```
+
+請求 struct 為每個文件記載的欄位提供有型別的欄位，其他內容則放進 `extra`（例如模型 `input_schema` 中的
+模型參數）；其餘欄位以 `..Default::default()` 補齊。回應 struct 標記為 `#[non_exhaustive]`：讀取它們的
+欄位即可，API 新增欄位時不會造成破壞性變更。
+
+## 對話
+
+```rust
+use vber::{ChatCompletionParams, ChatMessage};
+
+let out = client
+    .chat()
+    .completions()
+    .create(ChatCompletionParams {
+        model: "seed-2-1-turbo".into(),
+        messages: vec![
+            ChatMessage::system("You are a concise copywriter."),
+            ChatMessage::user("Write a one-line tagline for a documentary about red foxes."),
+        ],
+        temperature: Some(0.7),
+        ..Default::default()
+    })
+    .await?;
+out.choices[0].message.text();
+out.usage.cost; // "0.0001" — the final charge, 4 decimals
+```
+
+串流以 `next().await` 逐一取得 chunk。最後一個 chunk 帶有用量與扣費金額，`final_completion()` 則把讀到
+的所有內容合併成一個完整的 completion：
+
+```rust
+let mut stream = client.chat().completions().create_stream(params).await?;
+while let Some(chunk) = stream.next().await {
+    let chunk = chunk?; // an ApiError when the stream ended with an error event
+    if let Some(text) = chunk.choices.first().and_then(|c| c.delta.content.as_deref()) {
+        print!("{text}");
+    }
+}
+if let Some(usage) = stream.usage() {
+    println!("{}", usage.cost);
+}
+```
+
+drop 串流會關閉連線並取消請求，已產生的 token 照常扣費。
+
+## 報價
+
+每個生成類資源都有 `quote`：請求會經過驗證並計價（`dry_run`），但不會執行，也不會扣費。
+
+```rust
+let q = client
+    .tasks()
+    .quote(TaskCreateParams { model: "seedance-2-5".into(), input: input.clone(), ..Default::default() })
+    .await?;
+q.cost_estimate; // "1.4071": a conservative estimate, not a cap
+q.charge_basis;  // "actual_usage": the charge is the price of what the model actually used
+```
+
+`chat().completions()`、`embeddings()`、`images()`、`audio().speech()`、`tasks()`、`videos()`、
+`messages()` 與 `responses()` 都提供這個方法。報價並非上限：最終扣費依實際用量（token、圖片、輸出秒數……）
+計算，通常低於報價，只有在模型用量超過預估時才會高於報價——除非這次呼叫帶有 `max_cost`，扣費絕不超過它。
+
+## 費用上限
+
+每個計費的 params struct 都有 `max_cost`，也就是這次呼叫最多可以扣多少美元（字串，最多四位小數；
+`None` 代表不設上限）。預估高於它的請求會在任何工作開始之前以 `ErrorKind::MaxCostExceeded`（402，同時符合
+`ErrorKind::Billing`）失敗；串流會在下一段輸出將超過它時停止（finish reason 為 `length`）；扣費絕不超過它。
+由 Agent 或批次作業發出的每個呼叫都應設定它。
+
+```rust
+let params = TaskCreateParams {
+    model: "seedance-2-5".into(),
+    input: input.clone(),
+    max_cost: Some("1.5000".into()),
+    ..Default::default()
+};
+match client.tasks().run(params, WaitOptions::new()).await {
+    Ok(task) => println!("{} {:?}", task.id, task.cost),
+    Err(err) if err.is(ErrorKind::MaxCostExceeded) => {} // nothing ran, nothing was charged
+    Err(err) => return Err(err),
+}
+```
+
+帶有 `max_cost` 的 `quote` 會回傳設了上限之請求的報價（`q.max_cost`）；預估高於上限時則回傳同一個錯誤。
+
+## 影片與其他長時間任務
+
+`tasks().run` 以 `Prefer: wait` 建立任務（一分鐘內完成的任務會在同一個呼叫中回傳），否則以逐漸拉長的
+間隔輪詢，最後回傳成功的任務：
+
+```rust
+use serde_json::json;
+use vber::{Error, TaskCreateParams, WaitOptions};
+
+let params = TaskCreateParams {
+    model: "seedance-2-5".into(),
+    input: json!({"prompt": "A red fox running through snow", "duration": 5, "resolution": "720p"}),
+    ..Default::default()
+};
+match client.tasks().run(params, WaitOptions::new().max_wait(Duration::from_secs(600))).await {
+    Ok(task) => println!("{:?}", task.output_urls()), // every result URL, main artefact first
+    Err(Error::TaskFailed(task)) => {
+        // task.cost is "0.0000" when refunded
+        let code = task.error.as_ref().map(|e| e.code.as_str()).unwrap_or_default();
+        eprintln!("task {} {}: {code}", task.id, task.status);
+    }
+    Err(Error::WaitTimeout(task)) => eprintln!("still {}", task.status),
+    Err(err) => return Err(err),
+}
+```
+
+各個步驟也可以單獨使用：
+
+```rust
+let created = client
+    .tasks()
+    .with_options(RequestOptions::new().wait(Duration::from_secs(30)))
+    .create(params.clone())
+    .await?;
+let done = client.tasks().wait(&created.id, WaitOptions::new().poll_interval(Duration::from_secs(2))).await?;
+client.tasks().cancel(&created.id).await?;
+let one = client.tasks().get(&created.id).await?;
+```
+
+下載結果時不必把金鑰交給 CDN：
+
+```rust
+let n = client.tasks().download_to(&task, "fox.mp4").await?; // streams to disk
+let mut file = client.tasks().download(&task, 1).await?;    // any result, chunk by chunk
+while let Some(bytes) = file.chunk().await? {
+    sink.extend_from_slice(&bytes);
+}
+```
+
+結果檔案在 `task.expires_at` 到期（預設為 7 天）。
+
+## 排隊與取消
+
+你的帳戶在每個模型類別（`text`、`image`、`video`、`audio`、`embedding`）各有一個並行上限，部分模型另
+有自己的上限；每個對模型的請求都只計入一個名額池。超過名額池上限的任務不會被拒絕：它會以 `queued` 狀
+態被接受並帶有排隊位置 `queue_position`（1 表示下一個開始），名額空出時依建立順序開始。任務的價格在建
+立時即已固定、金額即已預授權；排隊期間不佔用名額。`on_update` 會收到 SDK 輪詢到的每個狀態：
+
+```rust
+let waits = WaitOptions::new().max_wait(Duration::from_secs(1800)).on_update(|t: &Task| {
+    match (&t.status, t.queue_position) {
+        (TaskStatus::Queued, Some(position)) => println!("queued, position {position}"),
+        (status, _) => println!("{status}"),
+    }
+});
+let task = client.tasks().run(params, waits).await?;
+```
+
+只有仍在 `queued` 的任務可以取消：取消免費，預授權的金額全額釋放。任務一旦開始（`processing`），
+取消會以 `ErrorKind::TaskNotCancellable`（409 `task_not_cancellable`）失敗，任務不受影響，只依實際產出
+收費。執行中的任務可能退回 `queued`（保留原本的位置），此時可再免費取消。已取消的任務帶有其 `cost`：
+排隊中取消的不收費；開始後由客服停止的可能有費用：
+
+```rust
+if created.status.is_cancellable() {
+    match client.tasks().cancel(&created.id).await {
+        Ok(canceled) => println!("{} {:?}", canceled.status, canceled.cost), // canceled Some("0.0000")
+        Err(err) if err.is(ErrorKind::TaskNotCancellable) => {}            // it started in the meantime
+        Err(err) => return Err(err),
+    }
+}
+```
+
+- `queue_position` 是你自己佇列中的位置，不是預估時間；`queued_at` 與 `started_at` 分別說明任務何時開始
+  排隊、何時開始執行。
+- 佇列已滿時，建立任務會以 `ErrorKind::QueueFull`（429 `queue_full`）拒絕：不會建立任務、不會扣費，
+  `details`（`category`、`model`、`queued`、`queue_limit`）會指出是哪個名額池。排隊超過最長排隊時間的
+  任務會以 `queue_timeout` 失敗，且不收費。
+- `max_wait` 只限制你等待的時間：超過後 `Error::WaitTimeout` 會帶著最後一次取得的狀態，而任務仍會繼續
+  排隊或執行。
+- 同步請求從不排隊：超過上限時會以 `ErrorKind::RateLimit`（`concurrency_limit_exceeded`）拒絕。其回應會
+  在 `meta().concurrency` 中回報名額池：`limit` 為名額池的上限，`remaining` 為此刻還能再發起的請求數——即
+  名額池的剩餘名額；若你的 API 金鑰自身的並行上限剩下的更少，則為金鑰剩下的名額。因金鑰自身的上限而被
+  拒時不指明名額池（`details` 只有金鑰的 `limit` 與 `in_use`，沒有 `category`），也不帶
+  `X-Concurrency-*` 標頭。同步請求與你的任務共用名額池，因此大量的同步請求會延後同一名額池中排隊任務的
+  開始時間。
+- `account().get()` 會列出每個名額池的上限，以及使用中與排隊中的數量。列在 `concurrency.models` 中的
+  模型有自己的名額池；其他模型都計入其類別的名額池。
+
+## 列表與分頁
+
+```rust
+let page = client
+    .tasks()
+    .list(&TaskListParams { status: Some(TaskStatus::Succeeded), limit: Some(50), ..Default::default() })
+    .await?;
+
+let mut all = client.tasks().list_all(TaskListParams { limit: Some(100), ..Default::default() });
+while let Some(task) = all.next().await {
+    let task = task?;
+    println!("{} {}", task.id, task.status);
+}
+```
+
+`videos().list_all` 的分頁方式相同。
+
+## 圖片、向量與音訊
+
+```rust
+let images = client
+    .images()
+    .generate(ImageGenerateParams {
+        model: "seedream-5-5".into(),
+        prompt: "A red fox in fresh snow".into(),
+        size: Some("1024x1024".into()),
+        ..Default::default()
+    })
+    .await?;
+images.data[0].url.as_deref();
+
+let edited = client
+    .images()
+    .edit(ImageEditParams {
+        model: model.into(),
+        prompt: "Snowy pine forest background".into(),
+        image_files: vec![FileData::from_path("fox.png").await?], // or image: URLs
+        ..Default::default()
+    })
+    .await?;
+
+let vectors = client
+    .embeddings()
+    .create(EmbeddingParams { model: model.into(), input: json!(["red fox", "arctic fox"]), ..Default::default() })
+    .await?;
+let v: Vec<f64> = vectors.vector(0)?;
+
+let speech = client
+    .audio()
+    .speech()
+    .create(SpeechParams { model: model.into(), input: "Red foxes hunt by sound.".into(), voice: voice.into(), ..Default::default() })
+    .await?;
+speech.meta().cost.as_deref(); // charge from X-Cost
+speech.save("fox.mp3").await?;
+
+let text = client
+    .audio()
+    .transcriptions()
+    .create(TranscriptionParams { model: model.into(), file: FileData::from_path("clip.mp3").await?, ..Default::default() })
+    .await?;
+```
+
+## 檔案
+
+參考圖片、音訊或影片只需上傳一次，再把回傳的網址傳給任何網址參數即可。SDK 會以檔案的 SHA-256
+登記它、把位元組上傳到預先簽署的網址（不附帶你的金鑰），並等到檔案狀態為 `ready`：
+
+```rust
+let data = std::fs::read("first-frame.png")?;
+let file = client.files().upload("first-frame.png", "image/png", data).await?;
+let task = client
+    .tasks()
+    .run(
+        TaskCreateParams {
+            model: "seedance-2-5".into(),
+            input: json!({"prompt": prompt, "image_url": file.url}),
+            ..Default::default()
+        },
+        WaitOptions::new(),
+    )
+    .await?;
+```
+
+## 帳戶與模型
+
+```rust
+let acct = client.account().get().await?;
+acct.available;              // what can be authorized right now
+acct.concurrency.categories; // per category: limit (None: unlimited), in_use, queued, next_tier
+acct.concurrency.models;     // models with a pool of their own
+
+let models = client.models().list(ModelListParams { modality: Some("video".into()), ..Default::default() }).await?;
+let detail = client.models().get("seedance-2-5", None).await?; // input_schema, output_schema, pricing
+```
+
+## 相容介面
+
+也提供 OpenAI Videos、Anthropic Messages 與 OpenAI Responses，方便沿用既有的程式碼：
+
+```rust
+let video = client
+    .videos()
+    .with_options(RequestOptions::new().wait(Duration::from_secs(30)))
+    .create(VideoCreateParams {
+        model: "seedance-2-5".into(),
+        prompt: Some(prompt.into()),
+        seconds: Some("5".into()),
+        size: Some("1280x720".into()),
+        ..Default::default()
+    })
+    .await?;
+let mp4 = client.videos().download_content(&video.id, None).await?; // or Some("thumbnail")
+
+let msg = client
+    .messages()
+    .create(MessageParams { model: model.into(), max_tokens: 1024, messages: messages.clone(), ..Default::default() })
+    .await?;
+msg.text();
+let mut events = client.messages().create_stream(message_params).await?; // StreamEvent: r#type + data JSON
+
+let resp = client
+    .responses()
+    .create(ResponseParams { model: model.into(), input: json!("Write a tagline."), ..Default::default() })
+    .await?;
+resp.output_text();
+```
+
+## 錯誤
+
+每個呼叫都回傳 `vber::Result<T>`。API 錯誤是帶有 `ApiError` 的 `Error::Api`（`status`、`error_type`、
+`code`、`message`、`param`、`request_id`、`retry_after`、`details`、`headers`）；以
+`err.is(ErrorKind::…)` 比對錯誤類別：
+
+| `ErrorKind` | HTTP | 錯誤碼 |
+|---|---|---|
+| `BadRequest` | 400 | `invalid_parameter`、`missing_parameter`、`unsupported_parameter`、`invalid_json` |
+| `Authentication` | 401 | `invalid_api_key`、`revoked_api_key` |
+| `Billing` | 402 | `insufficient_balance`、`spend_limit_exceeded`、`account_restricted` |
+| `MaxCostExceeded` | 402 | `max_cost_exceeded` |
+| `PermissionDenied` | 403 | `account_suspended`、`ip_not_allowed`、`scope_not_allowed` |
+| `NotFound` | 404 | `model_not_found`、`resource_not_found` |
+| `Conflict` | 409 | `request_in_progress` |
+| `TaskNotCancellable` | 409 | `task_not_cancellable` |
+| `IdempotencyKeyReused` | 422 | `idempotency_key_reused` |
+| `ContentRejected` | 422 | `content_rejected` |
+| `InputUnprocessable` | 422 | `input_unprocessable` |
+| `RateLimit` | 429 | `concurrency_limit_exceeded`、`rate_limit_exceeded`、`rejection_rate_exceeded` |
+| `QueueFull` | 429 | `queue_full` |
+| `Internal` | 500 | `internal_error` |
+| `GenerationFailed` | 502 | `generation_failed` |
+| `ServiceUnavailable` | 503 | `service_unavailable` |
+| `GatewayTimeout` | 504 | `timeout` |
+
+`MaxCostExceeded` 同時符合 `Billing`，422 類別符合 `Unprocessable`，5xx 類別符合 `Server`。傳輸層的失敗
+是 `Error::Connection`（`err.is_connection()`；逾時則另外符合 `err.is_timeout()`）。
+
+`TaskNotCancellable` 同時符合 `Conflict`，`QueueFull` 同時符合 `RateLimit`。呼叫本身從不回傳
+`queue_timeout`：它是排隊超過最長排隊時間的任務（不收費）在 `Error::TaskFailed` 中所帶任務的 `error.code`。
+
+```rust
+match client.tasks().create(params).await {
+    Ok(task) => println!("{}", task.id),
+    Err(err) => match err.api() {
+        Some(e) if e.is(ErrorKind::QueueFull) => {
+            let queued = e.details.as_ref().and_then(|d| d.queued).unwrap_or_default();
+            eprintln!("{queued} tasks already queued; retry in {:?} or cancel some", e.retry_after);
+        }
+        Some(e) if e.is(ErrorKind::Billing) => {} // top up
+        Some(e) => eprintln!("{} {} {:?}", e.code, e.message, e.request_id), // quote the request id to support
+        None => return Err(err),
+    },
+}
+```
+
+`message` 可能是模型後端經過清理的說明：請把它當成不可信任的文字。
+
+## 重試、逾時與冪等
+
+- 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 會以指數退避重試（0.5 秒、1 秒、2 秒…… 並
+  加上隨機抖動）；API 送出 `Retry-After` 時則恰好等待該時間。長於 `max_retry_delay` 的 `Retry-After`
+  會立即回傳錯誤。不會重試的有：`409 task_not_cancellable`，以及 `details.limit` 為 `0` 的
+  `429 concurrency_limit_exceeded`（該模型不對你的帳戶開放，或你的 API 金鑰自身的並行上限為 0）。
+- 每個 POST 都帶有 `Idempotency-Key`（`sdk-<uuid>`），每次重試都相同：API 會重送第一次的結果，而不會
+  執行並扣費兩次。`RequestOptions::idempotency_key` 能讓請求跨行程安全地重複送出（鍵保留 24 小時）。
+- drop 一個呼叫的 future 會立即取消它，連同重試、等待與輪詢；以 `tokio::time::timeout` 限制整個呼叫的
+  時間。
+
+## Webhook
+
+信任每次投遞之前，先以**原始**請求主體驗證它。以 axum 為例：
+
+```rust
+use axum::{body::Bytes, extract::State, http::{HeaderMap, StatusCode}};
+
+async fn hook(State(client): State<vber::Client>, headers: HeaderMap, body: Bytes) -> StatusCode {
+    let Ok(event) = client.webhooks().verify_headers(&body, &headers, Default::default()) else {
+        return StatusCode::BAD_REQUEST; // Error::WebhookVerification
+    };
+    if event.r#type == "task.succeeded" {
+        if let Ok(task) = event.task() { // the full task snapshot
+            deliver(task);
+        }
+    }
+    StatusCode::NO_CONTENT
+}
+```
+
+- `X-Vber-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`；輪替密鑰期間，標頭會為
+  每一組有效的密鑰各帶一個 `v1`，也可以設定多組密鑰。
+- 超過 `VerifyOptions::tolerance`（預設 5 分鐘）的舊簽章一律拒絕，以防重送攻擊。
+- 投遞至少一次且不保證順序：請以 `event.id`（`X-Event-Id` 標頭）去除重複。
+- `vber::sign_webhook(body, secret, unix_seconds)` 會產生一個標頭，方便測試你自己的處理程式。
+
+## 金額
+
+金額是美元十進位字串，絕不使用浮點數。金額欄位（`cost`、`cost_estimate`、`balance`、`available`、
+`min_charge`、各項限額）恰有四位小數（`"1.3955"`）；目錄的單位價格（`PriceItem::price`）有 4 到 9 位
+小數（`"0.2790924"`），且從不逐項取整：一次扣費是各項「數量 × 單位價格」的總和，最後只無條件進位一次
+到 $0.0001。以下輔助函式可精確解析這兩種格式：
+
+```rust
+use vber::{format_usd, to_nano_usd};
+
+let mut total: i64 = 0;
+for task in &page.data {
+    if let Some(cost) = &task.cost {
+        total += to_nano_usd(cost)?;
+    }
+}
+format_usd(total); // "12.4310"
+
+let per_second = to_nano_usd("0.2790924")?;
+format_usd(30 * per_second); // "8.3728": 30 s, rounded up once
+```
+
+## 回應中繼資料與原始 JSON
+
+每個回應都有 `meta()`（`request_id`、來自 `X-Cost` 的 `cost`、`rate_limit`、`concurrency`——來自同步生成
+回應的 `X-Concurrency-*`：`limit` 為該請求所屬名額池的上限，`remaining` 為此刻還能再發起的請求數（名額
+池的剩餘名額；若 API 金鑰自身的並行上限剩下的更少，則為金鑰剩下的名額）；名額池不設上限時為 `None`——
+`idempotency_key`、`headers`）與 `raw_json()`，也就是與收到時完全相同的回應主體——包括在這個 SDK 版本之後
+才加入 API 的欄位。

@@ -10,6 +10,7 @@ video, speech and embeddings, with a price quote before every paid call.
 | Go | `go get go.vber.ai/sdk` | [`sdk/`](sdk) |
 | PHP | `composer require vber/sdk` | [`php/`](php) |
 | Java | `ai.vber:vber-sdk` | [`java/`](java) |
+| Rust | `cargo add vber` | [`rust/`](rust) |
 | Command line | binaries on the [releases page](../../releases), or `go install go.vber.ai/cli/cmd/vber@latest` | [`cli/`](cli) |
 | Agent skills | copy a folder of [`skills/`](skills) into your agent's skills directory | [`skills/`](skills) |
 
