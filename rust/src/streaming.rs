@@ -6,6 +6,7 @@ use std::marker::PhantomData;
 use serde_json::Value;
 
 use crate::error::{ApiError, Error, Result};
+use crate::request::connection;
 use crate::types::{
     ChatCompletion, ChatCompletionChoice, ChatCompletionChunk, ChatCompletionMessage, ChatToolCall,
     ChatUsage, ResponseMeta, StreamEvent,
@@ -217,6 +218,7 @@ impl<T: StreamItem> Stream<T> {
                         Err(Error::Decode {
                             request_id: self.meta.request_id.clone(),
                             source,
+                            task_id: None,
                         })
                     }
                 });
@@ -233,10 +235,7 @@ impl<T: StreamItem> Stream<T> {
                 }
                 Err(e) => {
                     self.end();
-                    return Some(Err(Error::Connection {
-                        timeout: e.is_timeout(),
-                        source: Some(e),
-                    }));
+                    return Some(Err(connection(false, Some(e))));
                 }
             }
         }

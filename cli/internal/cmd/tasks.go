@@ -160,7 +160,7 @@ func newTasksWaitCmd(a *App) *cobra.Command {
 		Use:   "wait <task>",
 		Short: "Wait for a task to finish (and optionally download it)",
 		Long: `Wait for a task to finish, with a live progress line (a queued task shows its place in the
-queue). The exit code tells the outcome: 0 succeeded, 13 canceled, 14 still queued or running at
+queue). A poll that fails for a passing reason does not end the wait. The exit code tells the outcome: 0 succeeded, 13 canceled, 14 still queued or running at
 --timeout (the task carries on), or the code of the task's error.`,
 		Example:           "\nvber tasks wait task_01JF8ZQ3K6T9W2X4Y5Q7R8S0VA -o ./out/",
 		Args:              exactArgs(1, "one task ID"),
@@ -171,16 +171,9 @@ queue). The exit code tells the outcome: 0 succeeded, 13 canceled, 14 still queu
 				return err
 			}
 			ctx := cmd.Context()
-			t, res, err := client.GetTask(ctx, args[0])
+			t, raw, err := a.waitTask(ctx, client, &api.Task{ID: args[0]}, timeout)
 			if err != nil {
 				return err
-			}
-			raw := res.Body
-			if !t.Terminal() {
-				t, raw, err = a.waitTask(ctx, client, t, timeout)
-				if err != nil {
-					return err
-				}
 			}
 			return a.finishTask(ctx, t, raw, output, force, "")
 		},
@@ -324,7 +317,7 @@ vber tasks download task_01JF8ZQ3K6T9W2X4Y5Q7R8S0VA -o ./renders/ --json`,
 			saved, err := a.saveOutputs(ctx, refs, output, t.ID, force)
 			if err != nil {
 				if a.jsonOut() {
-					_ = a.printJSON(map[string]any{"task": t.ID, "files": saved})
+					_ = a.printJSON(map[string]any{"task": t.ID, "files": saved}) // what was saved, on stdout
 				} else {
 					a.reportSaved(saved)
 				}

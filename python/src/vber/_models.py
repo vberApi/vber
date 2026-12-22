@@ -275,7 +275,7 @@ class Task(BaseModel):
         return self.status == "queued"
 
     def output_urls(self) -> List[str]:
-        """Every result URL in ``output``: the main artefact first, previews last."""
+        """Every result URL in ``output``, each once: the main artefact first, previews last."""
         out: List[str] = []
 
         def rank(k: str) -> "tuple[int, str]":
@@ -283,7 +283,7 @@ class Task(BaseModel):
 
         def walk(v: Any) -> None:
             if isinstance(v, str):
-                if v.lower().startswith(("https://", "http://")):
+                if v.lower().startswith(("https://", "http://")) and v not in out:
                     out.append(v)
             elif isinstance(v, list):
                 for x in v:

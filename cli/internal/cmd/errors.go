@@ -117,6 +117,63 @@ func (e *hintError) Error() string { return e.err.Error() }
 
 func (e *hintError) Unwrap() error { return e.err }
 
+// taskPollError: the wait for a task ended because its state could not be read. The task exists and
+// may still run (and be charged), so the error always names it, and the idempotency key it was
+// created under when this command created it. Type, code and exit code are those of the error it
+// wraps.
+type taskPollError struct {
+	err     error
+	taskID  string
+	idemKey string
+	// follow: point at tasks wait. Not when the API refused the very first read of a task ID given
+	// on the command line (a mistyped ID): waiting for it again fails the same way.
+	follow bool
+}
+
+func (e *taskPollError) Error() string { return e.err.Error() + " (" + e.taskID + ")" }
+
+func (e *taskPollError) Unwrap() error { return e.err }
+
+// hint names the command that follows the task, after what the cause itself asks for (a new login).
+func (a *App) taskPollHint(ctx context.Context, e *taskPollError) string {
+	follow := "the task may still be running; follow it instead of starting another: " + brand.Binary + " tasks wait " + e.taskID
+	cause := ""
+	if _, transient := transientPoll(e.err); !transient {
+		_, cause, _ = a.describe(ctx, e.err)
+	}
+	switch {
+	case !e.follow:
+		return cause
+	case cause != "":
+		return cause + "   (" + follow + ")"
+	}
+	return follow
+}
+
+// rerunHint says how to get the result of a billable request whose outcome is not known, without
+// paying twice; "" when nothing reached the API. A refusal that says nothing about an earlier, lost
+// attempt keeps its own hint beside it.
+func (a *App) rerunHint(ctx context.Context, ua *api.UnansweredError) string {
+	if !ua.Sent {
+		return ""
+	}
+	rerun := "rerun the same command with --idempotency-key " + ua.IdempotencyKey
+	var ae *api.Error
+	switch {
+	case !errors.As(ua.Err, &ae):
+		return rerun + " to get its result without paying twice"
+	case ae.InProgress():
+		return "wait for it to finish, then " + rerun + " to get its result without paying twice"
+	case ae.Status >= 500:
+		return rerun + ": it runs again only if the first request did not go through"
+	}
+	hint := rerun + ": an earlier attempt may have run, and this never charges it twice"
+	if own := a.hintFor(ctx, ae); own != "" {
+		hint = own + "; then " + hint
+	}
+	return hint
+}
+
 type signatureError struct{ err error }
 
 func (e *signatureError) Error() string { return "invalid signature: " + e.err.Error() }
@@ -305,6 +362,19 @@ func (a *App) reportError(ctx context.Context, err error, code int) {
 			// The key the request went out with: repeating it under this key returns the first
 			// result if the API did receive it, and runs it once if it did not.
 			obj["idempotency_key"] = ua.IdempotencyKey
+			if hint := a.rerunHint(ctx, ua); hint != "" {
+				obj["hint"] = hint
+			}
+		}
+		var pe *taskPollError
+		if errors.As(err, &pe) {
+			obj["task_id"] = pe.taskID
+			if pe.idemKey != "" {
+				obj["idempotency_key"] = pe.idemKey
+			}
+			if hint := a.taskPollHint(ctx, pe); hint != "" {
+				obj["hint"] = hint
+			}
 		}
 		b, _ := json.Marshal(map[string]any{"error": obj})
 		fmt.Fprintln(a.Stderr, string(b))
@@ -346,8 +416,15 @@ func (a *App) describe(ctx context.Context, err error) (msg, hint, detail string
 		ua *api.UnansweredError
 		rs *resultSaveError
 		he *hintError
+		pe *taskPollError
 	)
 	switch {
+	case errors.As(err, &pe):
+		msg, _, detail = a.describe(ctx, pe.err)
+		if detail != "" {
+			detail += "  " + ui.GlyphDot + "  "
+		}
+		return msg, a.taskPollHint(ctx, pe), detail + pe.taskID
 	case errors.As(err, &he):
 		msg, _, detail = a.describe(ctx, he.err)
 		return msg, he.hint, detail
@@ -358,13 +435,15 @@ func (a *App) describe(ctx context.Context, err error) (msg, hint, detail string
 		}
 		// The task or request is on the result card printed just above.
 		return msg, rs.hint, ""
+	case errors.As(err, &ua) && ua.Sent && errors.As(ua.Err, &ae):
+		msg, _, detail = a.describe(ctx, ae)
+		return msg, a.rerunHint(ctx, ua), detail
 	case errors.As(err, &ua) && ua.Sent:
 		msg = "Interrupted"
 		if !errors.Is(err, context.Canceled) {
 			msg = capitalize(ua.Error())
 		}
-		return msg, "rerun the same command with --idempotency-key " + ua.IdempotencyKey + " to get its result without paying twice",
-			"The request may have reached the API."
+		return msg, a.rerunHint(ctx, ua), "The request may have reached the API."
 	case errors.As(err, &ie):
 		return "Interrupted", ie.hint, ""
 	case errors.Is(err, context.Canceled):
@@ -446,7 +525,7 @@ func (a *App) hintFor(ctx context.Context, e *api.Error) string {
 			return fmt.Sprintf("%s%s; see the limits: %s account", slotsInUse(*d.Limit, d.Pool()), retryIn(e), bin)
 		case d != nil && d.Limit != nil && *d.Limit == 0:
 			// The API key's own limit (no pool named) is 0: waiting does not help, and the client
-			// does not retry it (api.unavailablePool).
+			// does not retry it (api.Error.ZeroLimit).
 			return "this API key's concurrency limit is 0, so it can start nothing; raise it under API keys in the console" + a.consoleLink("/keys")
 		case d != nil && d.Limit != nil:
 			return fmt.Sprintf("%s%s; its limit is set under API keys in the console", slotsInUse(*d.Limit, "this API key"), retryIn(e))
@@ -567,6 +646,16 @@ func cutOff(ctx context.Context, client *api.Client, key string, err error) erro
 		err = ctx.Err()
 	} else {
 		err = &api.NetworkError{Err: err, Host: client.Host(), Sent: true}
+	}
+	return &api.UnansweredError{Err: err, IdempotencyKey: key, Sent: true, Host: client.Host()}
+}
+
+// unreadable reports a success whose body is not the documented answer: the request ran, so its key
+// (none on a dry run) gets the result again.
+func unreadable(client *api.Client, key string, err error) error {
+	err = fmt.Errorf("unexpected answer: %w", err)
+	if key == "" {
+		return err
 	}
 	return &api.UnansweredError{Err: err, IdempotencyKey: key, Sent: true, Host: client.Host()}
 }

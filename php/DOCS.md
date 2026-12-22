@@ -3,7 +3,7 @@ title: PHP SDK
 description: The official PHP client — PSR-18 compatible, PHP 8.1+, Composer.
 sdk: php
 package: vber/sdk
-version: 0.1.6
+version: 0.2.0
 install: composer require vber/sdk
 order: 4
 ---
@@ -38,11 +38,12 @@ $client = new Vber\Client([
 |---|---|---|
 | `api_key` | `VBER_API_KEY` | Your key (`sk-vb-…`). Pass `null` to read the public catalogue anonymously. |
 | `base_url` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
-| `timeout` | `600` | Seconds, applied to the Symfony or Guzzle client the SDK creates. Per client only: there is no per-call timeout. |
+| `timeout` | `600` | Seconds, applied to each attempt of the Symfony or Guzzle client the SDK creates: with Symfony the longest silence, before the response and while its body is read (streams and downloads included); with Guzzle the whole transfer. An attempt that sends `Prefer: wait` gets at least 15 seconds more than that wait. Per client only: there is no per-call timeout. |
 | `max_retries` | `2` | Retries after connection errors, timeouts, `409 request_in_progress`, `429` and `503`. |
 | `max_retry_delay` | `60` | Longest `Retry-After` waited out automatically; a longer one is thrown at once. |
 | `default_headers` | — | Extra headers on every API request (never sent to result downloads). |
-| `http_client` | auto | Any `Psr\Http\Client\ClientInterface`. Configure it **not** to follow redirects. |
+| `http_client` | auto | Any `Psr\Http\Client\ClientInterface`. Configure it **not** to follow redirects. The SDK cannot change its timeout, so a `Prefer: wait` sent through it asks for at most 20 seconds, unless `http_client_timeout` says more. |
+| `http_client_timeout` | — | Seconds: the timeout of your `http_client` (`0`: none). A `Prefer: wait` then stays 15 seconds under it: 75 or more (or `0`) lets `tasks->run()` ask the API to wait the full 60 seconds. |
 | `request_factory`, `stream_factory` | auto | PSR-17 factories. |
 | `webhook_secret` | `VBER_WEBHOOK_SECRET` | Secret(s) for `$client->webhooks`. |
 
@@ -145,6 +146,25 @@ $client->tasks->cancel($created->id);
 $client->tasks->retrieve($created->id);
 ```
 
+A poll that fails for a passing reason (the connection, a timeout, `408`, `429`, any `5xx`) does not end
+`run()` or `wait()`: polling goes on, waiting `Retry-After` up to 30 seconds, until `max_wait` is reached
+or 5 minutes have passed without a good answer, when the last poll's exception is thrown. A poll
+that stalls is cut at that point too (after 10 seconds at the earliest). Any other error ends the wait at
+once. Every exception thrown once the task exists has its id in `taskId` (`null`
+on others) and in its message. The task carries on and is charged once, so wait for it again instead
+of creating another:
+
+```php
+try {
+    $task = $client->tasks->run(['model' => $model, 'input' => $input]);
+} catch (Vber\Exception\VberException $e) {
+    if ($e->taskId === null || $e instanceof Vber\Exception\TaskFailedException) {
+        throw $e; // no task is known to exist, or it has ended
+    }
+    $task = $client->tasks->wait($e->taskId); // the same task, not a second one
+}
+```
+
 Download results without handing your key to the CDN:
 
 ```php
@@ -154,7 +174,14 @@ $bytes = $client->tasks->download($task, 1)->contents(); // any result, in memor
 
 A failed download throws the exception of its HTTP status (`NotFoundException` for a 404, and so on)
 with the message `could not download the file: HTTP <status> from <host>`; the storage host's error
-body is left out.
+body is left out. A connection lost or stalled midway throws `ConnectionException` or
+`TimeoutException` and is not retried. `downloadTo()` and `saveTo()` write a temporary file beside the
+target and rename it once complete, so a failed download leaves no partial file and an existing file
+untouched. A target in a directory where no file can be created, but
+that can itself be written, is written in place, and a cut download then leaves it partial.
+Guzzle reads a whole response before returning it: with Guzzle, the file is first read into a
+temporary stream, and a connection lost midway is retried from the start, like one lost before the
+headers.
 
 ## Queue and cancellation
 
@@ -241,6 +268,8 @@ $text = $client->audio->transcriptions->create(['model' => $model, 'file' => Fil
 ## Files
 
 ```php
+use Vber\FileInput;
+
 $file = $client->files->upload(FileInput::fromPath('first-frame.png'));
 $client->tasks->run(['model' => 'seedance-2-5', 'input' => ['prompt' => $prompt, 'image_url' => $file->url]]);
 ```
@@ -279,6 +308,8 @@ if (!$library->enabled) {
 ```
 
 ```php
+use Vber\FileInput;
+
 $file = $client->files->upload(FileInput::fromPath('fox.png'), options: [
     'purpose' => 'library',
     'folder' => 'characters/fox',
@@ -359,7 +390,8 @@ The class follows the error code:
 
 `MaxCostExceededException` extends `BillingException`, the 422 classes `UnprocessableEntityException`,
 the 5xx classes `ServerException`. Transport
-failures are `ConnectionException` and `TimeoutException`; everything extends `VberException`.
+failures are `ConnectionException` and `TimeoutException` (which extends it), also when the connection
+is lost while a body or a stream is being read; everything extends `VberException`.
 
 `TaskNotCancellableException` extends `ConflictException` and `QueueFullException` extends
 `RateLimitException`. `queue_timeout` is never thrown by a call: it is the `errorCode` of the
@@ -399,7 +431,8 @@ once). Never retried: `409 task_not_cancellable`, and a `429 concurrency_limit_e
 `details['limit']` is `0` (the model is not available to your account, or your API key's own
 concurrency limit is 0). Every POST carries an `Idempotency-Key` (`sdk-<uuid>`), the same on every
 retry; pass `idempotency_key` to make a request safe to repeat across processes (keys are kept for 24
-hours).
+hours). A connection lost while a JSON answer is being read is retried the same way; a stream or a
+download that has started is not (with Guzzle, a download is read whole within its attempt, and is).
 
 ## Webhooks
 

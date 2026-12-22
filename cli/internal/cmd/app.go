@@ -34,6 +34,8 @@ type App struct {
 	Now      func() time.Time
 	// PollInterval is the first delay between task polls (default 1 s, growing to 4 s).
 	PollInterval time.Duration
+	// pollPatience replaces the constant of that name in tests.
+	pollPatience time.Duration
 
 	opts struct {
 		profile string
@@ -272,17 +274,18 @@ func (a *App) live(text string) *ui.Live {
 	return ui.NewLive(a.Stderr, a.errs(), a.Term.StderrTTY && !a.opts.quiet, a.Term.Width, text)
 }
 
-// note prints a secondary line on stderr unless --quiet.
+// note prints a secondary line on stderr unless --quiet or --json: with --json, stderr is for the
+// JSON error alone.
 func (a *App) note(format string, args ...any) {
-	if a.opts.quiet {
+	if a.opts.quiet || a.jsonOutSafe() {
 		return
 	}
 	fmt.Fprintf(a.Stderr, "  "+format+"\n", args...)
 }
 
-// success prints a ✓ line on stderr unless --quiet.
+// success prints a ✓ line on stderr unless --quiet or --json (see note).
 func (a *App) success(format string, args ...any) {
-	if a.opts.quiet {
+	if a.opts.quiet || a.jsonOutSafe() {
 		return
 	}
 	fmt.Fprintf(a.Stderr, "  %s %s\n", a.errs().Success(ui.GlyphOK), fmt.Sprintf(format, args...))

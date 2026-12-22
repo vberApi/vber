@@ -18,6 +18,8 @@ def sync_stream(client: vber.Vber) -> None:
         assert_type(s.text(), Iterable[str])
         assert_type(s.final_completion(), vber.ChatCompletion)
         assert_type(s.usage, Optional[vber.ChatUsage])
+        if s.usage:
+            assert_type(s.usage.cost, str)
     with client.messages.stream(model="m", max_tokens=8, messages=MESSAGES) as m:
         assert_type(m, vber.Stream[vber.StreamEvent])
 

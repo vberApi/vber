@@ -1,6 +1,5 @@
-// Package brand is the only place in the CLI where brand strings live (mirrors
-// packages/config/src/brand.ts). Renaming the product means editing this file and the
-// build defaults in internal/build.
+// Package brand is the only place in the CLI where brand strings live. Renaming the product means
+// editing this file and the build defaults in internal/build.
 package brand
 
 const (
@@ -20,6 +19,6 @@ const (
 	KeyringService = "vber-cli"
 	// ConfigDirName is the per-user configuration directory name.
 	ConfigDirName = "vber"
-	// AccentHex is the single brand accent (amber), equal to --brand-accent of packages/ui.
+	// AccentHex is the single brand accent (amber), the same as on the site.
 	AccentHex = "#f5a524"
 )

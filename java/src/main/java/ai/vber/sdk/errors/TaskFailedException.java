@@ -13,7 +13,7 @@ public class TaskFailedException extends VberException {
     public TaskFailedException(Task task) {
         super(task.error() != null
                 ? "task " + task.id() + " " + task.status() + ": " + task.error().code() + ": " + task.error().message()
-                : "task " + task.id() + " " + task.status());
+                : "task " + task.id() + " " + task.status(), task.id());
         this.task = task;
     }
 

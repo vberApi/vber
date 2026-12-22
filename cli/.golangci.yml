@@ -1,5 +1,4 @@
-# golangci-lint v2 for the CLI module (make cli-lint). Same strictness as server/.golangci.yml,
-# minus the database linters.
+# golangci-lint v2 for the CLI module.
 version: "2"
 run:
   build-tags: [integration]
@@ -63,7 +62,7 @@ linters:
   exclusions:
     presets: []
     rules:
-      # Same test exclusions as server/.golangci.yml.
+      # Tests may be looser.
       - path: "_test\\.go$"
         linters: [gosec, forcetypeassert, contextcheck, noctx, bodyclose]
       - path: "_test\\.go$"

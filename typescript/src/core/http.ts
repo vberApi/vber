@@ -7,13 +7,14 @@ import {
   parseRetryAfter,
 } from '../errors.js';
 import type { ResponseMeta, WithMeta } from '../types.js';
+import { reasonOf } from './body.js';
 import { randomUUID, sleep, userAgent } from './runtime.js';
 
 /** Options accepted by every method, overriding the client defaults for one call. */
 export interface RequestOptions {
   /** Idempotency-Key of a POST. Generated per call when omitted and reused by every retry. */
   idempotencyKey?: string;
-  /** Milliseconds to wait for the response headers of one attempt. */
+  /** Milliseconds one attempt may take, body included; a stream or download is bounded until its headers arrive. */
   timeout?: number;
   /**
    * Retries after a connection error, a timeout, 409 `request_in_progress`, 429 or 503 (never
@@ -49,10 +50,25 @@ export interface CallSpec {
   manualRedirect?: boolean;
   /** Send no Authorization header even when a key is configured. */
   anonymous?: boolean;
+  /** Poll of a wait: no attempt starts or runs (beyond {@link MIN_ATTEMPT}) past this time (ms since the epoch). */
+  deadline?: number;
 }
+
+/** What an attempt gets even when the deadline is nearer, in ms. */
+const MIN_ATTEMPT = 10_000;
 
 /** HTTP statuses retried automatically (with the same Idempotency-Key). */
 const RETRY_STATUS = new Set([409, 429, 503]);
+
+/**
+ * Whether polling a task goes on after this error: a lost connection, a timeout, 408, 429 (unless
+ * its limit is 0) or any 5xx says nothing about the task.
+ */
+export function isTransient(error: VberError): boolean {
+  if (error instanceof APIConnectionError) return true;
+  if (!(error instanceof APIError) || error.status === undefined) return false;
+  return error.status === 408 || error.status >= 500 || (error.status === 429 && isRetryable(error));
+}
 
 /**
  * Whether an API error is worth another attempt: its status is retried, except a 409 that is not
@@ -84,7 +100,7 @@ export class HttpCore {
     opts: RequestOptions = {},
   ): Promise<{ response: Response; meta: ResponseMeta; controller: AbortController; text: string }> {
     const maxRetries = opts.maxRetries ?? this.config.maxRetries;
-    const timeout = opts.timeout ?? this.config.timeout;
+    const callTimeout = opts.timeout ?? this.config.timeout;
     const idempotencyKey = spec.method === 'POST' ? (opts.idempotencyKey ?? `sdk-${await randomUUID()}`) : undefined;
     const headers: Record<string, string> = {
       accept: 'application/json',
@@ -102,13 +118,25 @@ export class HttpCore {
     Object.assign(headers, lower(spec.headers ?? {}), lower(opts.headers ?? {}));
     const url = this.url(spec.path, spec.query);
 
+    // Waits before another attempt; false when none is left, or none would start before the deadline.
+    const again = async (attempt: number, delay: number): Promise<boolean> => {
+      if (attempt >= maxRetries || (spec.deadline !== undefined && Date.now() + delay >= spec.deadline)) return false;
+      await sleep(delay, opts.signal);
+      return true;
+    };
+
     for (let attempt = 0; ; attempt++) {
+      const timeout =
+        spec.deadline === undefined ? callTimeout : Math.min(callTimeout, Math.max(MIN_ATTEMPT, spec.deadline - Date.now()));
       const controller = new AbortController();
       const onAbort = () => controller.abort(opts.signal!.reason);
       if (opts.signal?.aborted) throw opts.signal.reason;
       opts.signal?.addEventListener('abort', onAbort, { once: true });
       const timer = setTimeout(() => controller.abort(new APITimeoutError(`no response within ${timeout} ms`)), timeout);
       let response: Response;
+      let ok = false;
+      let text = '';
+      let failure: APIConnectionError | undefined;
       try {
         response = await this.config.fetch(url, {
           method: spec.method,
@@ -117,48 +145,32 @@ export class HttpCore {
           signal: controller.signal,
           redirect: spec.manualRedirect ? 'manual' : 'follow',
         });
-      } catch (err) {
-        clearTimeout(timer);
-        opts.signal?.removeEventListener('abort', onAbort);
-        if (opts.signal?.aborted) throw opts.signal.reason;
-        const reason = controller.signal.reason;
-        const failure =
-          reason instanceof APITimeoutError
-            ? reason
-            : new APIConnectionError(`connection to ${new URL(url).host} failed: ${(err as Error)?.message ?? err}`, { cause: err });
-        if (attempt < maxRetries) {
-          await sleep(backoff(attempt), opts.signal);
-          continue;
-        }
-        throw failure;
-      }
-      const meta = readMeta(response, idempotencyKey);
-      const ok = response.ok || (spec.manualRedirect && response.status >= 300 && response.status < 400);
-      // The timeout covers the whole body of a buffered call; a stream or download is the caller's.
-      let text = '';
-      try {
+        ok = response.ok || (spec.manualRedirect === true && response.status >= 300 && response.status < 400);
+        // The timeout covers the whole body of a buffered call; a stream or download is the caller's.
         if (!ok || !spec.raw) text = await response.text();
       } catch (err) {
+        ok = false;
         if (opts.signal?.aborted) throw opts.signal.reason;
         const reason = controller.signal.reason;
-        if (attempt < maxRetries && !ok) {
-          await sleep(backoff(attempt), opts.signal);
-          continue;
-        }
-        throw reason instanceof APITimeoutError ? reason : new APIConnectionError(`reading the response failed: ${(err as Error)?.message ?? err}`, { cause: err });
+        failure =
+          reason instanceof APITimeoutError
+            ? reason
+            : new APIConnectionError(`connection to ${new URL(url).host} failed: ${reasonOf(err)}`, { cause: err });
       } finally {
         clearTimeout(timer);
         // A caller's signal keeps aborting a stream or download it is reading.
         if (!(ok && spec.raw)) opts.signal?.removeEventListener('abort', onAbort);
       }
-      if (ok) return { response, meta, controller, text };
-      const error = toError(response, text);
-      if (attempt < maxRetries && isRetryable(error)) {
+      if (failure) {
+        if (await again(attempt, backoff(attempt))) continue;
+        throw failure;
+      }
+      const meta = readMeta(response!, idempotencyKey);
+      if (ok) return { response: response!, meta, controller, text };
+      const error = toError(response!, text);
+      if (isRetryable(error)) {
         const delay = retryDelay(attempt, error.retryAfter, this.config.maxRetryDelay);
-        if (delay !== undefined) {
-          await sleep(delay, opts.signal);
-          continue;
-        }
+        if (delay !== undefined && (await again(attempt, delay))) continue;
       }
       throw error;
     }

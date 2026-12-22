@@ -3,7 +3,7 @@ title: Go SDK
 description: 官方 Go 用戶端：只用標準函式庫、支援 context、以迭代器處理分頁。
 sdk: go
 package: go.vber.ai/sdk
-version: 0.1.6
+version: 0.2.0
 install: go get go.vber.ai/sdk
 order: 3
 ---
@@ -36,7 +36,7 @@ client, err := vber.NewClient(
 |---|---|---|
 | `WithAPIKey` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。`WithAnonymous()` 不帶金鑰讀取公開的模型目錄。 |
 | `WithBaseURL` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
-| `WithTimeout` | 10 分鐘 | 單次緩衝式嘗試的時間上限；串流與下載由 context 控制。 |
+| `WithTimeout` | 10 分鐘 | 單次緩衝式嘗試的時間上限，包含讀取回應主體；串流與下載由 context 控制。 |
 | `WithMaxRetries` | 2 | 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 之後的重試次數。 |
 | `WithMaxRetryDelay` | 60 秒 | 自動等待的 `Retry-After` 上限；更長的會立即回傳錯誤。 |
 | `WithHeader` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
@@ -60,8 +60,8 @@ out, err := client.Chat.Completions.New(ctx, vber.ChatCompletionParams{
 	},
 	Temperature: vber.Ptr(0.7),
 })
-out.Choices[0].Message.Text()
-out.Usage.Cost // "0.0001" — the final charge, 4 decimals
+fmt.Println(out.Choices[0].Message.Text())
+fmt.Println(out.Usage.Cost) // "0.0001" — the final charge, 4 decimals
 ```
 
 串流的讀法與 `bufio.Scanner` 相同，用完務必 `Close`。最後一個 chunk 帶有用量與扣費金額，
@@ -95,8 +95,8 @@ fmt.Println(stream.Usage.Cost)
 
 ```go
 q, err := client.Tasks.Quote(ctx, vber.TaskCreateParams{Model: "seedance-2-5", Input: input})
-q.CostEstimate // "1.4071": a conservative estimate, not a cap
-q.ChargeBasis  // "actual_usage": the charge is the price of what the model actually used
+fmt.Println(q.CostEstimate) // "1.4071": a conservative estimate, not a cap
+fmt.Println(q.ChargeBasis)  // "actual_usage": the charge is the price of what the model actually used
 ```
 
 `Chat.Completions`、`Embeddings`、`Images`、`Audio.Speech`、`Tasks`、`Videos`、`Messages` 與
@@ -140,7 +140,24 @@ case errors.As(err, &late):
 case err != nil:
 	return err
 }
-task.OutputURLs() // every result URL, main artefact first
+fmt.Println(task.OutputURLs()) // every result URL, main artefact first
+```
+
+單次輪詢失敗不會結束等待。連線中斷、輪詢逾時，或 API 回應 `408`、`429` 或任何 5xx 時，SDK 會繼續輪詢
+（有 `Retry-After` 就先等待該時間，最多 30 秒），直到 `MaxWait`，或連續 5 分鐘沒有得到正常回應為止；
+後者會回傳最後一次輪詢的錯誤。停滯的輪詢同樣會在這個時間點中斷，但至少會等 10 秒。其他回應（`401`、`404`……）以及上限為 `0` 的 `429` 會立即結束等待。
+
+任務建立之後回傳的每個錯誤都會指出是哪個任務：訊息中與 `TaskID` 欄位都有它的 ID（`*APIError`、
+`*ConnectionError`、`*WaitTimeoutError`、`*TaskFailedError`，以及 context 結束時的 `*WaitCanceledError`），
+`Run` 也會一併回傳任務最後的狀態。任務仍會繼續，並依實際產出收費：請再次等待同一個任務，不要重新執行而
+多付一次費用：
+
+```go
+task, err := client.Tasks.Run(ctx, params, vber.WaitOptions{})
+if err != nil && task != nil && !task.Status.Terminal() {
+	log.Print(err)                                                  // names the task
+	task, err = client.Tasks.Wait(ctx, task.ID, vber.WaitOptions{}) // the same task, not a second one
+}
 ```
 
 各個步驟也可以單獨使用：
@@ -162,6 +179,8 @@ file, err := client.Tasks.Download(ctx, task, 1)        // any result: a *Binary
 `Download`、`Videos.DownloadContent` 與 `Audio.Speech.New` 回傳的是 `*vber.BinaryResponse`，而不是
 `io.Reader`。從 CDN 下載失敗時回傳依 HTTP 狀態分類的 `*APIError`，訊息為
 `could not download the file: HTTP <status> from <host>`；儲存服務的錯誤內容不會保留。
+下載或串流中途斷線時會得到 `*ConnectionError`，且不會重試。`DownloadTo` 會先寫入目標旁的暫存檔，完整
+下載後才改名，因此中斷的下載不會留下不完整的檔案，也不會損壞既有的檔案。若目標所在的目錄不允許建立檔案，但目標本身可以寫入，則直接寫入目標，此時中斷的下載會留下不完整的內容。
 
 結果檔案在 `task.ExpiresAt` 到期（預設為 7 天）。
 
@@ -232,7 +251,7 @@ for task, err := range client.Tasks.ListAll(ctx, vber.TaskListParams{Limit: 100}
 
 ```go
 images, err := client.Images.Generate(ctx, vber.ImageGenerateParams{Model: "seedream-5-5", Prompt: "A red fox in fresh snow", Size: "1024x1024"})
-images.Data[0].URL
+fmt.Println(images.Data[0].URL)
 
 f, _ := os.Open("fox.png")
 edited, err := client.Images.Edit(ctx, vber.ImageEditParams{
@@ -244,7 +263,7 @@ vectors, err := client.Embeddings.New(ctx, vber.EmbeddingParams{Model: model, In
 v, err := vectors.Vector(0)
 
 speech, err := client.Audio.Speech.New(ctx, vber.SpeechParams{Model: model, Input: "Red foxes hunt by sound.", Voice: voice})
-speech.Meta().Cost // charge from X-Cost
+fmt.Println(speech.Meta().Cost) // charge from X-Cost
 _, err = speech.WriteTo(out)
 
 text, err := client.Audio.Transcriptions.New(ctx, vber.TranscriptionParams{Model: model, File: vber.FileData{Filename: "clip.mp3", Reader: clip}})
@@ -315,9 +334,9 @@ fmt.Println(usage.BytesUsed, "of", usage.BytesLimit)
 
 ```go
 acct, err := client.Account.Get(ctx)
-acct.Available           // what can be authorized right now
-acct.Concurrency.Categories // per category: Limit (nil: unlimited), InUse, Queued, NextTier
-acct.Concurrency.Models     // models with a pool of their own
+fmt.Println(acct.Available)              // what can be authorized right now
+fmt.Println(acct.Concurrency.Categories) // per category: Limit (nil: unlimited), InUse, Queued, NextTier
+fmt.Println(acct.Concurrency.Models)     // models with a pool of their own
 
 models, err := client.Models.List(ctx, vber.ModelListParams{Modality: "video"})
 detail, err := client.Models.Get(ctx, "seedance-2-5", "") // InputSchema, OutputSchema, Pricing
@@ -339,7 +358,7 @@ msg, err := client.Messages.New(ctx, vber.MessageParams{Model: model, MaxTokens:
 events, err := client.Messages.NewStreaming(ctx, params) // Stream[StreamEvent]: Type + Raw JSON
 
 resp, err := client.Responses.New(ctx, vber.ResponseParams{Model: model, Input: "Write a tagline."})
-resp.OutputText()
+fmt.Println(resp.OutputText())
 ```
 
 ## 錯誤
@@ -409,15 +428,21 @@ if errors.Is(err, vber.ErrModelRetired) && errors.As(err, &apiErr) && apiErr.Det
 
 ## 重試、逾時與冪等
 
-- 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 會以指數退避重試（0.5 秒、1 秒、2 秒…… 並
-  加上隨機抖動）；API 送出 `Retry-After` 時則恰好等待該時間。長於 `WithMaxRetryDelay` 的 `Retry-After`
+- 連線錯誤與逾時（包含讀取回應主體期間）、`409 request_in_progress`、`429` 與 `503` 會以指數退避
+  重試（0.5 秒、1 秒、2 秒…… 並加上隨機抖動）；API 送出 `Retry-After` 時則恰好等待該時間。長於 `WithMaxRetryDelay` 的 `Retry-After`
   會立即回傳錯誤。不會重試的有：`409 task_not_cancellable`，以及 `Details.Limit` 為 `0` 的
   `429 concurrency_limit_exceeded`（該模型不對你的帳戶開放，或你的 API 金鑰自身的並行上限為 0）。
 - 每個 POST 都帶有 `Idempotency-Key`（`sdk-<uuid>`），每次重試都相同：API 會重送第一次的結果，而不會
   執行並扣費兩次。`WithIdempotencyKey` 能讓請求跨行程安全地重複送出（鍵保留 24 小時）。
+- `WithWait` 與 `Tasks.Run` 會在逾時較短時，把該次嘗試的逾時提高到等待時間加 15 秒，你自己的
+  `http.Client` 所設的逾時也一樣。你的 transport 所設的 `ResponseHeaderTimeout` 無法提高：等待時間會改為比它
+  短 15 秒，因此要等滿 60 秒，請設為 75 秒以上。若你自己的 `RoundTripper` 不是 `*http.Transport`（包裝器、
+  監測工具），它可能有 SDK 看不到的逾時：透過它送出的等待最多 20 秒。
 - context 限制一切；取消它會立即停止重試、等待與輪詢。
 - context 被取消或逾期時，回傳 context 本身的錯誤（`context.Canceled` 或 `context.DeadlineExceeded`，
-  即 `ctx.Err()` 的值），它既不符合 `ErrConnection` 也不符合 `ErrTimeout`。若正在讀取串流，串流會以
+  即 `ctx.Err()` 的值），它既不符合 `ErrConnection` 也不符合 `ErrTimeout`。SDK 自身的逾時符合
+  `ErrTimeout` 與 `context.DeadlineExceeded`，絕不符合 `context.Canceled`。等待任務期間，context 的錯誤會
+  包裝在帶有 `TaskID` 的 `*WaitCanceledError` 中。若正在讀取串流，串流會以
   包裝該錯誤的 `*ConnectionError` 結束：`errors.Is(stream.Err(), context.Canceled)` 成立。
 
 ## Webhook
@@ -461,10 +486,10 @@ for _, t := range page.Data {
 		total += n
 	}
 }
-vber.FormatUSD(total) // "12.4310"
+fmt.Println(vber.FormatUSD(total)) // "12.4310"
 
 perSecond, _ := vber.ToNanoUSD("0.2790924")
-vber.FormatUSD(30 * perSecond) // "8.3728": 30 s, rounded up once
+fmt.Println(vber.FormatUSD(30 * perSecond)) // "8.3728": 30 s, rounded up once
 ```
 
 ## 回應中繼資料與原始 JSON

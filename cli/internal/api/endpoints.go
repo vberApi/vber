@@ -124,7 +124,17 @@ func (c *Client) Generate(ctx context.Context, path string, body any, idempotenc
 		idempotencyKey = NewIdempotencyKey()
 	}
 	h.Set("Idempotency-Key", idempotencyKey)
-	return c.Do(ctx, Request{Method: http.MethodPost, Path: path, Body: body, Header: h, Idempotent: true}, nil)
+	return c.Do(ctx, Request{Method: http.MethodPost, Path: path, Body: body, Header: h, Idempotent: true, DryRun: isDryRun(body)}, nil)
+}
+
+func isDryRun(body any) bool {
+	switch b := body.(type) {
+	case TaskCreate:
+		return b.DryRun
+	case map[string]any:
+		return b["dry_run"] == true
+	}
+	return false
 }
 
 // CreateFile is POST /v1/files.
@@ -232,7 +242,7 @@ func (c *Client) FileContentURL(ctx context.Context, id string) (string, error) 
 	nc := *c
 	nc.http = &hc
 	r := Request{Method: http.MethodGet, Path: "/v1/files/" + url.PathEscape(id) + "/content"}
-	resp, err := nc.send(ctx, r)
+	resp, _, err := nc.send(ctx, r, false)
 	if err != nil {
 		return "", err
 	}

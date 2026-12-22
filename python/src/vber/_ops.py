@@ -7,11 +7,17 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Union
 from urllib.parse import quote, urljoin, urlparse
 
-from ._errors import FileRejectedError, NotFoundError, TaskFailedError, VberError, WaitTimeoutError
-from ._http import Op, Request, Sleep
+from ._errors import APIError, FileRejectedError, NotFoundError, TaskFailedError, VberError, WaitTimeoutError
+from ._http import Op, Request, Sleep, transient
 from ._models import FileObject, Task
 
 TERMINAL = frozenset({"succeeded", "failed", "canceled"})
+
+POLL_GIVE_UP = 300.0
+"""A wait ends with the last poll error when no poll was answered for this many seconds. Not an
+option; the tests shorten it."""
+POLL_MAX_DELAY = 30.0
+"""The longest pause after a failed poll, in seconds."""
 
 
 def enc(id: str) -> str:
@@ -37,18 +43,39 @@ the wait with it."""
 def wait_task(
     task: Union[str, Task], *, timeout: float, poll_interval: float, max_poll_interval: float, opts: Dict[str, Any], on_update: OnUpdate = None
 ) -> Op:
-    deadline = time.monotonic() + timeout
-    current: Task = task if isinstance(task, Task) else (yield Request("GET", f"/v1/tasks/{enc(task)}", cast=Task, options=opts))
-    if on_update is not None:
+    """Polls until the task is terminal. A poll that fails for a passing reason does not end the wait
+    unless none was answered for ``POLL_GIVE_UP``; every error raised here carries the task's ID."""
+    answered = time.monotonic()
+    deadline = answered + timeout
+    id = task.id if isinstance(task, Task) else task
+    current: Optional[Task] = task if isinstance(task, Task) else None
+    failure: Optional[VberError] = None
+    if current is not None and on_update is not None:
         on_update(current)
     interval = max(0.1, poll_interval)
-    while current.status not in TERMINAL:
-        left = deadline - time.monotonic()
-        if left <= 0:
-            raise WaitTimeoutError(current)
-        yield Sleep(min(interval, left))
-        interval = min(max(max_poll_interval, poll_interval), interval * 1.5)
-        current = yield Request("GET", f"/v1/tasks/{enc(current.id)}", cast=Task, options=opts)
+    while current is None or current.status not in TERMINAL:
+        give_up = answered + POLL_GIVE_UP
+        if current is not None or failure is not None:
+            now = time.monotonic()
+            if now >= deadline:
+                raise WaitTimeoutError(current or Task.from_dict({"id": id})) from failure
+            pause = interval
+            if failure is not None:
+                retry_after = (failure.retry_after or 0.0) if isinstance(failure, APIError) else 0.0
+                pause = max(0.0, min(max(interval, retry_after), POLL_MAX_DELAY, give_up - now))
+            yield Sleep(min(pause, deadline - now))
+            interval = min(max(max_poll_interval, poll_interval), interval * 1.5)
+        try:
+            seen: Task = yield Request("GET", f"/v1/tasks/{enc(id)}", cast=Task, options=opts, deadline=min(deadline, give_up))
+        except VberError as e:
+            e.task_id = id
+            if not transient(e) or (give_up <= deadline and time.monotonic() >= give_up):
+                raise
+            failure = e
+            continue
+        answered = time.monotonic()
+        failure = None
+        current = seen
         if on_update is not None:
             on_update(current)
     return current

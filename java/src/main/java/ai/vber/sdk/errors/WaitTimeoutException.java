@@ -12,12 +12,13 @@ public class WaitTimeoutException extends VberException {
     private final transient Task task;
 
     public WaitTimeoutException(Task task) {
-        super("task " + task.id() + " is still "
+        super(task.status() == null ? "no state of task " + task.id() + " was received within the wait timeout"
+                : "task " + task.id() + " is still "
                 + ("queued".equals(task.status()) && task.queuePosition() != null ? "queued (position " + task.queuePosition() + ")" : task.status())
-                + " after the wait timeout");
+                + " after the wait timeout", task.id());
         this.task = task;
     }
 
-    /** The last state seen. */
+    /** The last state seen; only its id is set when no poll was answered. */
     public Task task() { return task; }
 }

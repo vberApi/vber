@@ -25,5 +25,6 @@ class TaskFailedException extends VberException
         parent::__construct($err !== null
             ? sprintf('task %s %s: %s: %s', $task->id, $task->status, $err->code, $err->message)
             : sprintf('task %s %s', $task->id, $task->status));
+        $this->taskId = $task->id;
     }
 }

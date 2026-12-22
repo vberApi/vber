@@ -5,15 +5,13 @@ from __future__ import annotations
 import codecs
 import json
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, Generic, Iterable, Iterator, List, Optional, Type, TypeVar
+from typing import Any, AsyncIterator, Dict, Generic, Iterable, Iterator, List, Optional, Type, TypeVar
 
+import httpx
 from typing_extensions import Self
 
-from ._errors import APIError, make_api_error
+from ._errors import APIConnectionError, APIError, APITimeoutError, make_api_error, reason_of
 from ._models import ChatCompletion, ChatCompletionChunk, ChatUsage, ResponseMeta
-
-if TYPE_CHECKING:
-    import httpx
 
 __all__ = ["ServerSentEvent", "SSEDecoder", "Stream", "AsyncStream", "ChatCompletionStream", "AsyncChatCompletionStream"]
 
@@ -107,10 +105,18 @@ def _decode_event(sse: ServerSentEvent, cls: Optional[Type[Any]], meta: Response
     return payload
 
 
-class Stream(Generic[T]):
-    """A streamed response: iterate it (once). Error events raise the matching typed ``APIError``."""
+def connection_lost(e: httpx.TransportError) -> APIConnectionError:
+    """The SDK error of a body that stopped, or stalled past the timeout, before its end."""
+    if isinstance(e, httpx.TimeoutException):
+        return APITimeoutError(f"the response stalled for longer than the timeout ({reason_of(e)})")
+    return APIConnectionError(f"the connection was lost while reading the response: {reason_of(e)}")
 
-    def __init__(self, response: "httpx.Response", cls: Optional[Type[Any]], meta: ResponseMeta) -> None:
+
+class Stream(Generic[T]):
+    """A streamed response: iterate it (once). Error events raise the matching typed ``APIError``; a
+    connection lost mid-way raises ``APIConnectionError`` and is not retried."""
+
+    def __init__(self, response: httpx.Response, cls: Optional[Type[Any]], meta: ResponseMeta) -> None:
         self.response = response
         self.meta = meta
         self._cls = cls
@@ -128,6 +134,8 @@ class Stream(Generic[T]):
             for sse in decoder.close():
                 if sse.data and sse.data != "[DONE]":
                     yield _decode_event(sse, self._cls, self.meta)
+        except httpx.TransportError as e:
+            raise connection_lost(e) from e
         finally:
             self.response.close()
 
@@ -151,7 +159,7 @@ class Stream(Generic[T]):
 class AsyncStream(Generic[T]):
     """The asyncio counterpart of :class:`Stream`: ``async for`` over it."""
 
-    def __init__(self, response: "httpx.Response", cls: Optional[Type[Any]], meta: ResponseMeta) -> None:
+    def __init__(self, response: httpx.Response, cls: Optional[Type[Any]], meta: ResponseMeta) -> None:
         self.response = response
         self.meta = meta
         self._cls = cls
@@ -169,6 +177,8 @@ class AsyncStream(Generic[T]):
             for sse in decoder.close():
                 if sse.data and sse.data != "[DONE]":
                     yield _decode_event(sse, self._cls, self.meta)
+        except httpx.TransportError as e:
+            raise connection_lost(e) from e
         finally:
             await self.response.aclose()
 

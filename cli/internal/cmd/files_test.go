@@ -40,9 +40,12 @@ func TestFilesUploadListAndDeduplicate(t *testing.T) {
 	// The same bytes again: nothing is sent, the file that holds them is named.
 	puts := h.api.countOf("PUT", "/upload/file_1")
 	again := writeFile(t, dir, "copy-of-fox.png", []byte("\x89PNG fox"))
-	dup := h.run("files", "upload", again, "--json")
-	if dup.code != 0 || !strings.Contains(dup.stderr, "copy-of-fox.png is already in the library") {
+	if dup := h.run("files", "upload", again); dup.code != 0 || !strings.Contains(dup.stderr, "copy-of-fox.png is already in the library") {
 		t.Fatalf("duplicate: %d %s", dup.code, dup.stderr)
+	}
+	dup := h.run("files", "upload", again, "--json")
+	if dup.code != 0 || dup.stderr != "" {
+		t.Fatalf("duplicate with --json: %d %q", dup.code, dup.stderr)
 	}
 	one := mustJSON(t, dup.stdout)["files"].([]any)[0].(map[string]any)
 	if one["existing"] != true || one["file"].(map[string]any)["id"] != "file_1" || one["file"].(map[string]any)["filename"] != "fox.png" {

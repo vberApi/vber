@@ -83,7 +83,7 @@ abstract class Resource
      */
     protected function streamAt(string $path, string $class, string $streamClass, array $params, array $options): Stream
     {
-        [$response, $meta] = $this->t->send('POST', $path, json: self::body(['stream' => true] + $params), headers: ['Accept' => 'text/event-stream'], options: $options);
+        [$response, $meta] = $this->t->send('POST', $path, json: self::body(['stream' => true] + $params), headers: ['Accept' => 'text/event-stream'], options: $options, stream: true);
         return new $streamClass($response, $class, $meta);
     }
 

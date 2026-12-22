@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import email.utils
+import re
 import time
 from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Type
 
@@ -45,6 +46,15 @@ __all__ = [
 
 class VberError(Exception):
     """Base class of every error raised by this SDK."""
+
+    task_id: Optional[str] = None
+    """The task ``tasks.run()`` / ``tasks.wait()`` was waiting for, on every error they raise once its
+    ID is known (also in ``str(e)``). The task may still be running: retrieve it or wait for it again
+    instead of creating a new one."""
+
+    def __str__(self) -> str:
+        text = super().__str__()
+        return f"{text} (task {self.task_id})" if self.task_id and self.task_id not in text else text
 
 
 class APIError(VberError):
@@ -197,23 +207,27 @@ class GatewayTimeoutError(ServerError):
 
 
 class APIConnectionError(VberError):
-    """The request never produced a response."""
+    """The connection failed, or was lost before the whole response was read."""
 
 
 class APITimeoutError(APIConnectionError):
-    """No response within the configured timeout."""
+    """The connection or the response stalled for longer than the configured timeout."""
 
 
 class WaitTimeoutError(VberError):
     """``tasks.wait()`` / ``tasks.run()`` gave up before the task was terminal. The task carries on
     (running, or waiting in its queue); ``task`` is the last state seen. A ``queued`` task can still
-    be canceled free of charge."""
+    be canceled free of charge. When no poll of a wait by ID was answered, ``task`` has only its
+    ``id`` and ``__cause__`` is the last poll's error."""
 
     def __init__(self, task: "Task") -> None:
         pos = getattr(task, "queue_position", None)
         where = f"queued (position {pos})" if task.status == "queued" and pos is not None else task.status
-        super().__init__(f"task {task.id} is still {where} after the wait timeout")
+        super().__init__(
+            f"task {task.id} is still {where} after the wait timeout" if where else f"no state of task {task.id} was received within the wait timeout"
+        )
         self.task = task
+        self.task_id = task.id
 
 
 class TaskFailedError(VberError):
@@ -224,6 +238,7 @@ class TaskFailedError(VberError):
         err = task.error
         super().__init__(f"task {task.id} {task.status}: {err.code}: {err.message}" if err else f"task {task.id} {task.status}")
         self.task = task
+        self.task_id = task.id
         self.code = err.code if err else None
         self.type = err.type if err else None
         self.param = err.param if err else None
@@ -334,3 +349,12 @@ def make_api_error(status: Optional[int], body: Any, headers: Optional[Mapping[s
         headers=headers,
         body=body,
     )
+
+
+_URL = re.compile(r"""\s*\bfor\s+"?[a-z][a-z0-9+.-]*://\S*|"?[a-z][a-z0-9+.-]*://\S*|\?\S*""", re.IGNORECASE)
+
+
+def reason_of(e: BaseException) -> str:
+    """The message of an HTTP client's exception without any URL or query string in it: a pre-signed
+    URL carries its signature. The original stays on ``__cause__``."""
+    return _URL.sub("", str(e)).strip() or type(e).__name__

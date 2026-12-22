@@ -87,6 +87,18 @@ func (d *ErrorDetails) Pool() string {
 	return ""
 }
 
+// codeInProgress is the 409 of a request whose first attempt, under the same Idempotency-Key, is
+// still running.
+const codeInProgress = "request_in_progress"
+
+// InProgress reports that the first attempt under the same Idempotency-Key is still running.
+func (e *Error) InProgress() bool { return e.Code == codeInProgress }
+
+// ZeroLimit reports a concurrency_limit_exceeded whose limit is 0: waiting does not clear it.
+func (e *Error) ZeroLimit() bool {
+	return e.Code == "concurrency_limit_exceeded" && e.Details != nil && e.Details.Limit != nil && *e.Details.Limit == 0
+}
+
 // Int dereferences an optional count (0 when absent).
 func Int(p *int) int {
 	if p == nil {

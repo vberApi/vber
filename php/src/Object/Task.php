@@ -50,7 +50,7 @@ final class Task extends ApiObject
         return $this->status === 'queued';
     }
 
-    /** @return list<string> every result URL of output: the main artefact first, previews last */
+    /** @return list<string> every result URL of output, each once: the main artefact first, previews last */
     public function outputUrls(): array
     {
         $out = [];
@@ -76,6 +76,6 @@ final class Task extends ApiObject
             }
         };
         $walk($this->toArray()['output'] ?? null);
-        return $out;
+        return array_values(array_unique($out));
     }
 }

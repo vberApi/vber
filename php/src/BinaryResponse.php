@@ -29,22 +29,55 @@ final class BinaryResponse
         return (string) $this->body;
     }
 
-    /** Streams the body to a file; returns the bytes written. */
+    /**
+     * Streams the body to a file; returns the bytes written. The file appears (or replaces the one
+     * there) only when it is complete: until then the bytes are in a temporary file beside it.
+     */
     public function saveTo(string $path): int
     {
-        $fh = fopen($path, 'wb');
+        try {
+            // A stream (php://output) or a device cannot be replaced by a rename.
+            if (str_contains($path, '://') || (file_exists($path) && !is_file($path))) {
+                return $this->copyTo($path, $path);
+            }
+            $target = is_link($path) ? (realpath($path) ?: $path) : $path;
+            $part = $target . '.' . bin2hex(random_bytes(6)) . '.part';
+            try {
+                $n = $this->copyTo($part, $path);
+                if (is_file($target)) {
+                    @chmod($part, (int) fileperms($target) & 0777);
+                }
+                if (!@rename($part, $target)) {
+                    throw new Exception\VberException("cannot write $path");
+                }
+                return $n;
+            } finally {
+                if (is_file($part)) {
+                    @unlink($part);
+                }
+            }
+        } finally {
+            $this->body->close();
+        }
+    }
+
+    private function copyTo(string $file, string $shown): int
+    {
+        $fh = @fopen($file, 'wb');
         if ($fh === false) {
-            throw new Exception\VberException("cannot write $path");
+            throw new Exception\VberException("cannot write $shown");
         }
         $n = 0;
         try {
             while (!$this->body->eof()) {
                 $chunk = $this->body->read(65536);
-                $n += (int) fwrite($fh, $chunk);
+                if (@fwrite($fh, $chunk) !== strlen($chunk)) {
+                    throw new Exception\VberException("cannot write $shown");
+                }
+                $n += strlen($chunk);
             }
         } finally {
             fclose($fh);
-            $this->body->close();
         }
         return $n;
     }

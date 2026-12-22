@@ -7,6 +7,7 @@ import ai.vber.sdk.Page;
 import ai.vber.sdk.RequestOptions;
 import ai.vber.sdk.ResponseMeta;
 import ai.vber.sdk.Stream;
+import ai.vber.sdk.errors.ApiException;
 import ai.vber.sdk.errors.FileRejectedException;
 import ai.vber.sdk.errors.NotFoundException;
 import ai.vber.sdk.errors.TaskFailedException;
@@ -15,6 +16,7 @@ import ai.vber.sdk.errors.WaitTimeoutException;
 import ai.vber.sdk.internal.Errors;
 import ai.vber.sdk.internal.HttpCore;
 import ai.vber.sdk.internal.HttpCore.Call;
+import ai.vber.sdk.internal.Json;
 import ai.vber.sdk.internal.Multipart;
 import ai.vber.sdk.models.Account;
 import ai.vber.sdk.models.ChatCompletion;
@@ -89,7 +91,7 @@ public final class Resources {
         <T> Stream<T> events(String path, Params<?> p, RequestOptions o, Class<T> type) {
             Map<String, Object> body = p.toMap();
             body.put("stream", true);
-            HttpCore.Result r = http.send(Call.post(path, body).header("Accept", "text/event-stream"), o);
+            HttpCore.Result r = http.send(Call.post(path, body).header("Accept", "text/event-stream").stream(), o);
             return new Stream<>(r.response.body(), type, r.meta);
         }
 
@@ -115,12 +117,11 @@ public final class Resources {
                 if (!"https".equals(scheme) && !"http".equals(scheme)) {
                     throw new VberException("refusing to download " + u);
                 }
-                HttpCore.Result r = http.send(Call.get(u.toString()).external().redirectOk(), external(o));
+                HttpCore.Result r = http.send(Call.get(u.toString()).external().redirectOk().stream(), external(o));
                 int status = r.meta.status();
                 if (status < 300 || status >= 400) {
                     return new BinaryResponse(r.response.body(), r.response.headers().firstValue("content-type").orElse(null), r.meta);
                 }
-                HttpCore.readAll(r.response.body());
                 String location = r.response.headers().firstValue("location").orElse(null);
                 if (location == null) {
                     throw Errors.transfer(false, status, HttpCore.shownHost(u), r.meta.headers());
@@ -143,7 +144,6 @@ public final class Resources {
          */
         BinaryResponse redirected(Call c, RequestOptions o, Function<ResponseMeta, VberException> missing) {
             HttpCore.Result r = http.send(c.redirectOk(), o);
-            HttpCore.readAll(r.response.body());
             String location = r.response.headers().firstValue("location").orElse(null);
             if (location == null) {
                 throw missing.apply(r.meta);
@@ -201,7 +201,7 @@ public final class Resources {
         public ChatCompletionStream stream(ChatCompletionParams p, RequestOptions o) {
             Map<String, Object> b = body(p);
             b.put("stream", true);
-            HttpCore.Result r = http.send(Call.post("/v1/chat/completions", b).header("Accept", "text/event-stream"), o);
+            HttpCore.Result r = http.send(Call.post("/v1/chat/completions", b).header("Accept", "text/event-stream").stream(), o);
             return new ChatCompletionStream(r.response.body(), r.meta);
         }
 
@@ -293,7 +293,7 @@ public final class Resources {
         public BinaryResponse create(SpeechParams p) { return create(p, RequestOptions.NONE); }
 
         public BinaryResponse create(SpeechParams p, RequestOptions o) {
-            HttpCore.Result r = http.send(Call.post("/v1/audio/speech", body(p)).header("Accept", "audio/*"), o);
+            HttpCore.Result r = http.send(Call.post("/v1/audio/speech", body(p)).header("Accept", "audio/*").stream(), o);
             return new BinaryResponse(r.response.body(), r.response.headers().firstValue("content-type").orElse(null), r.meta);
         }
 
@@ -321,7 +321,7 @@ public final class Resources {
                 p.responseFormat("text");
             }
             Multipart.Body mp = multipart(p);
-            return HttpCore.readAll(http.send(Call.raw("POST", "/v1/audio/transcriptions", mp.bytes, mp.contentType), o).response.body());
+            return http.send(Call.raw("POST", "/v1/audio/transcriptions", mp.bytes, mp.contentType), o).text;
         }
 
         private static Multipart.Body multipart(TranscriptionParams p) {
@@ -375,6 +375,12 @@ public final class Resources {
 
     /** Unified asynchronous tasks (video and long-running image or audio models). */
     public static final class Tasks extends Base {
+        /** The longest pause after a poll that failed. */
+        private static final Duration MAX_ERROR_DELAY = Duration.ofSeconds(30);
+
+        /** How long polling goes on without a good answer (changed by tests only). */
+        Duration pollGrace = Duration.ofMinutes(5);
+
         public Tasks(HttpCore http) { super(http); }
 
         public Task create(TaskCreateParams p) { return create(p, RequestOptions.NONE); }
@@ -430,58 +436,104 @@ public final class Resources {
          * Polls until the task is terminal (succeeded, failed or canceled). A queued task is waited for
          * like a running one ({@code onUpdate} sees its queue position). After maxWait it throws
          * WaitTimeoutException and the task carries on (cancel it if it is no longer wanted: free while
-         * queued).
+         * queued). A poll that fails transiently does not end the wait; after 5 minutes without an answer
+         * its exception is thrown. Every exception carries the task's id in {@code taskId()}.
          */
-        public Task await(String id, WaitOptions w) {
+        public Task await(String id, WaitOptions w) { return await(id, w, RequestOptions.NONE); }
+
+        /** Same; the timeout, maxRetries and headers of the options apply to every poll. */
+        public Task await(String id, WaitOptions w, RequestOptions o) {
             WaitOptions opts = w == null ? WaitOptions.defaults() : w;
-            return poll(retrieve(id), opts, Instant.now().plus(opts.maxWait));
+            return poll(id, null, opts, Instant.now().plus(opts.maxWait), o);
         }
 
-        public Task await(Task task, WaitOptions w) {
+        public Task await(Task task, WaitOptions w) { return await(task, w, RequestOptions.NONE); }
+
+        public Task await(Task task, WaitOptions w, RequestOptions o) {
             WaitOptions opts = w == null ? WaitOptions.defaults() : w;
-            return poll(task, opts, Instant.now().plus(opts.maxWait));
+            return poll(task.id(), task, opts, Instant.now().plus(opts.maxWait), o);
         }
 
         /**
          * Creates the task and returns it once succeeded (Prefer: wait, then polling; onUpdate sees every
          * state, a queued one with its queue position). Throws TaskFailedException for failed /
          * canceled (code queue_timeout when it never started: not charged) and WaitTimeoutException
-         * after maxWait, leaving the task running or queued.
+         * after maxWait, leaving the task running or queued. Once the task exists, every exception
+         * carries its id in {@code taskId()}: awaiting that id resumes without paying twice.
          */
         public Task run(TaskCreateParams p, WaitOptions w) { return run(p, w, RequestOptions.NONE); }
 
+        /** Same; the idempotency key applies to the creation, the other options to every poll as well. */
         public Task run(TaskCreateParams p, WaitOptions w, RequestOptions o) {
             WaitOptions opts = w == null ? WaitOptions.defaults() : w;
             Instant deadline = Instant.now().plus(opts.maxWait);
             long wait = Math.max(1, Math.min(60, opts.maxWait.getSeconds()));
             Task t = create(p, (o == null ? RequestOptions.NONE : o).toBuilder().wait(Duration.ofSeconds(wait)).build());
-            t = poll(t, opts, deadline);
+            t = poll(t.id(), t, opts, deadline, o);
             if (!"succeeded".equals(t.status())) {
                 throw new TaskFailedException(t);
             }
             return t;
         }
 
-        private Task poll(Task task, WaitOptions w, Instant deadline) {
+        /**
+         * Polls the task; {@code last} is its state when already known. A poll that fails transiently
+         * does not end the wait until pollGrace has passed without a good answer; every exception
+         * names the task. A poll that stalls is cut where the wait ends, but gets at least a
+         * thirtieth of pollGrace (10 s).
+         */
+        private Task poll(String id, Task last, WaitOptions w, Instant deadline, RequestOptions o) {
+            RequestOptions.Builder each = external(o).toBuilder();
+            if (o != null) {
+                o.headers().forEach(each::header);
+            }
+            RequestOptions options = each.build();
             Duration interval = w.pollInterval;
-            Task t = task;
-            if (w.onUpdate != null) {
+            Instant answered = Instant.now();
+            VberException error = null;
+            Task t = last;
+            if (t != null && w.onUpdate != null) {
                 w.onUpdate.accept(t);
             }
-            while (!t.isTerminal()) {
-                Duration left = Duration.between(Instant.now(), deadline);
-                if (left.isNegative() || left.isZero()) {
-                    throw new WaitTimeoutException(t);
+            while (t == null || !t.isTerminal()) {
+                if (t != null || error != null) {
+                    Duration left = Duration.between(Instant.now(), deadline);
+                    if (left.isNegative() || left.isZero()) {
+                        throw new WaitTimeoutException(t != null ? t : Json.MAPPER.convertValue(Map.of("id", id), Task.class));
+                    }
+                    Duration delay = interval;
+                    if (error != null) {
+                        Duration asked = error instanceof ApiException ? ((ApiException) error).retryAfter() : null;
+                        delay = min(asked != null && asked.compareTo(delay) > 0 ? asked : delay, MAX_ERROR_DELAY);
+                        delay = min(delay, Duration.between(Instant.now(), answered.plus(pollGrace)));
+                    }
+                    delay = min(delay, left);
+                    http.sleep(delay.isNegative() ? Duration.ZERO : delay);
+                    interval = Duration.ofMillis(Math.min(w.maxPollInterval.toMillis(), Math.round(interval.toMillis() * 1.5)));
                 }
-                http.sleep(interval.compareTo(left) < 0 ? interval : left);
-                interval = Duration.ofMillis(Math.min(w.maxPollInterval.toMillis(), Math.round(interval.toMillis() * 1.5)));
-                t = retrieve(t.id());
+                try {
+                    Instant giveUp = answered.plus(pollGrace);
+                    Instant end = deadline.isBefore(giveUp) ? deadline : giveUp;
+                    Instant floor = Instant.now().plus(pollGrace.dividedBy(30));
+                    t = http.json(Call.get("/v1/tasks/" + HttpCore.pathId(id)).until(end.isBefore(floor) ? floor : end), options, Task.class);
+                } catch (VberException e) {
+                    e.attachTaskId(id);
+                    if (!HttpCore.isTransient(e) || !Instant.now().isBefore(answered.plus(pollGrace))) {
+                        throw e;
+                    }
+                    error = e;
+                    continue;
+                }
+                error = null;
+                answered = Instant.now();
                 if (w.onUpdate != null) {
                     w.onUpdate.accept(t);
                 }
             }
             return t;
         }
+
+        private static Duration min(Duration a, Duration b) { return a.compareTo(b) <= 0 ? a : b; }
 
         /** A result file of a succeeded task (index into outputUrls()); the key never reaches the CDN. */
         public BinaryResponse download(Task task, int index) { return download(task, index, RequestOptions.NONE); }
@@ -698,7 +750,7 @@ public final class Resources {
             if (f.upload() != null) {
                 Call put = Call.raw(f.upload().method(), f.upload().url(), bytes, null).external();
                 f.upload().headers().forEach(put::header);
-                HttpCore.readAll(http.send(put, external(o)).response.body());
+                http.send(put, external(o));
             } else if (!"library".equals(options.get("purpose"))) {
                 throw new VberException("the file has no upload instructions");
             } else if ("ready".equals(f.status())) {

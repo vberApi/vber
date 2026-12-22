@@ -3,7 +3,7 @@ title: Go SDK
 description: The official Go client — standard library only, context-aware, iterators for pagination.
 sdk: go
 package: go.vber.ai/sdk
-version: 0.1.6
+version: 0.2.0
 install: go get go.vber.ai/sdk
 order: 3
 ---
@@ -36,7 +36,7 @@ client, err := vber.NewClient(
 |---|---|---|
 | `WithAPIKey` | `VBER_API_KEY` | Your key (`sk-vb-…`). `WithAnonymous()` reads the public catalogue without one. |
 | `WithBaseURL` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
-| `WithTimeout` | 10 min | Bound of one buffered attempt; streams and downloads are bounded by the context. |
+| `WithTimeout` | 10 min | Bound of one buffered attempt, reading the body included; streams and downloads are bounded by the context. |
 | `WithMaxRetries` | 2 | Retries after connection errors, timeouts, `409 request_in_progress`, `429` and `503`. |
 | `WithMaxRetryDelay` | 60 s | Longest `Retry-After` waited out automatically; a longer one is returned at once. |
 | `WithHeader` | — | Extra header on every API request (never sent to result downloads). |
@@ -60,8 +60,8 @@ out, err := client.Chat.Completions.New(ctx, vber.ChatCompletionParams{
 	},
 	Temperature: vber.Ptr(0.7),
 })
-out.Choices[0].Message.Text()
-out.Usage.Cost // "0.0001" — the final charge, 4 decimals
+fmt.Println(out.Choices[0].Message.Text())
+fmt.Println(out.Usage.Cost) // "0.0001" — the final charge, 4 decimals
 ```
 
 Streams read like a `bufio.Scanner`; always `Close` them. The final chunk carries the usage and the
@@ -96,8 +96,8 @@ and nothing is charged.
 
 ```go
 q, err := client.Tasks.Quote(ctx, vber.TaskCreateParams{Model: "seedance-2-5", Input: input})
-q.CostEstimate // "1.4071": a conservative estimate, not a cap
-q.ChargeBasis  // "actual_usage": the charge is the price of what the model actually used
+fmt.Println(q.CostEstimate) // "1.4071": a conservative estimate, not a cap
+fmt.Println(q.ChargeBasis)  // "actual_usage": the charge is the price of what the model actually used
 ```
 
 Available on `Chat.Completions`, `Embeddings`, `Images`, `Audio.Speech`, `Tasks`, `Videos`,
@@ -144,7 +144,25 @@ case errors.As(err, &late):
 case err != nil:
 	return err
 }
-task.OutputURLs() // every result URL, main artefact first
+fmt.Println(task.OutputURLs()) // every result URL, main artefact first
+```
+
+A failed poll does not end the wait. When the connection drops, a poll times out, or the API answers
+`408`, `429` or any 5xx, the SDK keeps polling (after `Retry-After` when sent, at most 30 s) until
+`MaxWait`, or until 5 minutes have passed without a good answer; then it returns the error of the last
+poll. A poll that stalls is cut at that point too (after 10 seconds at the earliest). Any other answer (`401`, `404` …) ends the wait at once, and so does a `429` whose limit is `0`.
+
+Every error returned once the task exists names it, in its message and in `TaskID` (`*APIError`,
+`*ConnectionError`, `*WaitTimeoutError`, `*TaskFailedError`, and `*WaitCanceledError` when the context
+ended), and `Run` returns the last state of the task beside it. The task carries on and is charged for
+what it produces: wait for it again instead of running, and paying for, a second one:
+
+```go
+task, err := client.Tasks.Run(ctx, params, vber.WaitOptions{})
+if err != nil && task != nil && !task.Status.Terminal() {
+	log.Print(err)                                                  // names the task
+	task, err = client.Tasks.Wait(ctx, task.ID, vber.WaitOptions{}) // the same task, not a second one
+}
 ```
 
 The building blocks are available on their own:
@@ -166,6 +184,10 @@ file, err := client.Tasks.Download(ctx, task, 1)        // any result: a *Binary
 `Download`, `Videos.DownloadContent` and `Audio.Speech.New` return a `*vber.BinaryResponse`, not an
 `io.Reader`. A failed download from the CDN is an `*APIError` classified by its HTTP status, with the
 message `could not download the file: HTTP <status> from <host>`; the storage's error body is not kept.
+A download or stream cut off midway is a `*ConnectionError` and is not retried. `DownloadTo` writes a
+temporary file beside the target and renames it once complete, so a cut download leaves no partial file
+and an existing file as it was. A target in a directory where no file can be created, but
+that can itself be written, is written in place, and a cut download then leaves it partial.
 
 Result files expire at `task.ExpiresAt` (7 days by default).
 
@@ -241,7 +263,7 @@ for task, err := range client.Tasks.ListAll(ctx, vber.TaskListParams{Limit: 100}
 
 ```go
 images, err := client.Images.Generate(ctx, vber.ImageGenerateParams{Model: "seedream-5-5", Prompt: "A red fox in fresh snow", Size: "1024x1024"})
-images.Data[0].URL
+fmt.Println(images.Data[0].URL)
 
 f, _ := os.Open("fox.png")
 edited, err := client.Images.Edit(ctx, vber.ImageEditParams{
@@ -253,7 +275,7 @@ vectors, err := client.Embeddings.New(ctx, vber.EmbeddingParams{Model: model, In
 v, err := vectors.Vector(0)
 
 speech, err := client.Audio.Speech.New(ctx, vber.SpeechParams{Model: model, Input: "Red foxes hunt by sound.", Voice: voice})
-speech.Meta().Cost // charge from X-Cost
+fmt.Println(speech.Meta().Cost) // charge from X-Cost
 _, err = speech.WriteTo(out)
 
 text, err := client.Audio.Transcriptions.New(ctx, vber.TranscriptionParams{Model: model, File: vber.FileData{Filename: "clip.mp3", Reader: clip}})
@@ -329,9 +351,9 @@ fmt.Println(usage.BytesUsed, "of", usage.BytesLimit)
 
 ```go
 acct, err := client.Account.Get(ctx)
-acct.Available           // what can be authorized right now
-acct.Concurrency.Categories // per category: Limit (nil: unlimited), InUse, Queued, NextTier
-acct.Concurrency.Models     // models with a pool of their own
+fmt.Println(acct.Available)              // what can be authorized right now
+fmt.Println(acct.Concurrency.Categories) // per category: Limit (nil: unlimited), InUse, Queued, NextTier
+fmt.Println(acct.Concurrency.Models)     // models with a pool of their own
 
 models, err := client.Models.List(ctx, vber.ModelListParams{Modality: "video"})
 detail, err := client.Models.Get(ctx, "seedance-2-5", "") // InputSchema, OutputSchema, Pricing
@@ -353,7 +375,7 @@ msg, err := client.Messages.New(ctx, vber.MessageParams{Model: model, MaxTokens:
 events, err := client.Messages.NewStreaming(ctx, params) // Stream[StreamEvent]: Type + Raw JSON
 
 resp, err := client.Responses.New(ctx, vber.ResponseParams{Model: model, Input: "Write a tagline."})
-resp.OutputText()
+fmt.Println(resp.OutputText())
 ```
 
 ## Errors
@@ -426,18 +448,26 @@ if errors.Is(err, vber.ErrModelRetired) && errors.As(err, &apiErr) && apiErr.Det
 
 ## Retries, timeouts and idempotency
 
-- Connection errors, timeouts, `409 request_in_progress`, `429` and `503` are retried with exponential
-  backoff (0.5 s, 1 s, 2 s … with jitter), waiting exactly `Retry-After` when sent. A `Retry-After`
+- Connection errors and timeouts (while the response body is read too), `409 request_in_progress`,
+  `429` and `503` are retried with exponential backoff (0.5 s, 1 s, 2 s … with jitter), waiting
+  exactly `Retry-After` when sent. A `Retry-After`
   longer than `WithMaxRetryDelay` is returned at once. Never retried: `409 task_not_cancellable`, and
   a `429 concurrency_limit_exceeded` whose `Details.Limit` is `0` (the model is not available to your
   account, or your API key's own concurrency limit is 0).
 - Every POST carries an `Idempotency-Key` (`sdk-<uuid>`), the same on every retry: the API replays the
   first result instead of running and charging twice. `WithIdempotencyKey` makes a request safe to
   repeat across processes (keys are kept for 24 hours).
+- `WithWait` and `Tasks.Run` raise the timeout of that attempt to the wait plus 15 s when it is
+  shorter, that of your own `http.Client` included. A `ResponseHeaderTimeout` of your own transport
+  cannot be raised: the wait stays 15 s under it instead, so keep it at 75 s or more for the full
+  60 s. A `RoundTripper` of your own that is not an `*http.Transport` (a wrapper, instrumentation)
+  may time out in ways the SDK cannot see: through it the wait is at most 20 s.
 - The context bounds everything; canceling it stops retries, waits and polling at once.
 - A canceled or expired context returns the context's own error (`context.Canceled` or
   `context.DeadlineExceeded`, as `ctx.Err()` gives it), which matches neither `ErrConnection` nor
-  `ErrTimeout`. While a stream is being read, it ends the stream with a `*ConnectionError` that wraps
+  `ErrTimeout`. The SDK's own timeout matches `ErrTimeout` and `context.DeadlineExceeded`, never
+  `context.Canceled`. While a task is waited for, the context's error comes wrapped in a
+  `*WaitCanceledError` that carries the `TaskID`. While a stream is being read, it ends the stream with a `*ConnectionError` that wraps
   it: `errors.Is(stream.Err(), context.Canceled)` holds.
 
 ## Webhooks
@@ -481,10 +511,10 @@ for _, t := range page.Data {
 		total += n
 	}
 }
-vber.FormatUSD(total) // "12.4310"
+fmt.Println(vber.FormatUSD(total)) // "12.4310"
 
 perSecond, _ := vber.ToNanoUSD("0.2790924")
-vber.FormatUSD(30 * perSecond) // "8.3728": 30 s, rounded up once
+fmt.Println(vber.FormatUSD(30 * perSecond)) // "8.3728": 30 s, rounded up once
 ```
 
 ## Response metadata and raw JSON

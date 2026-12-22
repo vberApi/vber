@@ -452,7 +452,7 @@ export type paths = {
         put?: never;
         /**
          * Create a video generation task
-         * @description Alias of `POST /v1/tasks` for video models that also accepts a flat body: without an `input` object, every member other than `model`, `webhook_url`, `metadata`, `user` and `dry_run` is the model input. Returns the `Task`, readable here, on `GET /v1/videos/tasks/{id}` and on `GET /v1/tasks/{id}`.
+         * @description Alias of `POST /v1/tasks` for video models that also accepts a flat body: without an `input` object, every member other than `model`, `webhook_url`, `metadata`, `user`, `max_cost` and `dry_run` is the model input, and one the model's `input_schema` does not list is refused with `400 unsupported_parameter`. `stream` and `stream_options` are accepted and ignored (a task is never streamed). Returns the `Task`, readable here, on `GET /v1/videos/tasks/{id}` and on `GET /v1/tasks/{id}`.
          */
         post: operations["createVideoGeneration"];
         delete?: never;
@@ -2099,7 +2099,7 @@ export type components = {
             completed_at: number | null;
             /** @description Final charge. `null` until the task is terminal; `"0.0000"` when the task failed and was refunded. */
             cost: components["schemas"]["Money"] | null;
-            /** @description The conservative estimate the task was quoted (`dry_run`'s `cost_estimate`), sized from its input; not a cap, since `cost` follows the actual usage. Kept once the task is terminal, so the charge can be compared with it; `null` once a sandbox task ends (it holds nothing) and on tasks that ended before the estimate was kept. */
+            /** @description The conservative estimate the task was quoted (`dry_run`'s `cost_estimate`), sized from its input; not a cap, since `cost` follows the actual usage. Kept once the task is terminal, so the charge can be compared with it; `null` on tasks that ended before the estimate was kept. */
             cost_estimate: components["schemas"]["Money"] | null;
             /**
              * Format: int64
@@ -2131,7 +2131,7 @@ export type components = {
             /** @enum {string} */
             object: "task";
             /**
-             * @description Result once `status` is `succeeded`, shaped by the model `output_schema`. Typical fields: `video_url`, `thumbnail_url`, `image_urls`, `audio_url`. All URLs point to the platform CDN. Once the result files are gone (`output_expired`), the URL fields are left out (`null` when nothing else remains); text fields stay.
+             * @description Result once `status` is `succeeded`, shaped by the model `output_schema`. Typical fields: `video_url`, `thumbnail_url`, `image_urls`, `audio_url`, and `last_frame_url`, `image_url`, `width` and `height` where the schema lists them (one file can then have two names, such as `thumbnail_url` and `last_frame_url`). All URLs point to the platform CDN. Once the result files are gone (`output_expired`), the URL fields are left out (`null` when nothing else remains); text fields stay.
              * @example {
              *       "video_url": "https://cdn.vber.ai/r/2f6c…/out.mp4",
              *       "thumbnail_url": "https://cdn.vber.ai/r/2f6c…/thumb.jpg"
@@ -2319,7 +2319,7 @@ export type components = {
             completed_at: number | null;
             /** @description Final charge. `null` until the task is terminal; `"0.0000"` when the task failed and was refunded. */
             cost: components["schemas"]["Money"] | null;
-            /** @description The conservative estimate the task was quoted (`dry_run`'s `cost_estimate`), sized from its input; not a cap, since `cost` follows the actual usage. Kept once the task is terminal, so the charge can be compared with it; `null` once a sandbox task ends (it holds nothing) and on tasks that ended before the estimate was kept. */
+            /** @description The conservative estimate the task was quoted (`dry_run`'s `cost_estimate`), sized from its input; not a cap, since `cost` follows the actual usage. Kept once the task is terminal, so the charge can be compared with it; `null` on tasks that ended before the estimate was kept. */
             cost_estimate: components["schemas"]["Money"] | null;
             /**
              * Format: int64
@@ -2452,7 +2452,7 @@ export type components = {
             object: "video.deleted";
         };
         /**
-         * @description A `TaskCreateRequest`, or a flat body whose members other than `model`, `webhook_url`, `metadata`, `user` and `dry_run` are the model input.
+         * @description A `TaskCreateRequest`, or a flat body whose members other than `model`, `webhook_url`, `metadata`, `user`, `max_cost` and `dry_run` are the model input; `stream` and `stream_options` are accepted and ignored.
          * @example {
          *       "model": "seedance-2-5",
          *       "prompt": "A red fox running through snow",
@@ -2717,7 +2717,7 @@ export type components = {
         Limit: number;
         /** @description Optional maximum charge for this request, in USD — the header form of the body member `max_cost` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
         MaxCost: string;
-        /** @description `wait=N` (1 ≤ N ≤ 60): block up to N seconds for the task to finish. */
+        /** @description `wait=N`: block up to N seconds for the task to finish. At most 60: a larger N is applied as 60, and `Preference-Applied` tells the seconds applied. */
         PreferWait: string;
         /** @description Task ID. */
         TaskId: string;
@@ -2740,7 +2740,7 @@ export type components = {
         "X-Concurrency-Remaining": number;
         /** @description Final charge for this request in USD (4 decimal places). Present on billable responses; `0.0000` when nothing was charged. */
         "X-Cost": components["schemas"]["Money"];
-        /** @description Abuse-protection request budget of the current window. */
+        /** @description Abuse-protection request budget of the current window. Sent on requests made with an API key. */
         "X-RateLimit-Limit": number;
         /** @description Requests remaining in the current window. */
         "X-RateLimit-Remaining": number;
@@ -3201,10 +3201,10 @@ export interface operations {
                 /** @description Only the files in this folder (`""` is the top level). Omit for every folder. */
                 folder?: string;
                 /** @description Page size. */
-                limit?: components["parameters"]["Limit"];
+                limit?: number;
                 /** @description Only files whose name contains this text (case-insensitive). */
                 q?: string;
-                /** @description With `folder`, include the folders below it. */
+                /** @description With `folder`, include the folders below it; with the top level (`""`), every file. */
                 recursive?: boolean;
                 /** @description Only files that carry this tag. */
                 tag?: string;
@@ -4335,7 +4335,7 @@ export interface operations {
             header?: {
                 /** @description Unique key (a UUID is recommended) that makes the request safe to retry for 24 hours. */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
-                /** @description `wait=N` (1 ≤ N ≤ 60): block up to N seconds for the task to finish. */
+                /** @description `wait=N`: block up to N seconds for the task to finish. At most 60: a larger N is applied as 60, and `Preference-Applied` tells the seconds applied. */
                 Prefer?: components["parameters"]["PreferWait"];
                 /** @description Optional maximum charge for this request, in USD — the header form of the body member `max_cost` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
                 "X-Max-Cost"?: components["parameters"]["MaxCost"];
@@ -4588,7 +4588,7 @@ export interface operations {
             header?: {
                 /** @description Unique key (a UUID is recommended) that makes the request safe to retry for 24 hours. */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
-                /** @description `wait=N` (1 ≤ N ≤ 60): block up to N seconds for the task to finish. */
+                /** @description `wait=N`: block up to N seconds for the task to finish. At most 60: a larger N is applied as 60, and `Preference-Applied` tells the seconds applied. */
                 Prefer?: components["parameters"]["PreferWait"];
                 /** @description Optional maximum charge for this request, in USD — the header form of the body member `max_cost` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
                 "X-Max-Cost"?: components["parameters"]["MaxCost"];
@@ -4785,7 +4785,7 @@ export interface operations {
             header?: {
                 /** @description Unique key (a UUID is recommended) that makes the request safe to retry for 24 hours. */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
-                /** @description `wait=N` (1 ≤ N ≤ 60): block up to N seconds for the task to finish. */
+                /** @description `wait=N`: block up to N seconds for the task to finish. At most 60: a larger N is applied as 60, and `Preference-Applied` tells the seconds applied. */
                 Prefer?: components["parameters"]["PreferWait"];
                 /** @description Optional maximum charge for this request, in USD — the header form of the body member `max_cost` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
                 "X-Max-Cost"?: components["parameters"]["MaxCost"];

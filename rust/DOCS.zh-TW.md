@@ -3,7 +3,7 @@ title: Rust SDK
 description: 官方 Rust 用戶端：以 tokio 非同步執行、有型別的請求與回應，預設使用 rustls。
 sdk: rust
 package: vber
-version: 0.1.6
+version: 0.2.0
 install: cargo add vber
 order: 6
 ---
@@ -40,7 +40,7 @@ let client = Client::builder()
 |---|---|---|
 | `api_key` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。`anonymous()` 不帶金鑰讀取公開的模型目錄。 |
 | `base_url` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
-| `timeout` | 10 分鐘 | 單次緩衝式嘗試的時間上限；串流與下載會持續到你 drop 它們為止。 |
+| `timeout` | 10 分鐘 | 單次緩衝式嘗試的時間上限，包含讀取回應主體；串流與下載會持續到你 drop 它們為止。 |
 | `max_retries` | 2 | 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 之後的重試次數。 |
 | `max_retry_delay` | 60 秒 | 自動等待的 `Retry-After` 上限；更長的會立即回傳錯誤。 |
 | `header` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
@@ -225,6 +225,25 @@ match client.tasks().run(params, WaitOptions::new().max_wait(Duration::from_secs
 }
 ```
 
+單次輪詢失敗不會結束等待。連線中斷、輪詢逾時，或 API 回應 `408`、`429` 或任何 5xx 時，SDK 會繼續輪詢
+（有 `Retry-After` 就先等待該時間，最多 30 秒），直到 `max_wait`，或連續 5 分鐘沒有得到正常回應為止；
+後者會回傳最後一次輪詢的錯誤。停滯的輪詢同樣會在這個時間點中斷，但至少會等 10 秒。其他回應（`401`、`404`……）以及上限為 `0` 的 `429` 會立即結束等待。
+
+任務建立之後回傳的每個錯誤都會指出是哪個任務：訊息與 `err.task_id()` 都有它的 ID（其他錯誤則為 `None`）。
+任務仍會繼續，並依實際產出收費：請再次等待同一個任務，不要重新執行而多付一次費用：
+
+```rust
+match client.tasks().run(params, WaitOptions::new()).await {
+    Ok(task) => println!("{:?}", task.output_urls()),
+    Err(Error::TaskFailed(task)) => eprintln!("task {} {}", task.id, task.status),
+    Err(err) => {
+        let Some(id) = err.task_id() else { return Err(err) };
+        eprintln!("{err}"); // names the task
+        client.tasks().wait(id, WaitOptions::new()).await?; // the same task, not a second one
+    }
+}
+```
+
 各個步驟也可以單獨使用：
 
 ```rust
@@ -252,7 +271,9 @@ while let Some(bytes) = file.chunk().await? {
 
 下載失敗時回傳 `Error::Api`，並依 HTTP 狀態分類（`ErrorKind::NotFound`、`ErrorKind::PermissionDenied`
 ……）。錯誤訊息只寫出主機名稱，絕不包含儲存服務的回應內容：
-`could not download the file: HTTP 403 from <host>`。
+`could not download the file: HTTP 403 from <host>`。下載或串流中途斷線時會得到 `Error::Connection`，
+且不會重試。`download_to` 與 `save` 會先寫入目標旁的暫存檔，完整下載後才改名，因此中斷的下載不會留下
+不完整的檔案，也不會損壞既有的檔案。若目標所在的目錄不允許建立檔案，但目標本身可以寫入，則直接寫入目標，此時中斷的下載會留下不完整的內容。
 
 ## 排隊與取消
 
@@ -563,12 +584,14 @@ if let Err(err) = client.tasks().create(params).await {
 
 ## 重試、逾時與冪等
 
-- 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 會以指數退避重試（0.5 秒、1 秒、2 秒…… 並
-  加上隨機抖動）；API 送出 `Retry-After` 時則恰好等待該時間。長於 `max_retry_delay` 的 `Retry-After`
+- 連線錯誤與逾時（包含讀取回應主體期間）、`409 request_in_progress`、`429` 與 `503` 會以指數退避
+  重試（0.5 秒、1 秒、2 秒…… 並加上隨機抖動）；API 送出 `Retry-After` 時則恰好等待該時間。長於 `max_retry_delay` 的 `Retry-After`
   會立即回傳錯誤。不會重試的有：`409 task_not_cancellable`，以及 `details.limit` 為 `0` 的
   `429 concurrency_limit_exceeded`（該模型不對你的帳戶開放，或你的 API 金鑰自身的並行上限為 0）。
 - 每個 POST 都帶有 `Idempotency-Key`（`sdk-<uuid>`），每次重試都相同：API 會重送第一次的結果，而不會
   執行並扣費兩次。`RequestOptions::idempotency_key` 能讓請求跨行程安全地重複送出（鍵保留 24 小時）。
+- `RequestOptions::wait` 與 `tasks().run` 會在逾時較短時，把該次嘗試的逾時提高到等待時間加 15 秒，
+  你自己的 `http_client` 設定中的 `timeout` 也一樣。其中的 `read_timeout` 無法提高：請設為 75 秒以上，這是帶 `Prefer: wait` 的呼叫最長所需的時間。
 - drop 一個呼叫的 future 會立即取消它，連同重試、等待與輪詢；以 `tokio::time::timeout` 限制整個呼叫的
   時間。
 

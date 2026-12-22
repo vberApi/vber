@@ -3,7 +3,7 @@ title: Python SDK
 description: The official Python client — sync and asyncio, fully typed, built on httpx.
 sdk: python
 package: vber
-version: 0.1.6
+version: 0.2.0
 install: pip install vber
 order: 2
 ---
@@ -33,7 +33,7 @@ async_client = AsyncVber()
 |---|---|---|
 | `api_key` | `VBER_API_KEY` | Your key (`sk-vb-…`). Pass `None` to read the public catalogue anonymously. |
 | `base_url` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
-| `timeout` | `600` | Seconds for one attempt. |
+| `timeout` | `600` | Seconds one attempt may wait to connect, or for the next bytes of the response. |
 | `max_retries` | `2` | Retries after connection errors, timeouts, `409 request_in_progress`, `429` and `503`. |
 | `max_retry_delay` | `60` | Longest `Retry-After` waited out automatically; a longer one is raised at once. |
 | `default_headers` | — | Extra headers on every API request (never sent to result downloads). |
@@ -66,13 +66,15 @@ stream = client.chat.completions.stream(model="seed-2-1-turbo", messages=message
 for chunk in stream:
     if chunk.choices:
         print(chunk.choices[0].delta.content or "", end="", flush=True)
-print(stream.usage.cost)
+if stream.usage:
+    print(stream.usage.cost)
 
 completion = client.chat.completions.stream(model=model, messages=messages).final_completion()
 ```
 
 `stream.close()` (or a `with` block) cancels the request; the tokens produced so far are charged. An
-error after output started is raised from the loop as a typed error.
+error after output started is raised from the loop as a typed error; a connection lost mid-way is an
+`APIConnectionError`, and the stream is not retried.
 
 Asyncio is identical with `await` and `async for`, `text()`, `final_completion()` and `async with`
 included:
@@ -86,7 +88,8 @@ async with AsyncVber() as client:
     async with await client.chat.completions.stream(model=model, messages=messages) as stream:
         async for text in stream.text():
             print(text, end="", flush=True)
-    print(stream.usage.cost)
+    if stream.usage:
+        print(stream.usage.cost)
 ```
 
 ## Quotes
@@ -150,6 +153,16 @@ client.tasks.cancel(created.id)
 client.tasks.retrieve(created.id)
 ```
 
+`wait()` returns any terminal task (`succeeded`, `failed` or `canceled`) and raises only a
+`WaitTimeoutError` or the error of a poll: check `status` yourself. Only `run()` raises
+`TaskFailedError`.
+
+A poll that fails for a passing reason (a lost connection, a timeout, `408`, `429` or a 5xx) does not
+end the wait: the SDK keeps polling until `max_wait` (then `WaitTimeoutError`), and raises the last error only
+when no poll has been answered for 5 minutes. A poll that stalls is cut at that point too (after 10 seconds at the earliest). Once the task exists, every error `run()` and `wait()` raise carries
+its ID in `task_id` and in the message. The task may still be running: wait for it again with that
+ID, because a second `run()` creates, and charges, a second task.
+
 Download results without handing your key to the CDN:
 
 ```python
@@ -160,6 +173,10 @@ data = client.tasks.download(task).content     # or in memory; index= picks anot
 A failed download raises the error class of its HTTP status (`PermissionDeniedError` for a 403, for
 example). Its message names only the status and the host, such as
 `could not download the file: HTTP 403 from cdn.vber.ai`; the storage's own response body is not kept.
+A connection lost during the download raises `APIConnectionError` and is not retried. `download_to` (and
+`write_to`) writes to a temporary file beside the target and renames it at the end, so a cut download
+leaves no partial file and does not damage an existing one. A target in a directory where no file can be created, but
+that can itself be written, is written in place, and a cut download then leaves it partial.
 
 Result files expire at `task.expires_at` (7 days by default).
 
@@ -256,6 +273,9 @@ waits until the file is `ready`:
 file = client.files.upload(Path("first-frame.png"))
 client.tasks.run(model="seedance-2-5", input={"prompt": prompt, "image_url": file.url})
 ```
+
+A file that fails validation (not a readable image, audio or video file, for example) raises
+`FileRejectedError`. It extends `VberError`, not `APIError`, so handle it separately.
 
 ## Asset library
 
@@ -357,8 +377,9 @@ Every API error is an `APIError` with `status`, `type`, `code`, `message`, `para
 | `GatewayTimeoutError` | 504 | `timeout` |
 
 `MaxCostExceededError` extends `BillingError`, the 422 classes `UnprocessableEntityError`, the 5xx
-classes `ServerError`. Client-side failures
-are `APIConnectionError` and its subclass `APITimeoutError`; all of them extend `VberError`.
+classes `ServerError`. Client-side failures are `APIConnectionError` and its subclass
+`APITimeoutError`, `WaitTimeoutError`, `TaskFailedError` and `FileRejectedError` (an upload that failed
+validation); all of them extend `VberError`.
 
 `TaskNotCancellableError` extends `ConflictError` and `QueueFullError` extends `RateLimitError`.
 `queue_timeout` is never raised by a call: it is the `code` of the `TaskFailedError` of a task that
@@ -404,6 +425,11 @@ except vber.ModelRetiredError as e:
 - Every POST carries an `Idempotency-Key` (`sdk-<uuid>`), the same on every retry: the API replays
   the first result instead of running and charging twice. Pass your own `idempotency_key=` to make a
   request safe to repeat across processes (keys are kept for 24 hours).
+- `timeout` also covers reading the response body: a connection that is lost or stalls in the middle of a
+  response is retried like one that never answered. Streams and result downloads are not retried once
+  they have begun.
+- `wait` on a create raises the timeout of that call when it would end before the wait does, also over the
+  timeout of your own `http_client` (every call sets its own).
 
 ## Webhooks
 

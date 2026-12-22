@@ -18,6 +18,9 @@ import (
 func Execute(ctx context.Context, a *App, args []string) int {
 	root := NewRoot(a) //nolint:contextcheck // cobra passes ctx to every command and completion through ExecuteContext
 	root.SetArgs(args)
+	if len(args) > 0 && (args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd) {
+		plainUsages(root)
+	}
 	err := root.ExecuteContext(ctx)
 	if err == nil {
 		return exitcode.OK
@@ -28,6 +31,17 @@ func Execute(ctx context.Context, a *App, args []string) int {
 	}
 	a.reportError(ctx, err, code)
 	return code
+}
+
+// plainUsages drops the backticks that mark a flag's value name for --help ("API base `url`"): shell
+// completion shows the usage text as it is.
+func plainUsages(c *cobra.Command) {
+	plain := func(f *pflag.Flag) { _, f.Usage = pflag.UnquoteUsage(f) }
+	c.PersistentFlags().VisitAll(plain)
+	c.Flags().VisitAll(plain)
+	for _, sub := range c.Commands() {
+		plainUsages(sub)
+	}
 }
 
 // NewRoot builds the command tree.

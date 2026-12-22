@@ -2,7 +2,7 @@
 //! Every resource takes [`RequestOptions`] for its next calls with `.with_options(…)`.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -10,18 +10,21 @@ use reqwest::{Method, Url};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout_at};
 
 use crate::error::{Error, Result, header};
 use crate::multipart;
 use crate::params::*;
-use crate::request::{Call, not_found, path_id, shown_host};
+use crate::request::{Call, connection, idempotency_key, not_found, path_id, shown_host};
 use crate::streaming::{ChatCompletionStream, Stream};
 use crate::types::*;
 use crate::{Client, RequestOptions};
 
 /// The most redirects a result download follows.
 const MAX_REDIRECTS: usize = 5;
+
+/// The longest delay after a failed poll, a longer `Retry-After` included.
+const MAX_POLL_RETRY_DELAY: Duration = Duration::from_secs(30);
 
 /// Where a result download goes after its `hop`-th redirect (from 0): refused past
 /// [`MAX_REDIRECTS`] and from https to http; errors name the host only, never the signed URL.
@@ -436,23 +439,72 @@ impl BinaryResponse {
 
     /// The next chunk of the body; `None` at its end.
     pub async fn chunk(&mut self) -> Result<Option<Bytes>> {
-        self.response.chunk().await.map_err(|e| Error::Connection {
-            timeout: e.is_timeout(),
-            source: Some(e),
-        })
+        self.response
+            .chunk()
+            .await
+            .map_err(|e| connection(false, Some(e)))
     }
 
     /// Reads the whole body.
     pub async fn bytes(self) -> Result<Bytes> {
-        self.response.bytes().await.map_err(|e| Error::Connection {
-            timeout: e.is_timeout(),
-            source: Some(e),
-        })
+        self.response
+            .bytes()
+            .await
+            .map_err(|e| connection(false, Some(e)))
     }
 
-    /// Streams the body into a new file at `path`; returns the bytes written.
+    /// Streams the body into the file at `path`, replacing one already there; returns the bytes
+    /// written. The file appears only once it is complete: a transfer cut off leaves `path` as it was.
     pub async fn save(mut self, path: impl AsRef<Path>) -> Result<u64> {
-        let mut file = tokio::fs::File::create(path).await?;
+        // Replace the file, not a link to it.
+        let path = match tokio::fs::canonicalize(&path).await {
+            Ok(target) => target,
+            Err(_) => path.as_ref().to_path_buf(),
+        };
+        let old = tokio::fs::metadata(&path).await.ok();
+        if old.as_ref().is_some_and(|m| !m.is_file()) {
+            // A device or a pipe cannot be replaced.
+            let mut file = tokio::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .await?;
+            return self.write_to(&mut file).await;
+        }
+        let tmp = TempFile(path.with_file_name(format!(".vber-{}.part", idempotency_key())));
+        let opened = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp.0)
+            .await;
+        let mut file = match opened {
+            Ok(file) => file,
+            Err(e) if old.is_some() && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                // A directory that lets nobody create a file in it, holding a file that can be
+                // written: write that file in place (a transfer cut off then leaves it partial).
+                let Ok(mut file) = tokio::fs::OpenOptions::new()
+                    .write(true)
+                    .truncate(true)
+                    .open(&path)
+                    .await
+                else {
+                    return Err(e.into());
+                };
+                return self.write_to(&mut file).await;
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let written = self.write_to(&mut file).await;
+        // Closed before the rename, or before the removal on failure (Windows keeps an open file).
+        drop(file.into_std().await);
+        let n = written?;
+        if let Some(m) = old {
+            tokio::fs::set_permissions(&tmp.0, m.permissions()).await?;
+        }
+        tokio::fs::rename(&tmp.0, &path).await?;
+        Ok(n)
+    }
+
+    async fn write_to(&mut self, file: &mut tokio::fs::File) -> Result<u64> {
         let mut n = 0u64;
         while let Some(chunk) = self.chunk().await? {
             file.write_all(&chunk).await?;
@@ -460,6 +512,16 @@ impl BinaryResponse {
         }
         file.flush().await?;
         Ok(n)
+    }
+}
+
+/// Removes an unfinished file, also when the future writing it is dropped; once the file is renamed
+/// there is nothing left to remove.
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -659,15 +721,21 @@ impl<'a> Tasks<'a> {
     /// task is waited for like a running one. After `max_wait` it fails with
     /// [`Error::WaitTimeout`] and the task carries on: cancel it if it is no longer wanted (free
     /// while queued).
+    ///
+    /// A poll that fails on the connection, a timeout, 408, 429 or any 5xx does not end the wait,
+    /// unless 5 minutes pass without a good answer: then its error is returned. Every error names
+    /// the task: [`Error::task_id`].
     pub async fn wait(&self, id: &str, mut w: WaitOptions<'_>) -> Result<Task> {
-        let task = self.get(id).await?;
+        path_id(id)?;
         let deadline = crate::time::deadline(w.intervals().0);
-        self.wait_task(task, &mut w, deadline).await
+        self.wait_task(id, None, &mut w, deadline).await
     }
 
+    /// Polls the task until it is terminal. `task` is the state known so far; `None` polls at once.
     async fn wait_task(
         &self,
-        mut task: Task,
+        id: &str,
+        mut task: Option<Task>,
         w: &mut WaitOptions<'_>,
         deadline: Instant,
     ) -> Result<Task> {
@@ -680,28 +748,62 @@ impl<'a> Tasks<'a> {
                 ..self.o.clone()
             },
         );
-        if let Some(f) = w.on_update.as_mut() {
-            f(&task);
+        let grace = self.c.inner.poll_grace;
+        let mut last_good = Instant::now();
+        let mut last_err: Option<Error> = None;
+        if let (Some(f), Some(t)) = (w.on_update.as_mut(), &task) {
+            f(t);
         }
-        while !task.status.is_terminal() {
+        loop {
+            if let Some(t) = task.take_if(|t| t.status.is_terminal()) {
+                return Ok(t);
+            }
+            let give_up = last_good + grace;
             let now = Instant::now();
-            if now >= deadline {
-                return Err(Error::WaitTimeout(Box::new(task)));
+            if task.is_some() || last_err.is_some() {
+                if now >= deadline {
+                    let last = task.unwrap_or_else(|| Task::new(id, TaskStatus::default()));
+                    return Err(Error::WaitTimeout(Box::new(last)));
+                }
+                let mut delay = interval;
+                if let Some(e) = last_err.take() {
+                    if now >= give_up {
+                        return Err(e);
+                    }
+                    delay = delay
+                        .max(e.api().and_then(|e| e.retry_after).unwrap_or_default())
+                        .min(MAX_POLL_RETRY_DELAY)
+                        .min(give_up - now);
+                }
+                sleep(delay.min(deadline - now)).await;
+                interval = max_poll.min(interval.mul_f64(1.5));
             }
-            sleep(interval.min(deadline - now)).await;
-            interval = max_poll.min(interval.mul_f64(1.5));
-            task = polls.get(&task.id).await?;
-            if let Some(f) = w.on_update.as_mut() {
-                f(&task);
+            // A stalled poll does not outlive the wait, but always has a little time.
+            let cut = deadline.min(give_up).max(Instant::now() + grace / 30);
+            let polled = match timeout_at(cut, polls.get(id)).await {
+                Ok(polled) => polled,
+                Err(_) => Err(connection(true, None)),
+            };
+            match polled.map_err(|e| e.with_task_id(id)) {
+                Ok(t) => {
+                    if let Some(f) = w.on_update.as_mut() {
+                        f(&t);
+                    }
+                    task = Some(t);
+                    last_good = Instant::now();
+                }
+                Err(e) if e.is_transient() => last_err = Some(e),
+                Err(e) => return Err(e),
             }
         }
-        Ok(task)
     }
 
     /// Creates the task and returns it once succeeded: `Prefer: wait` first, then polling
     /// (`on_update` sees every state, a queued one with its `queue_position`). Fails with
     /// [`Error::TaskFailed`] for failed / canceled (code `queue_timeout` when it never started:
     /// not charged) and [`Error::WaitTimeout`] after `max_wait`, leaving the task running or queued.
+    /// Failed polls are treated as by [`wait`](Self::wait). An error with an [`Error::task_id`] means
+    /// the task exists: pick it up with `wait` instead of running it again.
     pub async fn run(&self, p: TaskCreateParams, mut w: WaitOptions<'_>) -> Result<Task> {
         let max_wait = w.intervals().0;
         let deadline = crate::time::deadline(max_wait);
@@ -710,7 +812,8 @@ impl<'a> Tasks<'a> {
             o.wait = Some(max_wait.as_secs_f64().round().clamp(1.0, 60.0) as u32);
         }
         let task = Tasks::new(self.c, o).create(p).await?;
-        let task = self.wait_task(task, &mut w, deadline).await?;
+        let id = task.id.clone();
+        let task = self.wait_task(&id, Some(task), &mut w, deadline).await?;
         if task.status != TaskStatus::Succeeded {
             return Err(Error::TaskFailed(Box::new(task)));
         }

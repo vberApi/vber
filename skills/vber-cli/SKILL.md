@@ -22,8 +22,9 @@ Reference: `vber --help`, `vber <command> --help` and the CLI guide, https://www
   `12` network, `13` canceled, `14` still queued or running at `--timeout`, `15` webhook signature
   invalid, `130` interrupted
   (or not confirmed at a prompt). `vber exit-codes --json` lists them as
-  `[{"code", "name", "meaning"}]`. With `--json` a failure also prints
-  `{"error": {"type", "code", "message", "exit_code", …}}` on stderr.
+  `[{"code", "name", "meaning"}]`. With `--json` a failure prints
+  `{"error": {"type", "code", "message", "exit_code", …}}` on stderr, one line and nothing else
+  (without `--debug`); `error.hint`, when present, says what to do next.
 
 ## Cost confirmation
 
@@ -41,16 +42,28 @@ Reference: `vber --help`, `vber <command> --help` and the CLI guide, https://www
    estimate first and asks `[Y/n]` from `confirm_above` (default $0.10); a yes sends that amount as
    the run's `max_cost`. `--yes` skips the question (and sets no cap: pass `--max-cost`).
 5. Give every paid run your own key: generate one (`uuidgen`) and pass `--idempotency-key <key>`.
-   If the run was cut off (exit `12`, `130`, a killed process, a lost answer) or exited `7` or `10`
-   (wait `error.retry_after` seconds when given), rerun the identical command with the same key: you
-   get the first result, never a second charge. This holds with local files too (an upload is
-   reused while the API still has it). A failure with exit `12` or `130` names the key the request
-   went out with (`error.idempotency_key` with `--json`): rerun with that key when you had not
-   given one. Once a task exists the error also carries `error.task_id`: follow it with
-   `vber tasks wait <task_id>` instead of rerunning. A changed request needs a new key (the old
-   one fails with exit `8`, `idempotency_key_reused`). Exit `11` (server) is a failure to report, not
-   to rerun under the same key: it charged nothing unless `error.cost` is above `0.0000` (a chat
-   stream that failed after delivering output), and then that key only returns the same error.
+   A retry is the identical command with the **same** key: you get the first result, never a second
+   charge. This holds with local files too (an upload is reused while the API still has it). **Never
+   rerun with a new key unless the outcome of the first run is known**: it could run and charge it
+   again. By exit code:
+   - **`error.task_id` is present** (any code): the task exists. Do not rerun; follow `error.hint` or
+     `vber tasks wait <task_id>`. Waiting already retries status checks that fail, so an error there
+     says nothing about the task. If the task itself ended `failed` or `canceled` (the task is on stdout), its key
+     only returns that task: a new attempt needs a new key.
+   - `12`, `130`, a killed process, a lost answer: rerun with the same key.
+   - `10` with `request_in_progress` (the first request is still running) or `7`: wait
+     `error.retry_after` seconds when given, then rerun with the same key.
+   - `11` (server: HTTP `500`, `502`, `503`, `504`): rerun with the same key; it runs again only if the
+     first request did not go through. The exception is an `error.cost` above `0.0000` (a chat stream
+     that failed after delivering output): that failure is final and charged, its key only returns
+     the same error, so tell the user before a new attempt with a new key. If it keeps failing, report it.
+
+   The CLI itself retries a lost connection, a timeout, `429`, `503` and `request_in_progress` twice
+   (waiting out a `Retry-After` of up to 30 seconds), and waits up to 12 minutes per attempt for a
+   synchronous result. So one billable command can take about 37 minutes (three attempts plus the
+   waits) before it exits: give the process that long, and do not start a second one meanwhile.
+   When you gave no key, a failure whose outcome is open names the one it used
+   (`error.idempotency_key`). A changed request needs a new key (the old one fails with exit `8`, `idempotency_key_reused`).
 6. Exit code `6` is money: report it and point the user to the console's billing page; do not retry.
    For `max_cost_exceeded` make the request smaller or ask the user before raising `--max-cost`.
 7. **`-o` never costs a second run.** An existing `-o` file without `--force` exits `2` before
@@ -68,6 +81,7 @@ vber run video <model> "prompt" --duration 5 --max-cost 1.00 --no-wait --json   
 vber tasks wait <task_id> --timeout 10m -o ./out/ --json         # exit 14 = still queued or running
 vber tasks cancel <task_id> --json      # only while queued (free); exit 10 while it runs or once finished
 vber run chat <model> "question" --max-cost 0.05 --no-stream --json
+git diff | vber run chat <model> "Review this change:" --max-cost 0.05 --json -   # without the final "-" the pipe is ignored
 vber account --json; vber usage --json
 vber files upload ref.png --folder characters --tag reference --json   # asset library; then pass file_… to any media flag
 ```

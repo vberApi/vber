@@ -25,8 +25,21 @@ use Vber\Version;
 final class Transport
 {
     private const RETRY_STATUS = [409 => true, 429 => true, 503 => true];
+    /** How many seconds the timeout of an attempt exceeds the Prefer: wait it carries. */
+    private const WAIT_MARGIN = 15;
+    /**
+     * The longest Prefer: wait, in seconds, sent through a client of the caller whose timeout the
+     * SDK does not know (and cannot raise): short enough for the 30 s many frameworks set.
+     */
+    public const CALLER_WAIT = 20;
 
-    /** @param array<string, string> $defaultHeaders */
+    /**
+     * @param array<string, string> $defaultHeaders
+     * @param float|null $timeout the timeout of $http; null when it is not the SDK's own client
+     * @param (\Closure(float): ClientInterface)|null $withTimeout builds the SDK's client with another timeout
+     * @param float|null $clientTimeout the timeout of a client of the caller, as the caller declared
+     *        it (0: none); null when unknown
+     */
     public function __construct(
         private readonly ClientInterface $http,
         private readonly RequestFactoryInterface $requests,
@@ -38,10 +51,17 @@ final class Transport
         private readonly array $defaultHeaders,
         /** @var \Closure(float): void */
         private readonly \Closure $sleep,
+        private readonly ?float $timeout = null,
+        private readonly ?\Closure $withTimeout = null,
+        private readonly ?float $clientTimeout = null,
     ) {
     }
 
     /**
+     * The body of a successful answer is read here, inside the retries, unless $stream (events,
+     * audio) or $redirectOk (downloads) leaves it to the caller. With $until (a microtime) no attempt
+     * lasts, and no retry starts, past that moment.
+     *
      * @param array<string, scalar|null> $query
      * @param array<string, string> $headers
      * @param array{idempotency_key?: string, max_retries?: int, headers?: array<string, string>} $options
@@ -58,6 +78,8 @@ final class Transport
         array $options = [],
         bool $external = false,
         bool $redirectOk = false,
+        bool $stream = false,
+        ?float $until = null,
     ): array {
         $url = $external ? $path : $this->baseUrl . $path;
         $q = array_filter($query, static fn ($v) => $v !== null && $v !== '');
@@ -85,11 +107,14 @@ final class Transport
         if ($contentType !== null) {
             $h['Content-Type'] = $contentType;
         }
-        $h = array_merge($h, $headers, $options['headers'] ?? []);
+        $h = $this->fitWait(array_merge($h, $headers, $options['headers'] ?? []));
         $retries = $options['max_retries'] ?? $this->maxRetries;
+        $host = (string) parse_url($url, PHP_URL_HOST);
+        $storage = $external && self::origin($url) !== self::origin($this->baseUrl);
 
         for ($attempt = 0; ; $attempt++) {
             $last = $attempt >= $retries;
+            $pause = self::backoff($attempt);
             $request = $this->requests->createRequest($method, $url);
             foreach ($h as $name => $value) {
                 $request = $request->withHeader($name, $value);
@@ -98,38 +123,52 @@ final class Transport
                 $request = $request->withBody($this->streams->createStream($body));
             }
             try {
-                $response = $this->http->sendRequest($request);
-            } catch (ClientExceptionInterface $e) {
-                $timeout = stripos($e->getMessage(), 'timeout') !== false || stripos($e->getMessage(), 'timed out') !== false;
-                if (!$last && ($e instanceof NetworkExceptionInterface || $timeout)) {
-                    ($this->sleep)(self::backoff($attempt));
+                $response = $this->clientFor($h['Prefer'] ?? '', $until)->sendRequest($request);
+                $response = $response->withBody(new ResponseBody($response->getBody(), $host));
+                $status = $response->getStatusCode();
+                $ok = ($status >= 200 && $status < 300) || ($redirectOk && $status >= 300 && $status < 400);
+                // A storage error is judged by its status alone; its body is never read.
+                if ($ok ? !$stream && !$redirectOk : !$storage) {
+                    $response = $response->withBody($this->streams->createStream((string) $response->getBody()));
+                }
+            } catch (ConnectionException $e) {
+                if (!$last && self::before($until, $pause)) {
+                    ($this->sleep)($pause);
                     continue;
                 }
-                $host = parse_url($url, PHP_URL_HOST);
+                throw $e;
+            } catch (ClientExceptionInterface $e) {
+                $timeout = self::isTimeout($e);
+                if (!$last && ($timeout || self::isNetwork($e)) && self::before($until, $pause)) {
+                    ($this->sleep)($pause);
+                    continue;
+                }
+                // The client's own message can name the whole (pre-signed) URL: only its reason is
+                // kept, and the original stays on the previous exception.
+                $reason = self::reason($e);
                 throw $timeout
-                    ? new TimeoutException("no response from $host within the timeout: {$e->getMessage()}", 0, $e)
-                    : new ConnectionException("connection to $host failed: {$e->getMessage()}", 0, $e);
+                    ? new TimeoutException("no response from $host within the timeout" . ($reason === '' ? '' : ": $reason"), 0, $e)
+                    : new ConnectionException("connection to $host failed" . ($reason === '' ? '' : ": $reason"), 0, $e);
             }
-            $status = $response->getStatusCode();
             $meta = self::meta($response, $key);
-            if (($status >= 200 && $status < 300) || ($redirectOk && $status >= 300 && $status < 400)) {
+            if ($ok) {
                 return [$response, $meta];
             }
-            $error = $external && self::origin($url) !== self::origin($this->baseUrl)
+            $error = $storage
                 ? Errors::download($response, self::shownHost($url), upload: $method !== 'GET')
                 : Errors::fromResponse($response);
             if (!$last) {
                 $delay = null;
                 if ($external && $status >= 500) {
-                    $delay = self::backoff($attempt);
+                    $delay = $pause;
                 } elseif (!$external && self::retryable($error)) {
                     if ($error->retryAfter !== null) {
                         $delay = $error->retryAfter <= $this->maxRetryDelay ? $error->retryAfter : null;
                     } else {
-                        $delay = self::backoff($attempt);
+                        $delay = $pause;
                     }
                 }
-                if ($delay !== null) {
+                if ($delay !== null && self::before($until, $delay)) {
                     ($this->sleep)($delay);
                     continue;
                 }
@@ -158,6 +197,91 @@ final class Transport
         return $class::from(is_array($data) ? $data : [], $meta);
     }
 
+    /**
+     * The client for one attempt: its timeout outlasts the wait a Prefer header asks for, and ends
+     * at $until. A client of the caller is used as it is.
+     */
+    private function clientFor(string $prefer, ?float $until = null): ClientInterface
+    {
+        if ($this->withTimeout === null || $this->timeout === null) {
+            return $this->http;
+        }
+        $timeout = $this->timeout;
+        if (preg_match('/\bwait=(\d+)/', $prefer, $m) === 1) {
+            $timeout = max($timeout, (float) $m[1] + self::WAIT_MARGIN);
+        }
+        if ($until !== null) {
+            $timeout = min($timeout, max(0.001, $until - microtime(true)));
+        }
+        return $timeout === $this->timeout ? $this->http : ($this->withTimeout)($timeout);
+    }
+
+    /**
+     * Lowers the wait of a Prefer header to what a client of the caller can outlast: its declared
+     * timeout less WAIT_MARGIN seconds, or CALLER_WAIT when it is unknown. The SDK's own client is given a
+     * longer timeout for that call instead (clientFor).
+     *
+     * @param array<string, string> $headers
+     * @return array<string, string>
+     */
+    private function fitWait(array $headers): array
+    {
+        if ($this->withTimeout !== null && $this->timeout !== null) {
+            return $headers;
+        }
+        $limit = match (true) {
+            $this->clientTimeout === null => self::CALLER_WAIT,
+            $this->clientTimeout <= 0 => PHP_INT_MAX,
+            default => (int) floor($this->clientTimeout - self::WAIT_MARGIN),
+        };
+        foreach ($headers as $name => $value) {
+            if (strcasecmp((string) $name, 'Prefer') !== 0 || preg_match('/\bwait=(\d+)/', $value, $m) !== 1 || (int) $m[1] <= $limit) {
+                continue;
+            }
+            $value = $limit >= 1
+                ? (string) preg_replace('/\bwait=\d+/', "wait=$limit", $value, 1)
+                : trim((string) preg_replace('/\s*,?\s*\bwait=\d+\s*,?/', ',', $value), " ,");
+            if ($value === '') {
+                unset($headers[$name]);
+            } else {
+                $headers[$name] = $value;
+            }
+        }
+        return $headers;
+    }
+
+    /** Whether something can still start after $delay seconds. */
+    private static function before(?float $until, float $delay): bool
+    {
+        return $until === null || microtime(true) + $delay < $until;
+    }
+
+    /** Whether an HTTP client's exception reports a timeout (PSR-18 has no class for it). */
+    public static function isTimeout(\Throwable $e): bool
+    {
+        $message = (string) preg_replace('~https?://\S+~i', '', $e->getMessage());
+        return stripos($message, 'timeout') !== false || stripos($message, 'timed out') !== false;
+    }
+
+    /**
+     * The message of an HTTP client's exception without any URL or query string in it (Guzzle
+     * appends "for <url>", Symfony 'for "<url>"').
+     */
+    public static function reason(\Throwable $e): string
+    {
+        $m = (string) preg_replace('~\s*\(see\s+[a-z][a-z0-9+.-]*://[^)]*\)~i', '', $e->getMessage());
+        $m = (string) preg_replace('~\s*\bfor\s+"?[a-z][a-z0-9+.-]*://\S*~i', '', $m);
+        $m = (string) preg_replace('~"?[a-z][a-z0-9+.-]*://\S*~i', '', $m);
+        $m = (string) preg_replace('~\?\S*~', '', $m);
+        return trim($m, " \t\n\r.:");
+    }
+
+    /** A failed connection; Guzzle has no network exception for one lost after the headers, only curl's error. */
+    private static function isNetwork(ClientExceptionInterface $e): bool
+    {
+        return $e instanceof NetworkExceptionInterface || preg_match('/\bcURL error \d+/', $e->getMessage()) === 1;
+    }
+
     /** Waits (the injectable sleeper used for retries and polling). */
     public function sleep(float $seconds): void
     {
@@ -181,6 +305,18 @@ final class Transport
             $headers,
             $pool === null ? null : ['limit' => (int) $pool, 'remaining' => (int) ($headers['x-concurrency-remaining'] ?? 0)],
         );
+    }
+
+    /**
+     * Whether polling a task goes on after this error: the connection, 408, 429 (unless its limit
+     * is 0) and any 5xx say nothing about the task.
+     */
+    public static function transient(\Vber\Exception\VberException $error): bool
+    {
+        if (!$error instanceof ApiException) {
+            return $error instanceof ConnectionException;
+        }
+        return $error->status === 408 || $error->status >= 500 || ($error->status === 429 && self::retryable($error));
     }
 
     /**

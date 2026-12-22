@@ -1,6 +1,7 @@
 package vber
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -33,7 +34,8 @@ var (
 	ErrServiceUnavailable   = errors.New("vber: service unavailable")    // 503
 	ErrGatewayTimeout       = errors.New("vber: gateway timeout")        // 504
 
-	// ErrConnection: the request produced no response (DNS, TLS, reset). ErrTimeout is a subclass.
+	// ErrConnection: the request produced no complete response (DNS, TLS, reset, a body cut off).
+	// ErrTimeout is a subclass.
 	ErrConnection = errors.New("vber: connection error")
 	ErrTimeout    = errors.New("vber: request timed out")
 	// ErrFileRejected: an uploaded file failed validation.
@@ -56,9 +58,11 @@ type APIError struct {
 	// Details is set for concurrency_limit_exceeded, queue_full, spend_limit_exceeded and
 	// model_retired.
 	Details *ErrorDetails
-	Header  http.Header
-	Body    []byte
-	class   error
+	// TaskID is the task Tasks.Wait or Tasks.Run was waiting for; "" on every other error.
+	TaskID string
+	Header http.Header
+	Body   []byte
+	class  error
 }
 
 // ErrorDetails accompanies concurrency_limit_exceeded and queue_full (the refusing pool),
@@ -99,7 +103,15 @@ func (e *APIError) Error() string {
 	if e.RequestID != "" {
 		b.WriteString(" (request " + e.RequestID + ")")
 	}
+	b.WriteString(taskSuffix(e.TaskID))
 	return b.String()
+}
+
+func taskSuffix(id string) string {
+	if id == "" {
+		return ""
+	}
+	return " (task " + id + ")"
 }
 
 // Is reports whether target is the error's class or one of its parent classes.
@@ -176,16 +188,19 @@ var classByStatus = map[int]error{
 }
 
 // ConnectionError wraps a transport failure; it matches ErrConnection (and ErrTimeout for timeouts).
+// The SDK's own timeout also matches context.DeadlineExceeded, never context.Canceled.
 type ConnectionError struct {
 	Timeout bool
 	Err     error
+	// TaskID is the task Tasks.Wait or Tasks.Run was waiting for; "" on every other error.
+	TaskID string
 }
 
 func (e *ConnectionError) Error() string {
 	if e.Timeout {
-		return "vber: request timed out: " + e.Err.Error()
+		return "vber: request timed out: " + e.Err.Error() + taskSuffix(e.TaskID)
 	}
-	return "vber: connection error: " + e.Err.Error()
+	return "vber: connection error: " + e.Err.Error() + taskSuffix(e.TaskID)
 }
 
 func (e *ConnectionError) Unwrap() error { return e.Err }
@@ -196,10 +211,16 @@ func (e *ConnectionError) Is(target error) bool {
 
 // WaitTimeoutError: Tasks.Wait / Tasks.Run gave up before the task was terminal. The task carries
 // on (running, or waiting in its queue); Task is the last state seen. A queued task can still be
-// canceled free of charge.
-type WaitTimeoutError struct{ Task *Task }
+// canceled free of charge. When no poll was answered at all, Task has only its ID.
+type WaitTimeoutError struct {
+	Task   *Task
+	TaskID string
+}
 
 func (e *WaitTimeoutError) Error() string {
+	if e.Task.Status == "" {
+		return fmt.Sprintf("vber: the status of task %s could not be read before the wait timeout", e.Task.ID)
+	}
 	where := string(e.Task.Status)
 	if e.Task.Status == TaskQueued && e.Task.QueuePosition != nil {
 		where = fmt.Sprintf("queued (position %d)", *e.Task.QueuePosition)
@@ -209,7 +230,10 @@ func (e *WaitTimeoutError) Error() string {
 
 // TaskFailedError: Tasks.Run ended failed or canceled; any charge is on Task.Cost. Code is the
 // task's error code, e.g. "queue_timeout" for a task that never started (not charged).
-type TaskFailedError struct{ Task *Task }
+type TaskFailedError struct {
+	Task   *Task
+	TaskID string
+}
 
 func (e *TaskFailedError) Error() string {
 	if e.Task.Error != nil {
@@ -224,6 +248,34 @@ func (e *TaskFailedError) Code() string {
 		return ""
 	}
 	return e.Task.Error.Code
+}
+
+// WaitCanceledError: the context ended while Tasks.Wait or Tasks.Run was waiting. It wraps the
+// context's error (errors.Is with context.Canceled or context.DeadlineExceeded); the task carries on.
+type WaitCanceledError struct {
+	TaskID string
+	Err    error
+}
+
+func (e *WaitCanceledError) Error() string {
+	return "vber: stopped waiting for task " + e.TaskID + ": " + e.Err.Error()
+}
+
+func (e *WaitCanceledError) Unwrap() error { return e.Err }
+
+// withTaskID names the task being waited for in the error that ended the wait.
+func withTaskID(err error, id string) error {
+	var api *APIError
+	var conn *ConnectionError
+	switch {
+	case errors.As(err, &api):
+		api.TaskID = id
+	case errors.As(err, &conn):
+		conn.TaskID = id
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return &WaitCanceledError{TaskID: id, Err: err}
+	}
+	return err
 }
 
 func parseRetryAfter(v string) time.Duration {

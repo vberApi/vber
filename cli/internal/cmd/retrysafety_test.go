@@ -232,7 +232,7 @@ func TestBrokenStreamNamesTheIdempotencyKey(t *testing.T) {
 	}
 }
 
-// Regression (devx r4): a stream that fails after delivering output is charged for that output, and
+// Regression: a stream that fails after delivering output is charged for that output, and
 // its Idempotency-Key then replays the same 502 generation_failed with X-Cost for 24 hours, so a
 // rerun under that key never runs again. The CLI dropped the cost of both and said nothing of it.
 func TestChargedStreamFailureReportsTheCharge(t *testing.T) {

@@ -3,7 +3,7 @@ title: TypeScript SDK
 description: The official TypeScript and JavaScript client — Node 18+, Deno, Bun and edge runtimes.
 sdk: typescript
 package: '@vber.ai/sdk'
-version: 0.1.6
+version: 0.2.0
 install: npm install @vber.ai/sdk
 order: 1
 ---
@@ -39,7 +39,7 @@ const client = new Vber({
 |---|---|---|
 | `apiKey` | `VBER_API_KEY` | Your key (`sk-vb-…`). Pass `null` to read the public catalogue anonymously. |
 | `baseURL` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
-| `timeout` | `600000` | Milliseconds to wait for one attempt. |
+| `timeout` | `600000` | Milliseconds one attempt may take, its response body included. |
 | `maxRetries` | `2` | Retries after connection errors, timeouts, `409 request_in_progress`, `429` and `503`. |
 | `maxRetryDelay` | `60000` | Longest `Retry-After` waited out automatically; a longer one is thrown at once. |
 | `defaultHeaders` | — | Extra headers on every API request (never sent to result downloads). |
@@ -79,7 +79,8 @@ const joined = await (await client.chat.completions.stream({ model, messages }))
 Abort a stream with `stream.controller.abort()` (or pass `signal`); the request is canceled and the
 tokens produced so far are charged. The loop then throws the signal's `AbortError` (its `reason`), not
 a `VberError`; any call aborted through `signal` does the same. An error after output started is
-thrown from the loop as a typed error.
+thrown from the loop as a typed error; a connection lost mid-way is an `APIConnectionError`, and the
+stream is not retried.
 
 Model parameters that are not part of the OpenAI shape go straight into the body — they come from the
 model's `input_schema` (`client.models.retrieve(id)`).
@@ -150,7 +151,14 @@ const one = await client.tasks.retrieve(created.id);
 ```
 
 `wait()` resolves with any terminal task (`succeeded`, `failed` or `canceled`) and throws only
-`WaitTimeoutError`: check `status` yourself. Only `run()` throws `TaskFailedError`.
+`WaitTimeoutError` or the error of a poll: check `status` yourself. Only `run()` throws
+`TaskFailedError`.
+
+A poll that fails for a passing reason (a lost connection, a timeout, `408`, `429` or a 5xx) does not
+end the wait: the SDK keeps polling until `maxWait` (then `WaitTimeoutError`), and throws the last error only
+when no poll has been answered for 5 minutes. A poll that stalls is cut at that point too (after 10 seconds at the earliest). Once the task exists, every error `run()` and `wait()` throw carries
+its ID in `taskId` and in the message. The task may still be running: wait for it again with that
+ID, because a second `run()` creates, and charges, a second task.
 
 Download results without handing your key to the CDN — the SDK fetches result URLs itself, without
 credentials:
@@ -165,7 +173,11 @@ const bytes = await (await client.tasks.download(task)).bytes(); // or keep it i
 
 Result files expire at `task.expires_at` (7 days by default). A download that fails at the CDN throws
 the class of its status (`NotFoundError` for an expired or deleted file) with the message
-`could not download the file: HTTP 404 from <host>`; the storage's own response is left out.
+`could not download the file: HTTP 404 from <host>`; the storage's own response is left out. A connection
+lost during the download throws `APIConnectionError` and is not retried. `saveTo` writes to a temporary
+file beside the target and renames it at the end, so a cut download leaves no partial file and does not
+damage an existing one. A target in a directory where no file can be created, but
+that can itself be written, is written in place, and a cut download then leaves it partial.
 
 ## Queue and cancellation
 
@@ -271,6 +283,9 @@ const file = await client.files.upload(data, { filename, contentType });
 await client.tasks.run({ model: 'seedance-2-5', input: { prompt, image_url: file.url } });
 ```
 
+A file that fails validation (not a readable image, audio or video file, for example) throws
+`FileRejectedError`. It extends `VberError`, not `APIError`, so handle it separately.
+
 ## Asset library
 
 Files uploaded with `purpose: "library"` stay in the account's asset library until you delete them
@@ -372,7 +387,8 @@ Every API error is an `APIError` with `status`, `type`, `code`, `message`, `para
 
 `MaxCostExceededError` extends `BillingError`; the three 422 classes extend `UnprocessableEntityError`;
 the 5xx classes extend `ServerError`.
-Client-side failures are `APIConnectionError` and its subclass `APITimeoutError`.
+Client-side failures are `APIConnectionError` and its subclass `APITimeoutError`, `WaitTimeoutError`,
+`TaskFailedError` and `FileRejectedError` (an upload that failed validation); all of them extend `VberError`.
 
 `TaskNotCancellableError` extends `ConflictError` and `QueueFullError` extends `RateLimitError`.
 `queue_timeout` is never thrown by a call: it is the `code` of the `TaskFailedError` of a task that
@@ -426,8 +442,11 @@ try {
 - Every POST carries an `Idempotency-Key` (`sdk-<uuid>`), the same on every retry: the API replays
   the first result instead of running and charging twice. Pass your own `idempotencyKey` to make a
   request safe to repeat across processes (keys are kept for 24 hours).
-- `timeout` bounds one attempt; streams and downloads are bounded until their headers arrive, then
-  by your `signal`.
+- `timeout` bounds one attempt, reading the response body included: a connection that is lost or stalls
+  in the middle of a response is retried like one that never answered. Streams and downloads are
+  bounded until their headers arrive, then by your `signal`, and are not retried once they have begun.
+- `wait` on a create raises the timeout of that call when it would end before the wait does. A `fetch` of
+  your own with a timeout of its own: keep that at 75 s or more, the longest a `Prefer: wait` call takes.
 
 ## Webhooks
 

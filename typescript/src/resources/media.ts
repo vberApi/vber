@@ -55,11 +55,11 @@ export type SpeechCreateParams = Without<SpeechRequest, 'dry_run'> & NoDryRun;
 export class Speech extends APIResource {
   /** Synthesises speech. The charge is `result._meta.cost` (`X-Cost`). */
   async create(params: SpeechCreateParams, opts?: RequestOptions): Promise<BinaryResponse> {
-    const { response, meta } = await this.http.send(
+    const { response, meta, controller } = await this.http.send(
       { method: 'POST', path: '/v1/audio/speech', body: params, raw: true, headers: { accept: 'audio/*' } },
       opts,
     );
-    return new BinaryResponse(response, meta);
+    return new BinaryResponse(response, meta, controller.signal);
   }
 
   quote(params: SpeechCreateParams, opts?: RequestOptions): Promise<WithMeta<Quote>> {

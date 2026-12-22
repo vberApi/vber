@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io/fs"
 	"mime"
+	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -80,7 +82,13 @@ func collectOutputs(output map[string]any) []outputRef {
 			}
 		}
 	}
-	return refs
+	// One file can have two names (thumbnail_url and last_frame_url): the first in this order counts.
+	seen := map[string]bool{}
+	return slices.DeleteFunc(refs, func(r outputRef) bool {
+		dup := seen[r.URL]
+		seen[r.URL] = true
+		return dup
+	})
 }
 
 func isHTTP(s string) bool {
@@ -202,11 +210,17 @@ func (a *App) saveOutputs(ctx context.Context, refs []outputRef, out, prefix str
 }
 
 // saveBase64 writes an inline (b64_json) result. Without replace an existing file is kept and the
-// image goes to a free name beside it: inline bytes cannot be downloaded again.
-func saveBase64(b64, dir, name string, replace bool) (savedFile, error) {
+// image goes to a free name beside it: inline bytes cannot be downloaded again. With sniff (a name the
+// CLI made up) the extension follows the bytes, which may not be in the format the name assumed.
+func saveBase64(b64, dir, name string, replace, sniff bool) (savedFile, error) {
 	data, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil {
 		return savedFile{}, fmt.Errorf("decoding the image: %w", err)
+	}
+	if ct := http.DetectContentType(data); sniff && strings.HasPrefix(ct, "image/") {
+		if ext := extFromType(ct); ext != "" {
+			name = strings.TrimSuffix(name, filepath.Ext(name)) + ext
+		}
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return savedFile{}, err
@@ -282,18 +296,24 @@ func missing(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
+// reportSaved names the files a command wrote, on stderr. With --json too: the API object on stdout
+// does not hold them. A command that fails afterwards does not call it then, so that the error is
+// alone on stderr.
 func (a *App) reportSaved(files []savedFile) {
+	if a.opts.quiet {
+		return
+	}
 	st := a.errs()
 	for _, f := range files {
 		switch {
 		case f.Skipped:
-			a.note("%s %s %s", st.Dim("kept "), displayPath(f.Path), st.Dim("(already exists; --force to replace)"))
+			fmt.Fprintf(a.Stderr, "  %s %s %s\n", st.Dim("kept "), displayPath(f.Path), st.Dim("(already exists; --force to replace)"))
 		default:
 			extra := ui.Bytes(f.Bytes)
 			if f.Resumed {
 				extra += ", resumed"
 			}
-			a.success("Saved %s %s", st.Bold(displayPath(f.Path)), st.Dim(extra))
+			fmt.Fprintf(a.Stderr, "  %s Saved %s %s\n", st.Success(ui.GlyphOK), st.Bold(displayPath(f.Path)), st.Dim(extra))
 		}
 	}
 }

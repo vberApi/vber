@@ -36,10 +36,13 @@ type fakeAPI struct {
 	description string
 	retiring    bool // clip-1 is deprecated with an end time and a replacement
 	failTask    bool
+	inlineImage string          // the b64_json of a generated image ("" = a PNG)
 	fileSeq     int             // POST /v1/files issues file_1, file_2, …
 	goneFiles   map[string]bool // files GET /v1/files/{id} answers 404 for (expired or deleted)
 	goneResults bool            // result URLs (/cdn/…) answer 404: the download fails for good
 	onPoll      func()          // runs on every GET /v1/tasks/{id} (e.g. to press Ctrl-C mid-wait)
+	// failPoll answers the nth GET /v1/tasks/{id} itself when it returns true (a 503, a dropped connection).
+	failPoll    func(w http.ResponseWriter, n int) bool
 	queuedPolls int             // the first polls answer queued, at positions queuedPolls … 1
 	started     map[string]bool // tasks that have started: a cancel answers 409 task_not_cancellable
 	queueFull   bool            // POST /v1/tasks answers 429 queue_full
@@ -226,7 +229,7 @@ func (f *fakeAPI) task(id, status string, progress int) map[string]any {
 		t["started_at"] = 1797000003
 	case "succeeded":
 		t["output"] = map[string]any{"video_url": f.srv.URL + "/cdn/" + id + "/out.mp4", "thumbnail_url": f.srv.URL + "/cdn/" + id + "/thumb.jpg"}
-		t["cost"] = "0.6000" // the quote stays beside the charge (api/openapi.yaml Task)
+		t["cost"] = "0.6000" // the quote stays beside the charge (Task in the public contract)
 		t["usage"] = map[string]any{"output_seconds": 5}
 		t["started_at"], t["completed_at"] = 1797000003, 1797000071
 	case "failed":
@@ -490,6 +493,9 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		if hook != nil {
 			hook()
 		}
+		if f.failPoll != nil && f.failPoll(w, n) {
+			return
+		}
 		switch {
 		case fixed != nil:
 			writeJSON(w, 200, fixed)
@@ -511,7 +517,11 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if req["response_format"] == "b64_json" {
-			writeJSON(w, 200, map[string]any{"created": 1797000000, "data": []any{map[string]any{"b64_json": "iVBORw0KGgo="}}, "cost": "0.0240", "currency": "USD"})
+			inline := f.inlineImage
+			if inline == "" {
+				inline = "iVBORw0KGgo=" // a PNG signature
+			}
+			writeJSON(w, 200, map[string]any{"created": 1797000000, "data": []any{map[string]any{"b64_json": inline}}, "cost": "0.0240", "currency": "USD"})
 			return
 		}
 		writeJSON(w, 200, map[string]any{"created": 1797000000, "data": []any{map[string]any{"url": f.srv.URL + "/cdn/img/one.png"}}, "cost": "0.0240", "currency": "USD"})
@@ -735,6 +745,9 @@ type harness struct {
 	color    bool
 	now      func() time.Time
 	ctx      context.Context // the command's context when set (canceled = Ctrl-C)
+	patience time.Duration   // how long a wait survives failing polls (0: the CLI's own)
+	// transport, when set, carries the CLI's requests (to fail some before they reach the fake).
+	transport http.RoundTripper
 }
 
 func newHarness(t *testing.T) *harness {
@@ -773,6 +786,10 @@ func (h *harness) run(args ...string) result {
 			WidthFunc: func() int { return 120 }},
 		Now:          h.clock(),
 		PollInterval: 5 * time.Millisecond,
+		pollPatience: h.patience,
+	}
+	if h.transport != nil {
+		a.HTTP = &http.Client{Transport: h.transport}
 	}
 	parent := h.ctx
 	if parent == nil {

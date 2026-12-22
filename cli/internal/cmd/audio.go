@@ -160,7 +160,7 @@ func (a *App) runTranscription(ctx context.Context, client *api.Client, m *api.M
 	}
 	h.Set("Idempotency-Key", key)
 	live := a.live("Transcribing with " + m.ID)
-	res, err := client.Do(ctx, api.Request{Method: http.MethodPost, Path: m.Endpoint, Body: pr, Content: mw.FormDataContentType(), Header: h}, nil)
+	res, err := client.Do(ctx, api.Request{Method: http.MethodPost, Path: m.Endpoint, Body: pr, Content: mw.FormDataContentType(), Header: h, DryRun: o.dryRun}, nil)
 	live.Stop()
 	if err != nil {
 		return err
@@ -193,7 +193,7 @@ func (a *App) runTranscription(ctx context.Context, client *api.Client, m *api.M
 	}
 	var tr api.Transcription
 	if err := json.Unmarshal(res.Body, &tr); err != nil {
-		return fmt.Errorf("unexpected answer: %w", err)
+		return unreadable(client, o.idemKey, err)
 	}
 	fmt.Fprintln(a.Stdout, a.text(strings.TrimSpace(tr.Text)))
 	if a.Term.StderrTTY && !a.opts.quiet {
@@ -221,7 +221,7 @@ func (a *App) writeText(dest string, body []byte, force bool) error {
 	if err := config.WriteFileAtomic(dest, body, 0o644); err != nil {
 		return err
 	}
-	a.success("Saved %s", displayPath(dest))
+	a.reportSaved([]savedFile{{Path: dest, Bytes: int64(len(body))}})
 	return nil
 }
 

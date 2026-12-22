@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"time"
 
@@ -414,7 +415,7 @@ func (a *App) runTask(ctx context.Context, client *api.Client, m *api.ModelDetai
 	}
 	var task api.Task
 	if err := json.Unmarshal(res.Body, &task); err != nil {
-		return fmt.Errorf("unexpected answer: %w", err)
+		return unreadable(client, o.idemKey, err)
 	}
 	if o.noWait {
 		if a.jsonOut() {
@@ -428,6 +429,10 @@ func (a *App) runTask(ctx context.Context, client *api.Client, m *api.ModelDetai
 		var ie *interruptedError
 		if errors.As(err, &ie) {
 			ie.idemKey = o.idemKey
+		}
+		var pe *taskPollError
+		if errors.As(err, &pe) {
+			pe.idemKey = o.idemKey
 		}
 		return err
 	}
@@ -447,7 +452,9 @@ func (a *App) finishTask(ctx context.Context, t *api.Task, raw []byte, output st
 		if err := a.printJSON(raw); err != nil {
 			return err
 		}
-		a.reportSaved(saved)
+		if saveErr == nil {
+			a.reportSaved(saved)
+		}
 	} else {
 		a.renderTaskResult(t, saved, saveErr == nil)
 	}
@@ -461,7 +468,6 @@ func (a *App) finishTask(ctx context.Context, t *api.Task, raw []byte, output st
 	return nil
 }
 
-// waitTask polls until the task is terminal, drawing a progress line.
 // taskState is the live line's state of a task: "queued · position 3", "processing".
 func (a *App) taskState(t *api.Task) string {
 	if t.Status == "queued" && t.QueuePosition != nil {
@@ -470,18 +476,44 @@ func (a *App) taskState(t *api.Task) string {
 	return t.Status
 }
 
+const (
+	// pollPatience is how long a wait goes on without one good answer before it reports the last
+	// failure.
+	pollPatience = 5 * time.Minute
+	// maxPollDelay bounds the pause between polls, whatever Retry-After asks for.
+	maxPollDelay = 30 * time.Second
+)
+
+// waitTask polls until the task is terminal, drawing a progress line. The task runs on the platform
+// whatever happens here, so a poll that fails for a passing reason does not end the wait; it ends
+// at timeout, on a lasting refusal, or after pollPatience without a good answer, and every such
+// error names the task. t may hold only an ID (tasks wait): it is then read at once.
 func (a *App) waitTask(ctx context.Context, client *api.Client, t *api.Task, timeout time.Duration) (*api.Task, []byte, error) {
 	start := a.now()
-	live := a.live(t.Model + " " + a.errs().Dim(ui.GlyphDot) + " " + a.taskState(t))
+	lastGood := start
+	patience := a.pollPatience
+	if patience <= 0 {
+		patience = pollPatience
+	}
+	title := func() string {
+		if t.Status == "" {
+			return "Reading " + t.ID
+		}
+		return t.Model + " " + a.errs().Dim(ui.GlyphDot) + " " + a.taskState(t)
+	}
+	live := a.live(title())
 	defer live.Stop()
 	var raw []byte
 	step := a.PollInterval
 	if step <= 0 {
 		step = time.Second
 	}
-	delay := step
+	pace, delay := step, step
+	if t.Status == "" {
+		pace, delay = 0, 0
+	}
 	draw := func() {
-		live.Set(t.Model + " " + a.errs().Dim(ui.GlyphDot) + " " + a.taskState(t))
+		live.Set(title())
 		frac := -1.0
 		if t.Status == "processing" && t.Progress > 0 {
 			frac = float64(t.Progress) / 100
@@ -494,8 +526,12 @@ func (a *App) waitTask(ctx context.Context, client *api.Client, t *api.Task, tim
 	}
 	for !t.Terminal() {
 		draw()
-		if timeout > 0 && a.now().Sub(start) >= timeout {
-			return nil, nil, &waitTimeoutError{id: t.ID, status: t.Status, position: t.QueuePosition}
+		if timeout > 0 {
+			left := timeout - a.now().Sub(start)
+			if left <= 0 {
+				return nil, nil, &waitTimeoutError{id: t.ID, status: t.Status, position: t.QueuePosition}
+			}
+			delay = min(delay, left)
 		}
 		timer := time.NewTimer(delay)
 		select {
@@ -504,22 +540,26 @@ func (a *App) waitTask(ctx context.Context, client *api.Client, t *api.Task, tim
 			return nil, nil, &interruptedError{taskID: t.ID, hint: keepsRunningHint(t)}
 		case <-timer.C:
 		}
-		if delay < 4*step {
-			delay += step
-		}
-		next, res, err := client.GetTask(ctx, t.ID)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, nil, &interruptedError{taskID: t.ID, hint: keepsRunningHint(t)}
+		next, body, err := a.pollTask(ctx, client, t.ID, start, timeout)
+		if err == nil {
+			t, raw, lastGood = next, body, a.now()
+			if pace < 4*step {
+				pace += step
 			}
-			var ae *api.Error
-			if errors.As(err, &ae) && ae.Type == "rate_limit_error" {
-				delay = max(delay, ae.RetryAfter)
-				continue
-			}
-			return nil, nil, err
+			delay = pace
+			continue
 		}
-		t, raw = next, res.Body
+		if ctx.Err() != nil {
+			return nil, nil, &interruptedError{taskID: t.ID, hint: keepsRunningHint(t)}
+		}
+		if errors.Is(err, errWaitDeadline) {
+			return nil, nil, &waitTimeoutError{id: t.ID, status: t.Status, position: t.QueuePosition}
+		}
+		wait, transient := transientPoll(err)
+		if !transient || a.now().Sub(lastGood) >= patience {
+			return nil, nil, &taskPollError{err: err, taskID: t.ID, follow: transient || t.Status != ""}
+		}
+		delay = min(max(2*delay, step, wait), maxPollDelay)
 	}
 	if raw == nil {
 		b, err := json.Marshal(t)
@@ -531,10 +571,54 @@ func (a *App) waitTask(ctx context.Context, client *api.Client, t *api.Task, tim
 	return t, raw, nil
 }
 
+// errWaitDeadline: the wait's --timeout ended the poll.
+var errWaitDeadline = errors.New("the wait's timeout was reached")
+
+// pollTask reads the task once. The read, with its own retries, ends with the wait's timeout (after
+// a second at least, so that the last read has a chance): the error is then errWaitDeadline. Only
+// the poll's own deadline says so: a network timeout (dial, DNS, an attempt that got no answer)
+// also matches context.DeadlineExceeded, yet it is a passing failure that must not end the wait.
+func (a *App) pollTask(ctx context.Context, client *api.Client, id string, start time.Time, timeout time.Duration) (*api.Task, []byte, error) {
+	pctx := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		pctx, cancel = context.WithTimeout(ctx, max(timeout-a.now().Sub(start), time.Second))
+		defer cancel()
+	}
+	t, res, err := client.GetTask(pctx, id)
+	if err != nil {
+		if ctx.Err() == nil && errors.Is(pctx.Err(), context.DeadlineExceeded) {
+			return nil, nil, errWaitDeadline
+		}
+		return nil, nil, err
+	}
+	return t, res.Body, nil
+}
+
+// transientPoll reports whether a failed poll says nothing lasting about the task or the key (a
+// lost connection, a timeout, a rate limit, a server error), and how long the API asks to wait.
+func transientPoll(err error) (wait time.Duration, transient bool) {
+	var ae *api.Error
+	if errors.As(err, &ae) {
+		switch {
+		case ae.Status == http.StatusTooManyRequests:
+			return ae.RetryAfter, !ae.ZeroLimit()
+		case ae.Status == http.StatusRequestTimeout, ae.Status >= 500:
+			return ae.RetryAfter, true
+		}
+		return 0, false
+	}
+	var ne *api.NetworkError
+	return 0, errors.As(err, &ne)
+}
+
 // keepsRunningHint is what to do after Ctrl-C while waiting: follow the task again, or, while it is
 // still queued, cancel it for free (a started task can no longer be canceled).
 func keepsRunningHint(t *api.Task) string {
 	bin := brand.Binary
+	if t.Status == "" {
+		return "wait for it again: " + bin + " tasks wait " + t.ID
+	}
 	if t.Cancellable() {
 		return "the task stays queued: " + bin + " tasks wait " + t.ID + "   (cancel it, free while queued: " + bin + " tasks cancel " + t.ID + ")"
 	}
@@ -690,7 +774,7 @@ func (a *App) runSyncImage(ctx context.Context, client *api.Client, m *api.Model
 	}
 	var out api.ImagesResponse
 	if err := json.Unmarshal(res.Body, &out); err != nil {
-		return fmt.Errorf("unexpected answer: %w", err)
+		return unreadable(client, o.idemKey, err)
 	}
 	var refs []outputRef
 	var saved []savedFile
@@ -719,7 +803,7 @@ func (a *App) runSyncImage(ctx context.Context, client *api.Client, m *api.Model
 			if name == "" {
 				name = api.SafeFilename(fmt.Sprintf("%s-%d%s", prefix, i+1, ext))
 			}
-			f, err := saveBase64(d.B64JSON, dir, name, o.force)
+			f, err := saveBase64(d.B64JSON, dir, name, o.force, single == "")
 			if err != nil {
 				saveErr = err
 				continue
@@ -736,7 +820,9 @@ func (a *App) runSyncImage(ctx context.Context, client *api.Client, m *api.Model
 		if err := a.printJSON(res.Body); err != nil {
 			return err
 		}
-		a.reportSaved(saved)
+		if saveErr == nil {
+			a.reportSaved(saved)
+		}
 		return a.syncSaveError(saveErr, res.RequestID, o)
 	}
 	st := a.out()
@@ -901,9 +987,15 @@ func (a *App) completeRun(kind string) cobra.CompletionFunc {
 			return nil, cobra.ShellCompDirectiveDefault
 		}
 		params := schema.Params(m.InputSchema)
-		if prev := args[len(args)-1]; strings.HasPrefix(prev, "--") && !strings.HasPrefix(toComplete, "-") {
+		// The flag whose value is being typed: "--resolution 7" or "--resolution=7". The shell keeps
+		// the "--resolution=" itself, so both take bare values.
+		flag, _, inline := strings.Cut(toComplete, "=")
+		if !inline {
+			flag = args[len(args)-1]
+		}
+		if strings.HasPrefix(flag, "--") && (inline || !strings.HasPrefix(toComplete, "-")) {
 			for _, p := range params {
-				if "--"+p.Flag == prev {
+				if "--"+p.Flag == strings.ReplaceAll(flag, "_", "-") {
 					if len(p.Enum) > 0 {
 						return p.Enum, cobra.ShellCompDirectiveNoFileComp
 					}
@@ -928,7 +1020,8 @@ func (a *App) completeRun(kind string) cobra.CompletionFunc {
 			}
 		}
 		fs.VisitAll(func(f *pflag.Flag) {
-			out = append(out, cobra.CompletionWithDesc("--"+f.Name, f.Usage))
+			_, usage := pflag.UnquoteUsage(f)
+			out = append(out, cobra.CompletionWithDesc("--"+f.Name, usage))
 		})
 		return out, cobra.ShellCompDirectiveNoFileComp
 	}

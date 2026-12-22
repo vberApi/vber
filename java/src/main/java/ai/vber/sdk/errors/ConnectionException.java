@@ -1,6 +1,6 @@
 package ai.vber.sdk.errors;
 
-/** The request produced no response (DNS, TLS, connection reset). */
+/** The request produced no response (DNS, TLS, connection reset), or the connection was lost while its body was read. */
 public class ConnectionException extends VberException {
     private static final long serialVersionUID = 1L;
 

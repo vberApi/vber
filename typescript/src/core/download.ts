@@ -1,6 +1,7 @@
 import { BinaryResponse } from '../binary.js';
 import { APIConnectionError, APITimeoutError, VberError, makeAPIError } from '../errors.js';
 import type { APIError } from '../errors.js';
+import { setMessage } from './annotate.js';
 import type { HttpCore, RequestOptions } from './http.js';
 import { backoff, readMeta } from './http.js';
 import { sleep, userAgent } from './runtime.js';
@@ -59,6 +60,7 @@ async function fetchFile(http: HttpCore, target: URL, opts: RequestOptions, foll
     const controller = new AbortController();
     const onAbort = () => controller.abort(opts.signal!.reason);
     opts.signal?.addEventListener('abort', onAbort, { once: true });
+    let reading = false;
     const timer = setTimeout(() => controller.abort(new APITimeoutError(`no response within ${timeout} ms`)), timeout);
     try {
       const res = await http.config.fetch(target.toString(), {
@@ -67,7 +69,10 @@ async function fetchFile(http: HttpCore, target: URL, opts: RequestOptions, foll
         signal: controller.signal,
         redirect: follow ? 'follow' : 'manual',
       });
-      if (res.ok) return new BinaryResponse(res, readMeta(res));
+      if (res.ok) {
+        reading = true;
+        return new BinaryResponse(res, readMeta(res), controller.signal);
+      }
       if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) return res;
       // The URL that answered: a custom fetch may follow redirects, so it may not be the one asked.
       const answered = answeredURL(res, target);
@@ -95,7 +100,8 @@ async function fetchFile(http: HttpCore, target: URL, opts: RequestOptions, foll
       throw failure;
     } finally {
       clearTimeout(timer);
-      opts.signal?.removeEventListener('abort', onAbort);
+      // The caller's signal keeps aborting a file it is reading.
+      if (!reading) opts.signal?.removeEventListener('abort', onAbort);
     }
   }
 }
@@ -144,13 +150,11 @@ export function fileError(
   direction: 'download' | 'upload' = 'download',
 ): APIError {
   const err = makeAPIError(status, undefined, headers);
-  const first = `${err.name}: ${err.message}`;
-  err.message =
+  setMessage(
+    err,
     direction === 'upload'
       ? `could not upload the file: HTTP ${status} to ${host}`
-      : `could not download the file: HTTP ${status} from ${host}`;
-  if (typeof err.stack === 'string' && err.stack.startsWith(first)) {
-    err.stack = `${err.name}: ${err.message}${err.stack.slice(first.length)}`;
-  }
+      : `could not download the file: HTTP ${status} from ${host}`,
+  );
   return err;
 }

@@ -448,3 +448,183 @@ func TestInterruptedBillableRequestReportsItsKey(t *testing.T) {
 		t.Fatalf("interrupted after sending: %#v", err)
 	}
 }
+
+// slowClient bounds reads at 80 ms and billable requests at 5 s.
+func slowClient(t *testing.T, url string) *Client {
+	c := newTestClient(t, url)
+	c.readTimeout, c.runTimeout = 80*time.Millisecond, 5*time.Second
+	return c
+}
+
+// Regression: every request waited at most 90 s for its headers, so a longer synchronous run was
+// abandoned, sent again and refused with 409 request_in_progress.
+func TestBillableRequestsOutlastReads(t *testing.T) {
+	c, err := New(Options{BaseURL: "https://api.example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr, ok := c.http.Transport.(*http.Transport); !ok || tr.ResponseHeaderTimeout != 0 || c.runTimeout != 12*time.Minute || c.readTimeout != 90*time.Second {
+		t.Fatalf("limits: run %s, read %s", c.runTimeout, c.readTimeout)
+	}
+
+	var posts, gets atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		} else {
+			gets.Add(1)
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-time.After(300 * time.Millisecond):
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer srv.Close()
+	c = slowClient(t, srv.URL)
+	if _, err := c.Generate(context.Background(), "/v1/images/generations", map[string]any{"model": "m"}, ""); err != nil || posts.Load() != 1 {
+		t.Fatalf("a slow run: %v after %d requests", err, posts.Load())
+	}
+	_, _, err = c.GetAccount(context.Background())
+	var ne *NetworkError
+	if !errors.As(err, &ne) || errors.Is(err, context.Canceled) || gets.Load() != 3 || !strings.Contains(err.Error(), "no complete answer from ") {
+		t.Fatalf("a slow read: %v after %d requests", err, gets.Load())
+	}
+}
+
+// The limit of a stream ends with its headers.
+func TestStreamOutlastsItsAttempt(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "one")
+		w.(http.Flusher).Flush()
+		time.Sleep(250 * time.Millisecond)
+		_, _ = io.WriteString(w, "two")
+	}))
+	defer srv.Close()
+	resp, err := slowClient(t, srv.URL).Open(context.Background(), Request{Method: http.MethodGet, Path: "/v1/x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(resp.Body)
+	if cerr := resp.Body.Close(); err != nil || cerr != nil || string(b) != "onetwo" {
+		t.Fatalf("%q %v %v", b, err, cerr)
+	}
+}
+
+func TestInProgressIsRetriedUnderTheSameKey(t *testing.T) {
+	var keys []string
+	code, until := "request_in_progress", 3
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		keys = append(keys, r.Header.Get("Idempotency-Key"))
+		if len(keys) < until {
+			w.Header().Set("Retry-After", "7")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(w, `{"error":{"type":"conflict_error","code":"`+code+`","message":"No."}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer srv.Close()
+	c := newTestClient(t, srv.URL)
+	var waits []time.Duration
+	c.sleep = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
+	if _, err := c.Generate(context.Background(), "/v1/images/generations", map[string]any{"model": "m"}, "k"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(keys, ",") != "k,k,k" || len(waits) != 2 || waits[0] != 7*time.Second {
+		t.Fatalf("keys %v, waits %v", keys, waits)
+	}
+	// Bounded, and then the key is reported.
+	keys, until = nil, 100
+	_, err := c.Generate(context.Background(), "/v1/images/generations", map[string]any{"model": "m"}, "k")
+	var ua *UnansweredError
+	var ae *Error
+	if !errors.As(err, &ua) || !ua.Sent || ua.IdempotencyKey != "k" || !errors.As(err, &ae) || !ae.InProgress() || len(keys) != 3 {
+		t.Fatalf("%v after %d requests", err, len(keys))
+	}
+	// Another conflict is an answer, not a wait.
+	keys, code = nil, "task_not_cancellable"
+	if _, _, err := c.CancelTask(context.Background(), "task_1"); err == nil || len(keys) != 1 {
+		t.Fatalf("%v after %d requests", err, len(keys))
+	}
+}
+
+// A connection lost or stalled while the body is read is the same failure as before the headers.
+func TestBrokenBodyIsRetried(t *testing.T) {
+	for _, status := range []int{200, 500} {
+		for _, stall := range []bool{false, true} {
+			var keys []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				keys = append(keys, r.Header.Get("Idempotency-Key"))
+				if len(keys) == 2 {
+					_, _ = io.WriteString(w, `{"id":"ok"}`)
+					return
+				}
+				w.Header().Set("Content-Length", "100")
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, `{"id":`)
+				w.(http.Flusher).Flush()
+				if stall {
+					<-r.Context().Done()
+				}
+			}))
+			c := newTestClient(t, srv.URL)
+			c.runTimeout = 100 * time.Millisecond
+			res, err := c.Generate(context.Background(), "/v1/tasks", map[string]any{"model": "m"}, "k")
+			srv.Close()
+			if err != nil || string(res.Body) != `{"id":"ok"}` || strings.Join(keys, ",") != "k,k" {
+				t.Errorf("status %d, stall %v: %v, keys %v", status, stall, err, keys)
+			}
+		}
+	}
+}
+
+// Which refusals leave the outcome of a billable request open.
+func TestOpenOutcomes(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		cost   string
+		lose   bool // the first attempt is delivered and never answered
+		dry    bool
+		want   bool
+	}{
+		{name: "server error", status: 500, want: true},
+		{name: "gateway timeout", status: 504, want: true},
+		{name: "charged failure is final", status: 502, cost: "0.0001"},
+		{name: "uncharged failure", status: 502, cost: "0.0000", want: true},
+		{name: "dry run", status: 500, dry: true},
+		{name: "rate limit", status: 429},
+		{name: "rate limit after a lost attempt", status: 429, lose: true, want: true},
+		{name: "invalid", status: 400, lose: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			first := true
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				if c.lose && first {
+					first = false
+					if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+						_ = conn.Close()
+					}
+					return
+				}
+				if c.cost != "" {
+					w.Header().Set("X-Cost", c.cost)
+				}
+				w.WriteHeader(c.status)
+			}))
+			defer srv.Close()
+			_, err := newTestClient(t, srv.URL).Generate(context.Background(), "/v1/tasks", TaskCreate{Model: "m", DryRun: c.dry}, "k")
+			var ae *Error
+			var ua *UnansweredError
+			if !errors.As(err, &ae) || ae.Status != c.status || errors.As(err, &ua) != c.want {
+				t.Fatalf("%#v", err)
+			}
+		})
+	}
+}

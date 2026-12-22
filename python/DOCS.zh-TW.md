@@ -3,7 +3,7 @@ title: Python SDK
 description: 官方 Python 用戶端：同步與 asyncio 兩種介面、完整型別標註，以 httpx 為基礎。
 sdk: python
 package: vber
-version: 0.1.6
+version: 0.2.0
 install: pip install vber
 order: 2
 ---
@@ -33,7 +33,7 @@ async_client = AsyncVber()
 |---|---|---|
 | `api_key` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。傳入 `None` 可匿名讀取公開的模型目錄。 |
 | `base_url` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
-| `timeout` | `600` | 單次嘗試的秒數。 |
+| `timeout` | `600` | 單次嘗試中，建立連線或等待下一段回應資料的秒數上限。 |
 | `max_retries` | `2` | 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 之後的重試次數。 |
 | `max_retry_delay` | `60` | 自動等待的 `Retry-After` 上限；更長的會立即引發例外。 |
 | `default_headers` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
@@ -66,13 +66,14 @@ stream = client.chat.completions.stream(model="seed-2-1-turbo", messages=message
 for chunk in stream:
     if chunk.choices:
         print(chunk.choices[0].delta.content or "", end="", flush=True)
-print(stream.usage.cost)
+if stream.usage:
+    print(stream.usage.cost)
 
 completion = client.chat.completions.stream(model=model, messages=messages).final_completion()
 ```
 
 `stream.close()`（或 `with` 區塊結束）會取消請求，已產生的 token 照常扣費。輸出開始之後才發生的錯誤，
-會以有型別的例外從迴圈中引發。
+會以有型別的例外從迴圈中引發；中途斷線則是 `APIConnectionError`，且串流不會重試。
 
 asyncio 的用法相同，改用 `await` 與 `async for`，`text()`、`final_completion()` 與 `async with` 也一樣：
 
@@ -85,7 +86,8 @@ async with AsyncVber() as client:
     async with await client.chat.completions.stream(model=model, messages=messages) as stream:
         async for text in stream.text():
             print(text, end="", flush=True)
-    print(stream.usage.cost)
+    if stream.usage:
+        print(stream.usage.cost)
 ```
 
 ## 報價
@@ -145,6 +147,15 @@ client.tasks.cancel(created.id)
 client.tasks.retrieve(created.id)
 ```
 
+`wait()` 會回傳任何終止狀態的任務（`succeeded`、`failed` 或 `canceled`），只會引發
+`WaitTimeoutError` 或輪詢本身的錯誤：請自行檢查 `status`。只有 `run()` 會引發 `TaskFailedError`。
+
+輪詢若因暫時性原因失敗（連線中斷、逾時、`408`、`429` 或 5xx），等待不會因此結束：SDK 會繼續輪詢，
+直到超過 `max_wait`（引發 `WaitTimeoutError`）；只有連續 5 分鐘沒有任何一次輪詢得到回應時，才會引發最後一次的
+錯誤。停滯的輪詢同樣會在這個時間點中斷，但至少會等 10 秒。任務一旦建立，`run()`
+與 `wait()` 引發的每個錯誤都會在 `task_id` 與訊息中帶有任務的 ID。任務可能仍在執行：請用這個 ID
+再次等待，因為再呼叫一次 `run()` 會建立第二個任務並另外收費。
+
 下載結果時不必把金鑰交給 CDN：
 
 ```python
@@ -154,7 +165,8 @@ data = client.tasks.download(task).content     # or in memory; index= picks anot
 
 下載失敗時，會引發該 HTTP 狀態碼對應的錯誤類別（例如 403 為 `PermissionDeniedError`）。錯誤訊息只列出
 狀態碼與主機，例如 `could not download the file: HTTP 403 from cdn.vber.ai`；儲存服務自身的回應內容不
-會保留。
+會保留。下載途中斷線會引發 `APIConnectionError`，且不會重試。`download_to`（以及 `write_to`）會先寫入
+目標旁的暫存檔，完成後再改名，因此中斷的下載不會留下不完整的檔案，也不會損壞既有的檔案。若目標所在的目錄不允許建立檔案，但目標本身可以寫入，則直接寫入目標，此時中斷的下載會留下不完整的內容。
 
 結果檔案在 `task.expires_at` 到期（預設為 7 天）。
 
@@ -245,6 +257,9 @@ text = client.audio.transcriptions.create(model=model, file=Path("clip.mp3"))
 file = client.files.upload(Path("first-frame.png"))
 client.tasks.run(model="seedance-2-5", input={"prompt": prompt, "image_url": file.url})
 ```
+
+檔案未通過驗證時（例如不是可讀取的圖片、音訊或影片檔），會引發 `FileRejectedError`。它繼承 `VberError`
+而不是 `APIError`，因此需要另外處理。
 
 ## 資源庫
 
@@ -342,7 +357,8 @@ response.output_text
 | `GatewayTimeoutError` | 504 | `timeout` |
 
 `MaxCostExceededError` 繼承 `BillingError`，422 類別繼承 `UnprocessableEntityError`，5xx 類別繼承
-`ServerError`。用戶端這一側的失敗是 `APIConnectionError` 及其子類別 `APITimeoutError`；以上全部都繼承
+`ServerError`。用戶端這一側的失敗是 `APIConnectionError` 及其子類別 `APITimeoutError`、
+`WaitTimeoutError`、`TaskFailedError` 與 `FileRejectedError`（上傳的檔案未通過驗證）；以上全部都繼承
 `VberError`。
 
 `TaskNotCancellableError` 繼承 `ConflictError`，`QueueFullError` 繼承 `RateLimitError`。呼叫本身從不
@@ -385,6 +401,10 @@ except vber.ModelRetiredError as e:
   0）。
 - 每個 POST 都帶有 `Idempotency-Key`（`sdk-<uuid>`），每次重試都相同：API 會重送第一次的結果，而不會
   執行並扣費兩次。傳入你自己的 `idempotency_key=`，就能讓請求跨行程安全地重複送出（鍵保留 24 小時）。
+- `timeout` 也涵蓋讀取回應主體：回應途中斷線或停滯時，會與完全沒有回應時一樣重試。串流與結果下載一旦
+  開始就不會重試。
+- 建立時的 `wait` 若比逾時時間更長，SDK 會自動延長該次呼叫的逾時時間，也會蓋過你自己的 `http_client` 所設的
+  逾時（每次呼叫都會設定自己的逾時）。
 
 ## Webhook
 

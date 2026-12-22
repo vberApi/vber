@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import ai.vber.sdk.errors.ApiException;
 import ai.vber.sdk.errors.ConnectionException;
 import ai.vber.sdk.internal.Errors;
+import ai.vber.sdk.internal.HttpCore;
 import ai.vber.sdk.internal.Json;
 import ai.vber.sdk.internal.Sse;
 import java.io.IOException;
@@ -83,7 +84,7 @@ public class Stream<T> implements Iterable<T>, AutoCloseable {
                     throw e;
                 } catch (IOException e) {
                     finish();
-                    throw new ConnectionException("reading the stream failed: " + e.getMessage(), e);
+                    throw new ConnectionException("reading the stream failed: " + HttpCore.reason(e), e);
                 }
             }
 

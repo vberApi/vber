@@ -391,6 +391,10 @@ class ResourcesTest {
             out.put("output", Map.of("video_url", cdn.url() + "/v.mp4", "thumbnail_url", cdn.url() + "/t.jpg"));
             Task done = Json.MAPPER.convertValue(out, Task.class);
             assertEquals(List.of(cdn.url() + "/v.mp4", cdn.url() + "/t.jpg"), done.outputUrls());
+            // One file under two names is one result.
+            Task twice = Json.MAPPER.convertValue(Map.of("output", Map.of("thumbnail_url", "https://c/f.jpg", "last_frame_url", "https://c/f.jpg",
+                    "image_url", "https://c/1.png", "image_urls", List.of("https://c/1.png", "https://c/2.png"))), Task.class);
+            assertEquals(List.of("https://c/1.png", "https://c/2.png", "https://c/f.jpg"), twice.outputUrls());
             VberClient c = Support.client(api, new ArrayList<>(), b -> b.header("X-Secret", "s"));
             assertEquals(12, c.tasks().downloadTo(done, dir.resolve("o.mp4")));
             assertEquals("ftyp", new String(Files.readAllBytes(dir.resolve("o.mp4")), 4, 4, StandardCharsets.US_ASCII));

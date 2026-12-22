@@ -581,7 +581,7 @@ func TestDownloadsNeverSendTheKey(t *testing.T) {
 		w.WriteHeader(http.StatusFound)
 	})
 	c := newClient(t, api, vber.WithHeader("X-Secret", "s"))
-	task := &vber.Task{ID: "task_1", Status: vber.TaskSucceeded, Output: map[string]any{"thumbnail_url": cdn.URL + "/t.jpg", "video_url": cdn.URL + "/v.mp4"}}
+	task := &vber.Task{ID: "task_1", Status: vber.TaskSucceeded, Output: map[string]any{"thumbnail_url": cdn.URL + "/t.jpg", "last_frame_url": cdn.URL + "/t.jpg", "video_url": cdn.URL + "/v.mp4"}}
 	if urls := task.OutputURLs(); len(urls) != 2 || !strings.HasSuffix(urls[0], "/v.mp4") {
 		t.Fatalf("urls %v", urls)
 	}

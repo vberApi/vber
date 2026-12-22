@@ -2,8 +2,10 @@ package ai.vber.sdk.models;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * A unified asynchronous task. cost() is set once the task is terminal; costEstimate(), the
@@ -75,14 +77,14 @@ public boolean isCancellable() {
     return "queued".equals(status);
 }
 
-/** Every result URL of output: the main artefact first, previews (thumbnail, last frame) last. */
+/** Every result URL of output, each once: the main artefact first, previews (thumbnail, last frame) last. */
 public List<String> outputUrls() {
-    List<String> out = new ArrayList<>();
+    Set<String> out = new LinkedHashSet<>();
     walk(output, out);
-    return Collections.unmodifiableList(out);
+    return Collections.unmodifiableList(new ArrayList<>(out));
 }
 
-private static void walk(Object v, List<String> out) {
+private static void walk(Object v, Set<String> out) {
     if (v instanceof String) {
         String s = (String) v;
         String l = s.toLowerCase(java.util.Locale.ROOT);

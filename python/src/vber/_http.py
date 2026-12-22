@@ -8,20 +8,22 @@ generators that yield :class:`Request` / :class:`Sleep` steps; :func:`drive` and
 from __future__ import annotations
 
 import asyncio
+import itertools
 import os
 import platform
 import random
+import stat
 import time
 import uuid
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any, Dict, Generator, List, Mapping, Optional, Tuple, Type, Union
+from typing import Any, BinaryIO, Dict, Generator, Iterator, List, Mapping, Optional, Tuple, Type, Union
 
 import httpx
 
-from ._errors import _BY_STATUS, APIConnectionError, APIError, APITimeoutError, VberError, make_api_error, parse_retry_after
+from ._errors import _BY_STATUS, APIConnectionError, APIError, APITimeoutError, VberError, make_api_error, parse_retry_after, reason_of
 from ._models import BaseModel, ConcurrencySlots, RateLimit, ResponseMeta
-from ._streaming import AsyncStream, Stream
+from ._streaming import AsyncStream, Stream, connection_lost
 from ._version import __version__
 
 RETRY_STATUS = frozenset({409, 429, 503})
@@ -61,6 +63,12 @@ class Request:
     anonymous: bool = False
     save_to: Optional[Union[str, "os.PathLike[str]"]] = None
     options: Dict[str, Any] = field(default_factory=dict)
+    deadline: Optional[float] = None
+    """Poll of a wait: no attempt starts, or waits longer than ``MIN_ATTEMPT``, past this ``time.monotonic()``."""
+
+
+MIN_ATTEMPT = 10.0
+"""Timeout an attempt keeps even when the deadline is nearer, in seconds."""
 
 
 @dataclass
@@ -70,6 +78,40 @@ class Sleep:
 
 Step = Union[Request, Sleep]
 Op = Generator[Step, Any, Any]
+
+
+@contextmanager
+def replacing(path: Union[str, "os.PathLike[str]"]) -> Iterator[BinaryIO]:
+    """Opens a temporary file beside ``path`` that takes its place once everything is written: a
+    failure leaves no partial file, and an existing one as it was. A writable file in a directory
+    where no file can be created is written in place instead."""
+    exists = os.path.exists(path)
+    if exists and not os.path.isfile(path):
+        with open(path, "wb") as device:  # /dev/stdout, a pipe: there is nothing to replace
+            yield device
+        return
+    target = os.path.realpath(path)  # write through a link
+    part = os.path.join(os.path.dirname(target), f".vber-{uuid.uuid4().hex}.part")
+    try:
+        fh = open(part, "xb")
+    except PermissionError:
+        if not exists:
+            raise
+        # A directory that lets nobody create a file in it, holding a file that can be written:
+        # write that file in place (a transfer cut off then leaves it partial).
+        with open(target, "wb") as direct:
+            yield direct
+        return
+    try:
+        with fh:
+            yield fh
+        if exists:
+            os.chmod(part, stat.S_IMODE(os.stat(target).st_mode))
+        os.replace(part, target)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(part)
+        raise
 
 
 class BinaryResponse:
@@ -82,7 +124,8 @@ class BinaryResponse:
         self.meta = meta
 
     def write_to(self, path: Union[str, "os.PathLike[str]"]) -> int:
-        Path(path).write_bytes(self.content)
+        with replacing(path) as fh:
+            fh.write(self.content)
         return len(self.content)
 
     def __len__(self) -> int:
@@ -253,6 +296,16 @@ def retryable(err: APIError) -> bool:
     return True
 
 
+def transient(err: VberError) -> bool:
+    """Whether polling a task goes on after this error: a lost connection, a timeout, 408, 429
+    (unless its limit is 0) or any 5xx says nothing about the task."""
+    if isinstance(err, APIConnectionError):
+        return True
+    if not isinstance(err, APIError) or err.status is None:
+        return False
+    return err.status == 408 or err.status >= 500 or (err.status == 429 and retryable(err))
+
+
 def retry_delay(attempt: int, err: APIError, cap: float) -> Optional[float]:
     if err.retry_after is not None:
         return None if err.retry_after > cap else err.retry_after
@@ -287,7 +340,31 @@ def _ok(req: Request, resp: httpx.Response) -> bool:
 
 def _timeout(cfg: Config, req: Request) -> httpx.Timeout:
     t = req.options.get("timeout")
-    return httpx.Timeout(cfg.timeout if t is None else t)
+    t = cfg.timeout if t is None else t
+    if req.deadline is not None:
+        left = max(MIN_ATTEMPT, req.deadline - time.monotonic())
+        t = left if t is None else min(t, left)
+    return httpx.Timeout(t)
+
+
+def _streamed(req: Request) -> bool:
+    """Whether the body is read after the attempt: a stream or a result download, never retried once begun."""
+    return req.kind == "stream" or req.save_to is not None or (req.external and req.kind == "binary")
+
+
+def _again(cfg: Config, req: Request, attempt: int, delay: float) -> bool:
+    """Whether another attempt follows after ``delay``."""
+    retries = req.options.get("max_retries")
+    if attempt >= (cfg.max_retries if retries is None else retries):
+        return False
+    return req.deadline is None or time.monotonic() + delay < req.deadline
+
+
+def _error_delay(cfg: Config, req: Request, attempt: int, err: APIError) -> Optional[float]:
+    """How long to wait before retrying after an API error; ``None`` when it is not retried."""
+    if req.external:
+        return backoff(attempt) if err.status is not None and err.status >= 500 else None
+    return retry_delay(attempt, err, cfg.max_retry_delay) if retryable(err) else None
 
 
 class SyncTransport:
@@ -298,13 +375,10 @@ class SyncTransport:
 
     def execute(self, req: Request) -> Any:
         url, headers, key = build(self.cfg, req)
-        retries = req.options.get("max_retries")
-        retries = self.cfg.max_retries if retries is None else retries
-        for attempt in range(retries + 1):
-            last = attempt >= retries
+        stream = _streamed(req)
+        for attempt in itertools.count():
             try:
                 hreq = self.http.build_request(req.method, url, headers=headers, timeout=_timeout(self.cfg, req), **_params(req), **body_of(req))
-                stream = req.kind == "stream" or req.save_to is not None
                 resp = self.http.send(hreq, stream=stream, follow_redirects=False)
                 hops = 0
                 while req.external and resp.is_redirect:
@@ -314,40 +388,46 @@ class SyncTransport:
                         raise nxt
                     resp = self.http.send(nxt, stream=stream, follow_redirects=False)
                     hops += 1
-            except httpx.TimeoutException as e:
-                if not last:
-                    time.sleep(backoff(attempt))
-                    continue
-                raise APITimeoutError(f"no response within the timeout ({e})") from e
+                ok = _ok(req, resp)
+                if not ok:
+                    try:
+                        resp.read()
+                    finally:
+                        resp.close()
             except httpx.TransportError as e:
-                if not last:
-                    time.sleep(backoff(attempt))
+                delay = backoff(attempt)
+                if _again(self.cfg, req, attempt, delay):
+                    time.sleep(delay)
                     continue
-                raise APIConnectionError(f"connection to {httpx.URL(url).host} failed: {e}") from e
+                if isinstance(e, httpx.TimeoutException):
+                    raise APITimeoutError(f"no response within the timeout ({reason_of(e)})") from e
+                raise APIConnectionError(f"connection to {httpx.URL(url).host} failed: {reason_of(e)}") from e
             meta = meta_of(resp, key)
-            if not _ok(req, resp):
-                resp.read()
-                resp.close()
+            if not ok:
                 err = _error(self.cfg, req, resp)
-                if not last and ((req.external and resp.status_code >= 500) or (not req.external and retryable(err))):
-                    delay = backoff(attempt) if req.external else retry_delay(attempt, err, self.cfg.max_retry_delay)
-                    if delay is not None:
-                        time.sleep(delay)
-                        continue
+                wait = _error_delay(self.cfg, req, attempt, err)
+                if wait is not None and _again(self.cfg, req, attempt, wait):
+                    time.sleep(wait)
+                    continue
                 raise err
             if req.kind == "stream":
                 wrapper = req.stream_wrapper or Stream
                 return wrapper(resp, req.stream_cls, meta)
-            if req.save_to is not None:
-                written = 0
+            if stream:
                 try:
-                    with open(req.save_to, "wb") as fh:
-                        for chunk in resp.iter_bytes():
-                            fh.write(chunk)
-                            written += len(chunk)
+                    if req.save_to is None:
+                        resp.read()
+                    else:
+                        written = 0
+                        with replacing(req.save_to) as fh:
+                            for chunk in resp.iter_bytes():
+                                fh.write(chunk)
+                                written += len(chunk)
+                        return written
+                except httpx.TransportError as e:
+                    raise connection_lost(e) from e
                 finally:
                     resp.close()
-                return written
             return decode(req, resp, meta)
         raise VberError("unreachable")  # pragma: no cover
 
@@ -364,13 +444,10 @@ class AsyncTransport:
 
     async def execute(self, req: Request) -> Any:
         url, headers, key = build(self.cfg, req)
-        retries = req.options.get("max_retries")
-        retries = self.cfg.max_retries if retries is None else retries
-        for attempt in range(retries + 1):
-            last = attempt >= retries
+        stream = _streamed(req)
+        for attempt in itertools.count():
             try:
                 hreq = self.http.build_request(req.method, url, headers=headers, timeout=_timeout(self.cfg, req), **_params(req), **body_of(req))
-                stream = req.kind == "stream" or req.save_to is not None
                 resp = await self.http.send(hreq, stream=stream, follow_redirects=False)
                 hops = 0
                 while req.external and resp.is_redirect:
@@ -380,40 +457,46 @@ class AsyncTransport:
                         raise nxt
                     resp = await self.http.send(nxt, stream=stream, follow_redirects=False)
                     hops += 1
-            except httpx.TimeoutException as e:
-                if not last:
-                    await asyncio.sleep(backoff(attempt))
-                    continue
-                raise APITimeoutError(f"no response within the timeout ({e})") from e
+                ok = _ok(req, resp)
+                if not ok:
+                    try:
+                        await resp.aread()
+                    finally:
+                        await resp.aclose()
             except httpx.TransportError as e:
-                if not last:
-                    await asyncio.sleep(backoff(attempt))
+                delay = backoff(attempt)
+                if _again(self.cfg, req, attempt, delay):
+                    await asyncio.sleep(delay)
                     continue
-                raise APIConnectionError(f"connection to {httpx.URL(url).host} failed: {e}") from e
+                if isinstance(e, httpx.TimeoutException):
+                    raise APITimeoutError(f"no response within the timeout ({reason_of(e)})") from e
+                raise APIConnectionError(f"connection to {httpx.URL(url).host} failed: {reason_of(e)}") from e
             meta = meta_of(resp, key)
-            if not _ok(req, resp):
-                await resp.aread()
-                await resp.aclose()
+            if not ok:
                 err = _error(self.cfg, req, resp)
-                if not last and ((req.external and resp.status_code >= 500) or (not req.external and retryable(err))):
-                    delay = backoff(attempt) if req.external else retry_delay(attempt, err, self.cfg.max_retry_delay)
-                    if delay is not None:
-                        await asyncio.sleep(delay)
-                        continue
+                wait = _error_delay(self.cfg, req, attempt, err)
+                if wait is not None and _again(self.cfg, req, attempt, wait):
+                    await asyncio.sleep(wait)
+                    continue
                 raise err
             if req.kind == "stream":
                 wrapper = req.stream_wrapper or AsyncStream
                 return wrapper(resp, req.stream_cls, meta)
-            if req.save_to is not None:
-                written = 0
+            if stream:
                 try:
-                    with open(req.save_to, "wb") as fh:
-                        async for chunk in resp.aiter_bytes():
-                            fh.write(chunk)
-                            written += len(chunk)
+                    if req.save_to is None:
+                        await resp.aread()
+                    else:
+                        written = 0
+                        with replacing(req.save_to) as fh:
+                            async for chunk in resp.aiter_bytes():
+                                fh.write(chunk)
+                                written += len(chunk)
+                        return written
+                except httpx.TransportError as e:
+                    raise connection_lost(e) from e
                 finally:
                     await resp.aclose()
-                return written
             return decode(req, resp, meta)
         raise VberError("unreachable")  # pragma: no cover
 

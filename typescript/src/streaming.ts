@@ -1,3 +1,4 @@
+import { guardBody } from './core/body.js';
 import { APIError, makeAPIError } from './errors.js';
 import type { ChatCompletion, ChatCompletionChunk, ChatToolCall, ChatUsage, ResponseMeta } from './types.js';
 
@@ -65,7 +66,8 @@ export async function* parseSSE(body: ReadableStream<Uint8Array>): AsyncGenerato
 /**
  * A streamed response: iterate it with `for await`. Each item is one parsed JSON event. An error
  * event (`{"error": {...}}` or an Anthropic `event: error`) is thrown as the matching typed
- * `APIError`; the tokens produced until then are still charged, as the platform documents.
+ * `APIError`; the tokens produced until then are still charged, as the platform documents. A
+ * connection lost mid-way is thrown as `APIConnectionError` and is not retried.
  */
 export class Stream<T> implements AsyncIterable<T> {
   private consumed = false;
@@ -84,7 +86,7 @@ export class Stream<T> implements AsyncIterable<T> {
     if (!body) return;
     let finished = false;
     try {
-      for await (const sse of parseSSE(body)) {
+      for await (const sse of parseSSE(guardBody(body, this.controller.signal))) {
         if (sse.data === '[DONE]') {
           finished = true;
           return;

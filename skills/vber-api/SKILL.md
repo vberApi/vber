@@ -52,12 +52,15 @@ Reference: `/llms-full.txt` on the vber.ai site (the whole API in plain text) an
    Never retry `409 task_not_cancellable`, nor a `429 concurrency_limit_exceeded` whose
    `details.limit` is `0` (the model is not available to the account, or the API key's own
    concurrency limit is 0).
-   Everything else is a final answer for that key: never retry `402` until the user tops up or raises
-   the limit, never retry `422 content_rejected`, and treat `500`, `502` and `504` as failures to
-   report — running again is a new paid request with a new key. Read `X-Cost` (or a stream's
-   `usage.cost`) to tell the user what the failure cost: `500` and `504` charge nothing, and a `502`
-   charges nothing unless a stream had already delivered output, which is then charged and the key
-   replays the same `502` (with `X-Cost`) for 24 hours.
+   `500`, `502` and `504` may succeed on a retry: when nothing was charged (no `X-Cost`, or
+   `0.0000`), retry once or twice with the **same** key — the request runs again, and one that did go
+   through is not run twice — then report it. The one charged failure is a stream that broke after
+   delivering output: its `502` (with `X-Cost`, or the stream's `usage.cost`) is final for its key, and
+   running again is a new paid request with a new key, so ask first.
+   Never retry `402` until the user tops up or raises the limit, nor `422 content_rejected`.
+6. A task that exists keeps running and is charged even when your code loses sight of it. Store its
+   `id` as soon as it is created; when a status poll fails (`5xx`, timeout, lost connection), poll that
+   `id` again. Never create the task a second time because a poll failed.
 
 ## Tasks
 
@@ -135,10 +138,10 @@ curl https://api.vber.ai/v1/files -H "Authorization: Bearer $VBER_API_KEY" -H "C
 | 422 | `invalid_request_error` | `input_unprocessable` | The input media cannot be used: supply another file. |
 | 429 | `rate_limit_error` | `concurrency_limit_exceeded`, `rate_limit_exceeded`, `rejection_rate_exceeded` | Wait for `Retry-After`, then retry with the same key; for `rejection_rate_exceeded`, first stop sending what was rejected. `concurrency_limit_exceeded` with `details.limit` `0`: the model is not available to the account, or the API key's own concurrency limit is 0 — stop. |
 | 429 | `rate_limit_error` | `queue_full`, `queue_timeout` | `queue_full`: the pool's task queue is full, nothing was created or charged — wait for `Retry-After` (or cancel queued tasks), then retry with the same key. `queue_timeout` is only a failed task's `error.code`: it never started and was not charged. |
-| 500 | `api_error` | `internal_error` | Report it with `request_id`. |
-| 502 | `api_error` | `generation_failed` | The generation failed; report it with what it cost: `X-Cost`, a stream's `usage.cost` or the task's `cost` (`0.0000` or absent: nothing). A charged one (a stream that failed after delivering output) replays under its key; a new attempt needs a new key. |
+| 500 | `api_error` | `internal_error` | Nothing was charged. Retry once or twice with the same key, then report it with `request_id`. |
+| 502 | `api_error` | `generation_failed` | The generation failed; read what it cost: `X-Cost`, a stream's `usage.cost` or the task's `cost` (`0.0000` or absent: nothing). Uncharged: retry once or twice with the same key, then report it. A charged one (a stream that failed after delivering output) replays under its key, and a failed task is final: a new attempt needs a new key. |
 | 503 | `api_error` | `service_unavailable` | Wait for `Retry-After`, then retry with the same key. |
-| 504 | `api_error` | `timeout` | Timed out; nothing was charged. Report it. |
+| 504 | `api_error` | `timeout` | Timed out; nothing was charged. Retry once or twice with the same key, then report it. |
 
 ## Do not
 

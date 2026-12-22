@@ -2438,7 +2438,6 @@
      "items": {
       "type": "string"
      },
-     "maxItems": 4,
      "type": "array"
     },
     "stream": {
@@ -4599,7 +4598,7 @@
        "type": "null"
       }
      ],
-     "description": "The conservative estimate the task was quoted (`dry_run`'s `cost_estimate`), sized from its input; not a cap, since `cost` follows the actual usage. Kept once the task is terminal, so the charge can be compared with it; `null` once a sandbox task ends (it holds nothing) and on tasks that ended before the estimate was kept."
+     "description": "The conservative estimate the task was quoted (`dry_run`'s `cost_estimate`), sized from its input; not a cap, since `cost` follows the actual usage. Kept once the task is terminal, so the charge can be compared with it; `null` on tasks that ended before the estimate was kept."
     },
     "created_at": {
      "description": "Creation time. Unix time in seconds.",
@@ -4667,7 +4666,7 @@
     },
     "output": {
      "additionalProperties": true,
-     "description": "Result once `status` is `succeeded`, shaped by the model `output_schema`. Typical fields: `video_url`, `thumbnail_url`, `image_urls`, `audio_url`. All URLs point to the platform CDN. Once the result files are gone (`output_expired`), the URL fields are left out (`null` when nothing else remains); text fields stay.",
+     "description": "Result once `status` is `succeeded`, shaped by the model `output_schema`. Typical fields: `video_url`, `thumbnail_url`, `image_urls`, `audio_url`, and `last_frame_url`, `image_url`, `width` and `height` where the schema lists them (one file can then have two names, such as `thumbnail_url` and `last_frame_url`). All URLs point to the platform CDN. Once the result files are gone (`output_expired`), the URL fields are left out (`null` when nothing else remains); text fields stay.",
      "examples": [
       {
        "thumbnail_url": "https://cdn.vber.ai/r/2f6c…/thumb.jpg",
@@ -5122,7 +5121,7 @@
        "type": "null"
       }
      ],
-     "description": "The conservative estimate the task was quoted (`dry_run`'s `cost_estimate`), sized from its input; not a cap, since `cost` follows the actual usage. Kept once the task is terminal, so the charge can be compared with it; `null` once a sandbox task ends (it holds nothing) and on tasks that ended before the estimate was kept."
+     "description": "The conservative estimate the task was quoted (`dry_run`'s `cost_estimate`), sized from its input; not a cap, since `cost` follows the actual usage. Kept once the task is terminal, so the charge can be compared with it; `null` on tasks that ended before the estimate was kept."
     },
     "created_at": {
      "description": "Creation time. Unix time in seconds.",
@@ -5410,7 +5409,7 @@
   },
   "VideoGenerationRequest": {
    "additionalProperties": true,
-   "description": "A `TaskCreateRequest`, or a flat body whose members other than `model`, `webhook_url`, `metadata`, `user` and `dry_run` are the model input.",
+   "description": "A `TaskCreateRequest`, or a flat body whose members other than `model`, `webhook_url`, `metadata`, `user`, `max_cost` and `dry_run` are the model input; `stream` and `stream_options` are accepted and ignored.",
    "examples": [
     {
      "duration": 5,

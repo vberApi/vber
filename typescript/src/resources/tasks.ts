@@ -1,8 +1,9 @@
 import type { BinaryResponse } from '../binary.js';
+import { withTaskId } from '../core/annotate.js';
 import { downloadURL } from '../core/download.js';
-import { attachMeta, type RequestOptions } from '../core/http.js';
+import { attachMeta, isTransient, type RequestOptions } from '../core/http.js';
 import { sleep } from '../core/runtime.js';
-import { TaskFailedError, VberError, WaitTimeoutError } from '../errors.js';
+import { APIError, TaskFailedError, VberError, WaitTimeoutError } from '../errors.js';
 import { Page } from '../pagination.js';
 import type { NoDryRun, Quote, Task, TaskCreateRequest, TaskList, TaskStatus, Without, WithMeta } from '../types.js';
 import { APIResource, enc, preferWait } from './core.js';
@@ -36,6 +37,12 @@ export interface WaitOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * How a wait outlives failed polls (ms): it ends when no poll was answered for `giveUpAfter`, and
+ * pauses at most `maxDelay` after a failed one. Not an option; an object so the tests can shorten it.
+ */
+export const polling = { giveUpAfter: 300_000, maxDelay: 30_000 };
+
 const TERMINAL: ReadonlySet<TaskStatus> = new Set(['succeeded', 'failed', 'canceled']);
 
 /** `succeeded`, `failed` and `canceled` are terminal. */
@@ -60,7 +67,7 @@ export function outputUrls(task: Pick<Task, 'output'>): string[] {
   const out: string[] = [];
   const walk = (v: unknown) => {
     if (typeof v === 'string') {
-      if (/^https?:\/\//i.test(v)) out.push(v);
+      if (/^https?:\/\//i.test(v) && !out.includes(v)) out.push(v);
     } else if (Array.isArray(v)) v.forEach(walk);
     else if (v && typeof v === 'object') Object.keys(v).sort(urlKeyOrder).forEach((k) => walk((v as Record<string, unknown>)[k]));
   };
@@ -119,22 +126,46 @@ export class Tasks extends APIResource {
    * Polls until the task is terminal (any of `succeeded`, `failed`, `canceled`) and returns it. A
    * `queued` task is waited for like a running one; `onUpdate` sees its `queue_position`. After
    * `maxWait` it throws `WaitTimeoutError` and the task carries on (cancel it if it is no longer
-   * wanted: free while queued).
+   * wanted: free while queued). A poll that fails for a passing reason (connection, timeout, 408,
+   * 429, 5xx) does not end the wait unless none was answered for 5 minutes. Every error thrown here
+   * carries the task's ID in `taskId`.
    */
   async wait(task: string | Task, opts: WaitOptions & RequestOptions = {}): Promise<WithMeta<Task>> {
-    const deadline = Date.now() + (opts.maxWait ?? 600_000);
+    let answered = Date.now();
+    const deadline = answered + (opts.maxWait ?? 600_000);
     let interval = Math.max(100, opts.pollInterval ?? 1000);
     const max = Math.max(interval, opts.maxPollInterval ?? 10_000);
     const { maxWait: _w, pollInterval: _p, maxPollInterval: _m, onUpdate, idempotencyKey: _k, ...reqOpts } = opts;
-    let current: WithMeta<Task> =
-      typeof task === 'string' ? await this.retrieve(task, reqOpts) : (task as WithMeta<Task>);
-    onUpdate?.(current);
-    while (!isTerminal(current)) {
-      const left = deadline - Date.now();
-      if (left <= 0) throw new WaitTimeoutError(current);
-      await sleep(Math.min(interval, left), opts.signal);
-      interval = Math.min(max, Math.round(interval * 1.5));
-      current = await this.retrieve(current.id, reqOpts);
+    const id = typeof task === 'string' ? task : task.id;
+    let current = typeof task === 'string' ? undefined : (task as WithMeta<Task>);
+    let failure: VberError | undefined;
+    if (current) onUpdate?.(current);
+    while (!current || !isTerminal(current)) {
+      const giveUp = answered + polling.giveUpAfter;
+      if (current || failure) {
+        const now = Date.now();
+        if (now >= deadline) throw new WaitTimeoutError(current ?? ({ id } as Task), failure && { cause: failure });
+        let pause = interval;
+        if (failure) {
+          const retryAfter = failure instanceof APIError ? (failure.retryAfter ?? 0) * 1000 : 0;
+          pause = Math.max(0, Math.min(Math.max(interval, retryAfter), polling.maxDelay, giveUp - now));
+        }
+        await sleep(Math.min(pause, deadline - now), opts.signal);
+        interval = Math.min(max, Math.round(interval * 1.5));
+      }
+      try {
+        current = await this.http.json<Task>(
+          { method: 'GET', path: `/v1/tasks/${enc(id)}`, deadline: Math.min(deadline, giveUp) },
+          reqOpts,
+        );
+      } catch (err) {
+        if (opts.signal?.aborted || !(err instanceof VberError)) throw err;
+        failure = withTaskId(err, id);
+        if (!isTransient(failure) || (giveUp <= deadline && Date.now() >= giveUp)) throw failure;
+        continue;
+      }
+      answered = Date.now();
+      failure = undefined;
       onUpdate?.(current);
     }
     return current;
@@ -145,7 +176,8 @@ export class Tasks extends APIResource {
    * finish within a minute), then polling (`onUpdate` sees each state, a queued one with its
    * `queue_position`). Resolves only with a `succeeded` task; throws `TaskFailedError` for
    * `failed` / `canceled` (`code: "queue_timeout"` when it never started: not charged) and
-   * `WaitTimeoutError` after `maxWait` ms, leaving the task running or queued.
+   * `WaitTimeoutError` after `maxWait` ms, leaving the task running or queued. Once the task
+   * exists, every error carries its ID in `taskId`: wait for that task again, do not run a new one.
    */
   async run(params: TaskCreateParams, opts: WaitOptions & RequestOptions = {}): Promise<WithMeta<Task>> {
     const maxWait = opts.maxWait ?? 600_000;

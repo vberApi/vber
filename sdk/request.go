@@ -85,10 +85,26 @@ func retryable(e *APIError) bool {
 		return false
 	case e.Status == http.StatusConflict:
 		return e.Code == "" || e.Code == "request_in_progress"
-	case e.Code == "concurrency_limit_exceeded" && e.Details != nil && e.Details.Limit == 0:
+	}
+	return !limitIsZero(e)
+}
+
+func limitIsZero(e *APIError) bool {
+	return e.Code == "concurrency_limit_exceeded" && e.Details != nil && e.Details.Limit == 0
+}
+
+// transient: a failed poll that says nothing about the task, so waiting for it goes on.
+func transient(err error) bool {
+	var conn *ConnectionError
+	if errors.As(err, &conn) {
+		return true
+	}
+	var e *APIError
+	if !errors.As(err, &e) {
 		return false
 	}
-	return true
+	return e.Status == http.StatusRequestTimeout || e.Status >= 500 ||
+		e.Status == http.StatusTooManyRequests && !limitIsZero(e)
 }
 
 func userAgent() string {
@@ -103,6 +119,10 @@ func newIdempotencyKey() string {
 	h := hex.EncodeToString(b)
 	return "sdk-" + h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
 }
+
+// callerWait is the longest Prefer: wait (seconds) sent through a RoundTripper of the caller's,
+// whose own timeouts the SDK can neither see nor raise.
+const callerWait = 20
 
 func backoff(attempt int) time.Duration {
 	base := math.Min(0.5*math.Pow(2, float64(attempt)), 8)
@@ -135,8 +155,28 @@ func (c *Client) do(ctx context.Context, cl call, opts []RequestOption) (*http.R
 	if o.timeout > 0 {
 		timeout = o.timeout
 	}
+	hc := *c.cfg.httpClient
 	if o.wait > 0 {
-		timeout = max(timeout, time.Duration(o.wait+15)*time.Second)
+		// The attempt must outlast the server-side wait, or a created task is reported as a timeout.
+		rt := hc.Transport
+		if rt == nil {
+			rt = http.DefaultTransport
+		}
+		if tr, ok := rt.(*http.Transport); ok {
+			if tr != nil && tr.ResponseHeaderTimeout > 0 {
+				// That limit cannot be raised for one call: wait less than it, or not at all.
+				o.wait = max(0, min(o.wait, int((tr.ResponseHeaderTimeout-15*time.Second)/time.Second)))
+			}
+		} else {
+			// A RoundTripper of the caller (a wrapper, a proxy) may carry a timeout of its own that
+			// cannot be seen or raised: ask for a wait short enough for any sensible one.
+			o.wait = min(o.wait, callerWait)
+		}
+		outlast := time.Duration(o.wait+15) * time.Second
+		timeout = max(timeout, outlast)
+		if hc.Timeout > 0 {
+			hc.Timeout = max(hc.Timeout, outlast)
+		}
 	}
 
 	target := cl.path
@@ -188,7 +228,6 @@ func (c *Client) do(ctx context.Context, cl call, opts []RequestOption) (*http.R
 		header.Set("Content-Type", "application/json")
 	}
 
-	hc := *c.cfg.httpClient
 	if cl.external {
 		hc.CheckRedirect = transferRedirects(hc.CheckRedirect)
 	} else {
@@ -197,10 +236,13 @@ func (c *Client) do(ctx context.Context, cl call, opts []RequestOption) (*http.R
 
 	for attempt := 0; ; attempt++ {
 		last := attempt >= retries
-		actx, cancel := context.WithCancel(ctx)
-		var timer *time.Timer
-		if !cl.stream {
-			timer = time.AfterFunc(timeout, cancel)
+		// A buffered attempt is bounded, reading its body included; a stream lives as long as ctx.
+		var actx context.Context
+		var cancel context.CancelFunc
+		if cl.stream {
+			actx, cancel = context.WithCancel(ctx)
+		} else {
+			actx, cancel = context.WithTimeout(ctx, timeout)
 		}
 		req, err := http.NewRequestWithContext(actx, cl.method, target, bytes.NewReader(payload))
 		if err != nil {
@@ -217,7 +259,6 @@ func (c *Client) do(ctx context.Context, cl call, opts []RequestOption) (*http.R
 			resp.Request = req
 		}
 		if err != nil {
-			stopped := timer != nil && !timer.Stop()
 			cancel()
 			if ctx.Err() != nil {
 				return nil, nil, ResponseMeta{}, nil, ctx.Err()
@@ -228,7 +269,7 @@ func (c *Client) do(ctx context.Context, cl call, opts []RequestOption) (*http.R
 				// signature included.
 				return nil, nil, ResponseMeta{}, nil, refused
 			}
-			cerr := &ConnectionError{Timeout: stopped || isTimeout(err), Err: err}
+			cerr := &ConnectionError{Timeout: isTimeout(err), Err: hostOnly(err)}
 			if !last {
 				if e := sleepCtx(ctx, backoff(attempt)); e != nil {
 					return nil, nil, ResponseMeta{}, nil, e
@@ -242,17 +283,25 @@ func (c *Client) do(ctx context.Context, cl call, opts []RequestOption) (*http.R
 		if ok && cl.stream {
 			return resp, nil, meta, cancel, nil
 		}
+		var stalled *time.Timer
+		if cl.stream { // refused: what is left to read is an ordinary error body
+			stalled = time.AfterFunc(timeout, cancel)
+		}
 		body, rerr := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
-		stopped := timer != nil && !timer.Stop()
+		if stalled != nil && !stalled.Stop() && rerr != nil {
+			rerr = context.DeadlineExceeded
+		}
 		cancel()
 		if rerr != nil {
 			if ctx.Err() != nil {
 				return nil, nil, ResponseMeta{}, nil, ctx.Err()
 			}
-			cerr := &ConnectionError{Timeout: stopped, Err: rerr}
-			if !last && !ok {
-				_ = sleepCtx(ctx, backoff(attempt))
+			cerr := &ConnectionError{Timeout: isTimeout(rerr), Err: rerr}
+			if !last {
+				if e := sleepCtx(ctx, backoff(attempt)); e != nil {
+					return nil, nil, ResponseMeta{}, nil, e
+				}
 				continue
 			}
 			return nil, nil, ResponseMeta{}, nil, cerr
@@ -290,6 +339,20 @@ func (c *Client) do(ctx context.Context, cl call, opts []RequestOption) (*http.R
 		}
 		return nil, nil, ResponseMeta{}, nil, apiErr
 	}
+}
+
+// hostOnly keeps the *url.Error of a failed request but names only its scheme and host: the URL
+// of a result file or a pre-signed upload carries its signature in the query.
+func hostOnly(err error) error {
+	ue, ok := err.(*url.Error)
+	if !ok {
+		return err
+	}
+	shown := ""
+	if u, perr := url.Parse(ue.URL); perr == nil {
+		shown = u.Scheme + "://" + u.Host
+	}
+	return &url.Error{Op: ue.Op, URL: shown, Err: ue.Err}
 }
 
 func isTimeout(err error) bool {

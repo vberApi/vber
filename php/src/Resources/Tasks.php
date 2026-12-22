@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Vber\Resources;
 
 use Vber\BinaryResponse;
+use Vber\Core\Transport;
+use Vber\Exception\ApiException;
 use Vber\Exception\TaskFailedException;
 use Vber\Exception\VberException;
 use Vber\Exception\WaitTimeoutException;
@@ -16,6 +18,16 @@ use Vber\Page;
 /** Unified asynchronous tasks (video and long-running image or audio models). */
 final class Tasks extends Resource
 {
+    /** The longest pause, in seconds, after a poll that failed. */
+    private const MAX_ERROR_DELAY = 30.0;
+
+    /**
+     * How long polling goes on without a good answer, in seconds.
+     *
+     * @internal changed by tests only
+     */
+    public float $pollGrace = 300.0;
+
     /**
      * Creates a task. It starts at once when its concurrency pool has a free slot; otherwise it is
      * accepted as queued with a queue_position and starts in order. A full queue throws
@@ -81,7 +93,9 @@ final class Tasks extends Resource
      * Polls until the task is terminal (succeeded, failed or canceled) and returns it. A queued task
      * is waited for like a running one; on_update is called with every state seen (show its
      * queue_position). After max_wait it throws WaitTimeoutException and the task carries on (cancel
-     * it if it is no longer wanted: free while queued).
+     * it if it is no longer wanted: free while queued). A poll that fails transiently does not end
+     * the wait; after 5 minutes without an answer its exception is thrown. Every exception carries
+     * the task's id in taskId.
      *
      * @param array{max_wait?: float, poll_interval?: float, max_poll_interval?: float, on_update?: callable(Task): mixed} $wait seconds (600, 1, 10)
      * @param array<string, mixed> $options
@@ -89,14 +103,15 @@ final class Tasks extends Resource
     public function wait(string|Task $task, array $wait = [], array $options = []): Task
     {
         $deadline = microtime(true) + (float) ($wait['max_wait'] ?? 600);
-        return $this->poll(is_string($task) ? $this->retrieve($task, $options) : $task, $wait, $deadline, $options);
+        return $this->poll($task, $wait, $deadline, $options);
     }
 
     /**
      * Creates the task and returns it once succeeded (Prefer: wait, then polling; on_update sees
      * every state, a queued one with its queue_position). Throws TaskFailedException for failed /
      * canceled (errorCode queue_timeout when it never started: not charged) and
-     * WaitTimeoutException after max_wait, leaving the task running or queued.
+     * WaitTimeoutException after max_wait, leaving the task running or queued. Once the task exists,
+     * every exception carries its id in taskId: wait($e->taskId) resumes without paying twice.
      *
      * @param array<string, mixed> $params
      * @param array{max_wait?: float, poll_interval?: float, max_poll_interval?: float, on_update?: callable(Task): mixed} $wait
@@ -116,31 +131,57 @@ final class Tasks extends Resource
     }
 
     /**
+     * Polls $task, or the task with that id. A poll that fails transiently does not end the wait
+     * until pollGrace seconds have passed without a good answer; every exception names the task. A
+     * poll that stalls is cut where the wait ends, but gets at least a thirtieth of pollGrace (10 s).
+     *
      * @param array{max_wait?: float, poll_interval?: float, max_poll_interval?: float, on_update?: callable(Task): mixed} $wait
      * @param array<string, mixed> $options
      */
-    private function poll(Task $task, array $wait, float $deadline, array $options): Task
+    private function poll(string|Task $task, array $wait, float $deadline, array $options): Task
     {
         $interval = max(0.05, (float) ($wait['poll_interval'] ?? 1));
         $max = max($interval, (float) ($wait['max_poll_interval'] ?? 10));
         $onUpdate = $wait['on_update'] ?? null;
         unset($options['wait']);
-        if ($onUpdate !== null) {
-            $onUpdate($task);
+        $id = is_string($task) ? $task : $task->id;
+        $state = is_string($task) ? null : $task;
+        $error = null;
+        $answered = microtime(true);
+        if ($state !== null && $onUpdate !== null) {
+            $onUpdate($state);
         }
-        while (!$task->isTerminal()) {
-            $left = $deadline - microtime(true);
-            if ($left <= 0) {
-                throw new WaitTimeoutException($task);
+        while ($state === null || !$state->isTerminal()) {
+            if ($state !== null || $error !== null) {
+                $left = $deadline - microtime(true);
+                if ($left <= 0) {
+                    throw new WaitTimeoutException($state ?? Task::from(['id' => $id]));
+                }
+                $delay = $interval;
+                if ($error !== null) {
+                    $asked = $error instanceof ApiException ? (float) $error->retryAfter : 0.0;
+                    $delay = min(max($interval, $asked), self::MAX_ERROR_DELAY, max(0.0, $answered + $this->pollGrace - microtime(true)));
+                }
+                $this->t->sleep(min($delay, $left));
+                $interval = min($max, $interval * 1.5);
             }
-            $this->t->sleep(min($interval, $left));
-            $interval = min($max, $interval * 1.5);
-            $task = $this->retrieve($task->id, $options);
+            try {
+                $until = max(min($deadline, $answered + $this->pollGrace), microtime(true) + $this->pollGrace / 30);
+                $state = $this->t->object(Task::class, ['method' => 'GET', 'path' => '/v1/tasks/' . self::id($id), 'options' => $options, 'until' => $until]);
+            } catch (VberException $e) {
+                $error = $e->forTask($id);
+                if (!Transport::transient($e) || microtime(true) - $answered >= $this->pollGrace) {
+                    throw $error;
+                }
+                continue;
+            }
+            $error = null;
+            $answered = microtime(true);
             if ($onUpdate !== null) {
-                $onUpdate($task);
+                $onUpdate($state);
             }
         }
-        return $task;
+        return $state;
     }
 
     /**

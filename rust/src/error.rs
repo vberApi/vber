@@ -198,6 +198,8 @@ pub struct ApiError {
     /// Set for `concurrency_limit_exceeded`, `queue_full`, `spend_limit_exceeded` and
     /// `model_retired`.
     pub details: Option<ErrorDetails>,
+    /// The task `Tasks::wait` or `Tasks::run` was waiting for; `None` on every other error.
+    pub task_id: Option<String>,
     /// The response headers.
     pub headers: HeaderMap,
     /// The raw response body.
@@ -269,6 +271,7 @@ impl ApiError {
             request_id,
             retry_after,
             details: e.details,
+            task_id: None,
             headers,
             body,
             kind,
@@ -285,6 +288,7 @@ impl ApiError {
             request_id: None,
             retry_after: None,
             details: None,
+            task_id: None,
             headers: HeaderMap::new(),
             body: Bytes::new(),
             kind,
@@ -294,6 +298,12 @@ impl ApiError {
     /// The most specific class of the error.
     pub fn kind(&self) -> ErrorKind {
         self.kind
+    }
+
+    /// The model is not available to the account, or the key's own limit is 0: waiting cannot help.
+    pub(crate) fn limit_is_zero(&self) -> bool {
+        self.code == "concurrency_limit_exceeded"
+            && self.details.as_ref().is_some_and(|d| d.limit == 0)
     }
 
     /// Whether the error is of `class` or a class below it.
@@ -315,7 +325,14 @@ impl fmt::Display for ApiError {
         if let Some(id) = &self.request_id {
             write!(f, " (request {id})")?;
         }
-        Ok(())
+        write_task(f, &self.task_id)
+    }
+}
+
+fn write_task(f: &mut fmt::Formatter<'_>, id: &Option<String>) -> fmt::Result {
+    match id {
+        Some(id) => write!(f, " (task {id})"),
+        None => Ok(()),
     }
 }
 
@@ -327,16 +344,19 @@ impl std::error::Error for ApiError {}
 pub enum Error {
     /// The API answered with an error (or a stream ended with an error event).
     Api(Box<ApiError>),
-    /// The request produced no response (DNS, TLS, reset) or timed out.
+    /// The request produced no complete response (DNS, TLS, reset, a body cut off) or timed out.
+    #[non_exhaustive]
     Connection {
         /// The attempt ran out of time.
         timeout: bool,
         /// The transport error, when there is one.
         source: Option<reqwest::Error>,
+        /// The task `Tasks::wait` or `Tasks::run` was waiting for; `None` on every other error.
+        task_id: Option<String>,
     },
     /// `Tasks::wait` / `Tasks::run` gave up before the task was terminal. The task carries on
     /// (running, or waiting in its queue); this is the last state seen. A queued task can still be
-    /// canceled free of charge.
+    /// canceled free of charge. When no poll was answered at all, only the task's `id` is set.
     WaitTimeout(Box<Task>),
     /// `Tasks::run` ended failed or canceled; any charge is on the task's `cost`. Its error code
     /// is `queue_timeout` for a task that never started (not charged).
@@ -346,11 +366,14 @@ pub enum Error {
     /// A webhook signature is missing, malformed, stale or wrong.
     WebhookVerification(String),
     /// A response was not the JSON its type expects.
+    #[non_exhaustive]
     Decode {
         /// The response's request id.
         request_id: Option<String>,
         /// What failed.
         source: serde_json::Error,
+        /// The task `Tasks::wait` or `Tasks::run` was waiting for; `None` on every other error.
+        task_id: Option<String>,
     },
     /// Reading or writing a local file.
     Io(std::io::Error),
@@ -372,7 +395,7 @@ impl Error {
         self.api().is_some_and(|e| e.is(class))
     }
 
-    /// Whether the request produced no response (timeouts included).
+    /// Whether the request produced no complete response (timeouts included).
     pub fn is_connection(&self) -> bool {
         matches!(self, Error::Connection { .. })
     }
@@ -390,6 +413,40 @@ impl Error {
         }
     }
 
+    /// The task of an error raised by `Tasks::wait`, or by `Tasks::run` once the task existed. The
+    /// task carries on after most of them: pick it up with `Tasks::wait` instead of running it again.
+    pub fn task_id(&self) -> Option<&str> {
+        match self {
+            Error::Api(e) => e.task_id.as_deref(),
+            Error::Connection { task_id, .. } | Error::Decode { task_id, .. } => task_id.as_deref(),
+            Error::WaitTimeout(t) | Error::TaskFailed(t) => Some(&t.id),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn with_task_id(mut self, id: &str) -> Error {
+        match &mut self {
+            Error::Api(e) => e.task_id = Some(id.into()),
+            Error::Connection { task_id, .. } | Error::Decode { task_id, .. } => {
+                *task_id = Some(id.into());
+            }
+            _ => {}
+        }
+        self
+    }
+
+    /// A failed poll that says nothing about the task, so waiting for it goes on.
+    pub(crate) fn is_transient(&self) -> bool {
+        match self {
+            Error::Connection { .. } => true,
+            Error::Api(e) => match e.status {
+                429 => !e.limit_is_zero(),
+                s => s == 408 || s >= 500,
+            },
+            _ => false,
+        }
+    }
+
     pub(crate) fn invalid(message: impl Into<String>) -> Error {
         Error::Invalid(message.into())
     }
@@ -400,19 +457,25 @@ impl fmt::Display for Error {
         match self {
             Error::Api(e) => e.fmt(f),
             Error::Connection {
-                timeout: true,
+                timeout,
                 source,
-            } => match source {
-                Some(s) => write!(f, "vber: request timed out: {s}"),
-                None => f.write_str("vber: request timed out"),
-            },
-            Error::Connection {
-                timeout: false,
-                source,
-            } => match source {
-                Some(s) => write!(f, "vber: connection error: {s}"),
-                None => f.write_str("vber: connection error"),
-            },
+                task_id,
+            } => {
+                f.write_str(if *timeout {
+                    "vber: request timed out"
+                } else {
+                    "vber: connection error"
+                })?;
+                if let Some(s) = source {
+                    write!(f, ": {s}")?;
+                }
+                write_task(f, task_id)
+            }
+            Error::WaitTimeout(t) if t.status.as_str().is_empty() => write!(
+                f,
+                "vber: the status of task {} could not be read before the wait timeout",
+                t.id
+            ),
             Error::WaitTimeout(t) => {
                 let status = t.status.as_str();
                 match (t.status == TaskStatus::Queued, t.queue_position) {
@@ -443,13 +506,18 @@ impl fmt::Display for Error {
                 write!(f, "vber: file rejected: file {} failed validation", file.id)
             }
             Error::WebhookVerification(m) => write!(f, "vber: webhook verification failed: {m}"),
-            Error::Decode { source, request_id } => match request_id {
-                Some(id) => write!(
-                    f,
-                    "vber: invalid JSON in the response (request {id}): {source}"
-                ),
-                None => write!(f, "vber: invalid JSON in the response: {source}"),
-            },
+            Error::Decode {
+                source,
+                request_id,
+                task_id,
+            } => {
+                f.write_str("vber: invalid JSON in the response")?;
+                if let Some(id) = request_id {
+                    write!(f, " (request {id})")?;
+                }
+                write!(f, ": {source}")?;
+                write_task(f, task_id)
+            }
             Error::Io(e) => write!(f, "vber: {e}"),
             Error::Invalid(m) => write!(f, "vber: {m}"),
         }

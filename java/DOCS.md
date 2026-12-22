@@ -3,8 +3,8 @@ title: Java SDK
 description: The official Java client — Java 11+, java.net.http, Maven.
 sdk: java
 package: ai.vber:vber-sdk
-version: 0.1.6
-install: Maven dependency ai.vber:vber-sdk:0.1.6
+version: 0.2.0
+install: Maven dependency ai.vber:vber-sdk:0.2.0
 order: 5
 ---
 
@@ -20,11 +20,11 @@ unchecked `VberException`. 繁體中文版：[`DOCS.zh-TW.md`](DOCS.zh-TW.md).
 <dependency>
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.1.6</version>
+  <version>0.2.0</version>
 </dependency>
 ```
 
-Gradle: `implementation("ai.vber:vber-sdk:0.1.6")`.
+Gradle: `implementation("ai.vber:vber-sdk:0.2.0")`.
 
 ## Configure
 
@@ -52,7 +52,7 @@ write one of them with its package.
 |---|---|---|
 | `apiKey` | `VBER_API_KEY` | Your key (`sk-vb-…`). `anonymous()` reads the public catalogue without one. |
 | `baseUrl` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
-| `timeout` | 10 min | One attempt; streams and downloads until their headers arrive. |
+| `timeout` | 10 min | One attempt, the reading of its body included; streams and downloads until their headers arrive. An attempt that sends `Prefer: wait` gets at least 15 seconds more than that wait. |
 | `maxRetries` | 2 | Retries after connection errors, timeouts, `409 request_in_progress`, `429` and `503`. |
 | `maxRetryDelay` | 60 s | Longest `Retry-After` waited out automatically; a longer one is thrown at once. |
 | `header` | — | Extra header on every API request (never sent to result downloads). |
@@ -161,6 +161,29 @@ client.tasks().cancel(created.id());
 client.tasks().retrieve(created.id());
 ```
 
+`run` and `await` take `RequestOptions` as their last argument too: `timeout`, `maxRetries` and headers
+apply to every poll, the idempotency key only to the creation.
+
+A poll that fails for a passing reason (the connection, a timeout, `408`, `429`, any `5xx`) does not end
+`run()` or `await()`: polling goes on, waiting `Retry-After` up to 30 seconds, until `maxWait` is reached
+or 5 minutes have passed without a good answer, when the last poll's exception is thrown. A poll
+that stalls is cut at that point too (after 10 seconds at the earliest). Any other error ends the wait at
+once. Every exception thrown once the task exists has its id in `taskId()`
+(`null` on others) and in its message. The task carries on and is charged once, so await it again
+instead of creating another:
+
+```java
+Task task;
+try {
+    task = client.tasks().run(params, null);
+} catch (VberException e) {
+    if (e.taskId() == null || e instanceof TaskFailedException) {
+        throw e; // no task is known to exist, or it has ended
+    }
+    task = client.tasks().await(e.taskId(), null); // the same task, not a second one
+}
+```
+
 Download results without handing your key to the CDN:
 
 ```java
@@ -171,6 +194,11 @@ byte[] still = client.tasks().download(task, 1).bytes(); // any result
 A failed download throws the exception class of its HTTP status (`NotFoundException` for a 404,
 `PermissionDeniedException` for a 403) with the message `could not download the file: HTTP <status>
 from <host>`: the file host's response body, which can name storage buckets and keys, is left out.
+A connection lost midway throws `ConnectionException` and is not retried. `downloadTo()` and `saveTo()`
+write a temporary file beside the target and rename it once complete, so a failed download leaves no
+partial file and an existing file untouched (through a link, the file it points to; its permissions
+stay). A device or a pipe (`/dev/stdout`) is written directly. A target in a directory where no file can be created, but
+that can itself be written, is written in place, and a cut download then leaves it partial.
 
 ## Queue and cancellation
 
@@ -373,7 +401,8 @@ API errors are `ApiException` (`status()`, `type()`, `code()`, `param()`, `reque
 
 `MaxCostExceededException` extends `BillingException`, the 422 classes `UnprocessableEntityException`,
 the 5xx classes `ServerException`. Transport
-failures are `ConnectionException` and `ApiTimeoutException`; everything extends `VberException`.
+failures are `ConnectionException` and `ApiTimeoutException` (which extends it), also when the
+connection is lost while a body or a stream is being read; everything extends `VberException`.
 
 `TaskNotCancellableException` extends `ConflictException` and `QueueFullException` extends
 `RateLimitException`. `queue_timeout` is never thrown by a call: it is the `code()` of the
@@ -413,7 +442,8 @@ once). Never retried: `409 task_not_cancellable`, and a `429 concurrency_limit_e
 `details().get("limit")` is `0` (the model is not available to your account, or your API key's own
 concurrency limit is 0). Every POST carries an `Idempotency-Key` (`sdk-<uuid>`), the same on every
 retry; set `idempotencyKey` to make a request safe to repeat across processes (keys are kept for 24
-hours).
+hours). A connection lost while a JSON answer is being read is retried the same way; a stream or a
+download that has started is not.
 
 ## Webhooks
 
@@ -439,7 +469,8 @@ if ("task.succeeded".equals(event.type())) {
 - Signatures older than five minutes are refused, against replays
   (`Webhooks.verify(body, header, secrets, tolerance, now)` sets another tolerance).
 - Delivery is at least once and unordered: de-duplicate on `event.id()` (the `X-Event-Id` header).
-- `Webhooks.sign(body, secret, Instant.now())` produces a header for testing your own handler.
+- `Webhooks.sign(body, secret, Instant.now())` produces a header for testing your own handler; `body` is a `byte[]` or a
+  `String`.
 
 ## Money
 

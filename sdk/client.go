@@ -49,6 +49,8 @@ type config struct {
 	headers       http.Header
 	httpClient    *http.Client
 	webhookSecret []string
+	// pollGrace is how long a wait goes on without one good poll (shorter in tests).
+	pollGrace time.Duration
 }
 
 // Option configures a Client.
@@ -63,8 +65,8 @@ func WithAnonymous() Option { return func(c *config) { c.anonymous = true } }
 // WithBaseURL sets the API origin, with or without /v1 (default: VBER_BASE_URL, then DefaultBaseURL).
 func WithBaseURL(u string) Option { return func(c *config) { c.baseURL = u } }
 
-// WithTimeout bounds one attempt of a buffered call (default 10 minutes). Streams and downloads
-// are bounded by the context instead.
+// WithTimeout bounds one attempt of a buffered call, reading its body included (default 10
+// minutes). Streams and downloads are bounded by the context instead.
 func WithTimeout(d time.Duration) Option { return func(c *config) { c.timeout = d } }
 
 // WithMaxRetries sets the automatic retries after connection errors, timeouts, 409 request_in_progress, 429 and 503 (default 2).
@@ -95,6 +97,7 @@ func NewClient(opts ...Option) (*Client, error) {
 		maxRetries:    2,
 		maxRetryDelay: 60 * time.Second,
 		headers:       http.Header{},
+		pollGrace:     5 * time.Minute,
 	}
 	if s := os.Getenv("VBER_WEBHOOK_SECRET"); s != "" {
 		cfg.webhookSecret = []string{s}

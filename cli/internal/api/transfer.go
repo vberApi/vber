@@ -25,6 +25,7 @@ type Progress func(done, total int64)
 // carries the API key: those URLs are authorised by their signature (or are public CDN links).
 func TransferClient() *http.Client {
 	hc := DefaultHTTPClient()
+	hc.Transport.(*http.Transport).ResponseHeaderTimeout = 90 * time.Second //nolint:forcetypeassert // set by DefaultHTTPClient
 	hc.CheckRedirect = func(_ *http.Request, via []*http.Request) error {
 		if len(via) >= 5 {
 			return errors.New("too many redirects")

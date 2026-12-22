@@ -9,13 +9,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"iter"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -311,7 +314,7 @@ func (s *SpeechService) New(ctx context.Context, p SpeechParams, opts ...Request
 	if err != nil {
 		return nil, err
 	}
-	return newBinary(resp, meta, cancel), nil
+	return newBinary(ctx, resp, meta, cancel), nil
 }
 
 // Quote prices a synthesis (dry_run).
@@ -364,8 +367,26 @@ type BinaryResponse struct {
 	cancel context.CancelFunc
 }
 
-func newBinary(resp *http.Response, meta ResponseMeta, cancel context.CancelFunc) *BinaryResponse {
-	return &BinaryResponse{Body: resp.Body, ContentType: resp.Header.Get("Content-Type"), URL: resp.Request.URL.String(), meta: meta, cancel: cancel}
+// transferBody gives a transfer cut off mid-way the SDK's connection error, and one the caller
+// canceled the context's own.
+type transferBody struct {
+	io.ReadCloser
+	ctx context.Context
+}
+
+func (b *transferBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	switch {
+	case err == nil, errors.Is(err, io.EOF), errors.Is(err, http.ErrBodyReadAfterClose):
+		return n, err
+	case b.ctx.Err() != nil:
+		return n, b.ctx.Err()
+	}
+	return n, &ConnectionError{Timeout: isTimeout(err), Err: err}
+}
+
+func newBinary(ctx context.Context, resp *http.Response, meta ResponseMeta, cancel context.CancelFunc) *BinaryResponse {
+	return &BinaryResponse{Body: &transferBody{ReadCloser: resp.Body, ctx: ctx}, ContentType: resp.Header.Get("Content-Type"), URL: resp.Request.URL.String(), meta: meta, cancel: cancel}
 }
 
 // Meta returns the transport facts (Cost for speech).
@@ -408,15 +429,52 @@ func (c *Client) download(ctx context.Context, rawURL string, opts []RequestOpti
 	if err != nil {
 		return nil, err
 	}
-	return newBinary(resp, meta, cancel), nil
+	return newBinary(ctx, resp, meta, cancel), nil
 }
 
+// saveTo writes the body to a temporary file beside path and renames it once complete, so a
+// transfer that fails leaves neither a partial file nor a damaged earlier one.
 func saveTo(b *BinaryResponse, path string) (int64, error) {
-	f, err := os.Create(path)
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target // replace the file, not the link to it
+	}
+	old, err := os.Stat(path)
+	exists := err == nil
+	if exists && !old.Mode().IsRegular() { // a device or a pipe cannot be replaced
+		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			_ = b.Close()
+			return 0, err
+		}
+		return writeAndClose(b, f)
+	}
+	tmp := filepath.Join(filepath.Dir(path), ".vber-"+newIdempotencyKey()+".part")
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
 	if err != nil {
+		if exists && errors.Is(err, fs.ErrPermission) {
+			// A directory that lets nobody create a file in it, holding a file that can be
+			// written: write that file in place (a transfer cut off then leaves it partial).
+			if in, ierr := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0); ierr == nil {
+				return writeAndClose(b, in)
+			}
+		}
 		_ = b.Close()
 		return 0, err
 	}
+	n, err := writeAndClose(b, f)
+	if err == nil && exists {
+		err = os.Chmod(tmp, old.Mode().Perm())
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return n, err
+}
+
+func writeAndClose(b *BinaryResponse, f *os.File) (int64, error) {
 	n, err := b.WriteTo(f)
 	if cerr := f.Close(); err == nil {
 		err = cerr
@@ -531,33 +589,67 @@ func (o WaitOptions) norm() WaitOptions {
 // Wait polls until the task is terminal (succeeded, failed or canceled) and returns it. A queued
 // task is waited for like a running one (OnUpdate sees its QueuePosition). After MaxWait it returns
 // a *WaitTimeoutError and the task carries on: cancel it if it is no longer wanted (free while queued).
+//
+// A poll that fails on the connection, a timeout, 408, 429 or any 5xx does not end the wait, unless
+// 5 minutes pass without a good answer: then its error is returned. Every error names the task
+// (TaskID) and comes with the last state seen, nil when there is none.
 func (s *TasksService) Wait(ctx context.Context, id string, w WaitOptions, opts ...RequestOption) (*Task, error) {
-	t, err := s.Get(ctx, id, opts...)
-	if err != nil {
+	if _, err := pathID(id); err != nil {
 		return nil, err
 	}
-	return s.waitTask(ctx, t, w.norm(), time.Now().Add(w.norm().MaxWait), opts)
+	w = w.norm()
+	return s.waitTask(ctx, id, nil, w, time.Now().Add(w.MaxWait), opts)
 }
 
-func (s *TasksService) waitTask(ctx context.Context, t *Task, w WaitOptions, deadline time.Time, opts []RequestOption) (*Task, error) {
+// maxPollRetryDelay caps the delay after a failed poll, a longer Retry-After included.
+const maxPollRetryDelay = 30 * time.Second
+
+// waitTask polls the task until it is terminal. t is the state known so far; nil polls at once.
+func (s *TasksService) waitTask(ctx context.Context, id string, t *Task, w WaitOptions, deadline time.Time, opts []RequestOption) (*Task, error) {
+	grace := s.c.cfg.pollGrace
 	interval := w.PollInterval
-	if w.OnUpdate != nil {
+	lastGood := time.Now()
+	var lastErr error
+	if t != nil && w.OnUpdate != nil {
 		w.OnUpdate(t)
 	}
-	for !t.Status.Terminal() {
-		left := time.Until(deadline)
-		if left <= 0 {
-			return t, &WaitTimeoutError{Task: t}
+	for t == nil || !t.Status.Terminal() {
+		giveUp := lastGood.Add(grace)
+		if t != nil || lastErr != nil {
+			left := time.Until(deadline)
+			if left <= 0 {
+				last := t
+				if last == nil {
+					last = &Task{ID: id}
+				}
+				return t, &WaitTimeoutError{Task: last, TaskID: id}
+			}
+			delay := interval
+			if lastErr != nil {
+				if time.Until(giveUp) <= 0 {
+					return t, lastErr
+				}
+				var e *APIError
+				if errors.As(lastErr, &e) {
+					delay = max(delay, e.RetryAfter)
+				}
+				delay = min(delay, maxPollRetryDelay, time.Until(giveUp))
+			}
+			if err := sleepCtx(ctx, min(delay, left)); err != nil {
+				return t, withTaskID(err, id)
+			}
+			interval = min(w.MaxPollInterval, time.Duration(float64(interval)*1.5))
 		}
-		if err := sleepCtx(ctx, min(interval, left)); err != nil {
-			return t, err
-		}
-		interval = min(w.MaxPollInterval, time.Duration(float64(interval)*1.5))
-		next, err := s.Get(ctx, t.ID, opts...)
+		next, err := s.poll(ctx, id, deadline, giveUp, grace/30, opts)
 		if err != nil {
-			return t, err
+			err = withTaskID(err, id)
+			if ctx.Err() != nil || !transient(err) {
+				return t, err
+			}
+			lastErr = err
+			continue
 		}
-		t = next
+		t, lastErr, lastGood = next, nil, time.Now()
 		if w.OnUpdate != nil {
 			w.OnUpdate(t)
 		}
@@ -565,10 +657,30 @@ func (s *TasksService) waitTask(ctx context.Context, t *Task, w WaitOptions, dea
 	return t, nil
 }
 
+// poll reads the task. A stalled poll does not outlive the wait: it is cut at deadline or giveUp,
+// whichever is first, but always has the time atLeast.
+func (s *TasksService) poll(ctx context.Context, id string, deadline, giveUp time.Time, atLeast time.Duration, opts []RequestOption) (*Task, error) {
+	end := deadline
+	if giveUp.Before(end) {
+		end = giveUp
+	}
+	if floor := time.Now().Add(atLeast); end.Before(floor) {
+		end = floor
+	}
+	pctx, cancel := context.WithDeadline(ctx, end)
+	defer cancel()
+	t, err := s.Get(pctx, id, opts...)
+	if err != nil && ctx.Err() == nil && pctx.Err() != nil {
+		return nil, &ConnectionError{Timeout: true, Err: pctx.Err()}
+	}
+	return t, err
+}
+
 // Run creates the task and returns it once succeeded: Prefer: wait first, then polling (OnUpdate
 // sees every state, a queued one with its QueuePosition). It returns a *TaskFailedError for failed
 // / canceled (Code "queue_timeout" when it never started: not charged) and a *WaitTimeoutError after
-// MaxWait, leaving the task running or queued.
+// MaxWait, leaving the task running or queued. Failed polls are treated as by Wait. Once the task
+// exists it is returned with every error: pick it up with Wait instead of running it again.
 func (s *TasksService) Run(ctx context.Context, p TaskCreateParams, w WaitOptions, opts ...RequestOption) (*Task, error) {
 	w = w.norm()
 	deadline := time.Now().Add(w.MaxWait)
@@ -578,18 +690,18 @@ func (s *TasksService) Run(ctx context.Context, p TaskCreateParams, w WaitOption
 		return nil, err
 	}
 	// Polls must not reuse a caller's Idempotency-Key option; GETs never carry one anyway.
-	if t, err = s.waitTask(ctx, t, w, deadline, opts); err != nil {
+	if t, err = s.waitTask(ctx, t.ID, t, w, deadline, opts); err != nil {
 		return t, err
 	}
 	if t.Status != TaskSucceeded {
-		return t, &TaskFailedError{Task: t}
+		return t, &TaskFailedError{Task: t, TaskID: t.ID}
 	}
 	return t, nil
 }
 
 var thumbRe = regexp.MustCompile(`thumbnail|last_frame|preview|cover`)
 
-// OutputURLs lists every result URL of the task output: the main artefact first, previews last.
+// OutputURLs lists every result URL of the task output once: the main artefact first, previews last.
 func (t *Task) OutputURLs() []string {
 	var out []string
 	var walk func(any)
@@ -597,7 +709,7 @@ func (t *Task) OutputURLs() []string {
 		switch x := v.(type) {
 		case string:
 			l := strings.ToLower(x)
-			if strings.HasPrefix(l, "https://") || strings.HasPrefix(l, "http://") {
+			if (strings.HasPrefix(l, "https://") || strings.HasPrefix(l, "http://")) && !slices.Contains(out, x) {
 				out = append(out, x)
 			}
 		case []any:
@@ -639,6 +751,7 @@ func (s *TasksService) Download(ctx context.Context, t *Task, index int, opts ..
 }
 
 // DownloadTo writes the main result file of a succeeded task to path; returns the bytes written.
+// The file appears only once it is complete: a download cut off leaves path as it was.
 func (s *TasksService) DownloadTo(ctx context.Context, t *Task, path string, opts ...RequestOption) (int64, error) {
 	b, err := s.Download(ctx, t, 0, opts...)
 	if err != nil {

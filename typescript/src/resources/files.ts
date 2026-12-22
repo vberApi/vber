@@ -166,6 +166,7 @@ export class Files extends APIResource {
         signal: opts.signal,
       });
     } catch (err) {
+      if (opts.signal?.aborted) throw opts.signal.reason;
       throw new APIConnectionError('uploading the file failed', { cause: err });
     }
     if (!res.ok) {

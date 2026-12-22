@@ -2,8 +2,9 @@ package api
 
 import "encoding/json"
 
-// Types mirror the public contract (api/openapi.yaml). Only public/owner-level fields exist there,
-// and only the fields the CLI renders are declared here; --json output always prints the raw body.
+// Types mirror the public contract (https://www.vber.ai/openapi.json). Only public/owner-level
+// fields exist there, and only the fields the CLI renders are declared here; --json output always
+// prints the raw body.
 
 // PriceItem is one public price line.
 type PriceItem struct {

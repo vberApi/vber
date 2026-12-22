@@ -274,7 +274,7 @@ impl Task {
         }
     }
 
-    /// Every result URL of the task output: the main artefact first, previews (thumbnail, last
+    /// Every result URL of the task output, each once: the main artefact first, previews (thumbnail, last
     /// frame, cover) last.
     pub fn output_urls(&self) -> Vec<String> {
         fn preview(k: &str) -> bool {
@@ -286,7 +286,7 @@ impl Task {
             match v {
                 Value::String(s) => {
                     let l = s.to_ascii_lowercase();
-                    if l.starts_with("https://") || l.starts_with("http://") {
+                    if (l.starts_with("https://") || l.starts_with("http://")) && !out.contains(s) {
                         out.push(s.clone());
                     }
                 }
@@ -601,6 +601,7 @@ impl EmbeddingsResponse {
         serde_json::from_value(e.embedding.clone()).map_err(|source| Error::Decode {
             request_id: self.meta.request_id.clone(),
             source,
+            task_id: None,
         })
     }
 }
@@ -1355,6 +1356,7 @@ impl WebhookEvent {
         serde_json::from_value(self.data.clone()).map_err(|source| Error::Decode {
             request_id: None,
             source,
+            task_id: None,
         })
     }
 
@@ -1363,6 +1365,7 @@ impl WebhookEvent {
         serde_json::from_value(self.data.clone()).map_err(|source| Error::Decode {
             request_id: None,
             source,
+            task_id: None,
         })
     }
 }

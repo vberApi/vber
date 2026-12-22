@@ -22,7 +22,9 @@ use Vber\Exception\VberException;
  * Options: api_key (default VBER_API_KEY; null for anonymous catalogue calls), base_url (default
  * VBER_BASE_URL, then the production API), timeout (seconds, for the default transport, 600),
  * max_retries (2), max_retry_delay (seconds, 60), default_headers, http_client (any PSR-18 client),
- * request_factory / stream_factory (PSR-17), webhook_secret (default VBER_WEBHOOK_SECRET).
+ * http_client_timeout (seconds, the timeout of that client, 0 for none: without it a Prefer: wait
+ * through that client asks for at most 20 s), request_factory / stream_factory (PSR-17),
+ * webhook_secret (default VBER_WEBHOOK_SECRET).
  */
 final class Client
 {
@@ -63,7 +65,9 @@ final class Client
         }
         $this->baseUrl = $base;
         $timeout = (float) ($options['timeout'] ?? 600);
-        $http = $options['http_client'] ?? self::defaultClient($timeout);
+        $withTimeout = isset($options['http_client']) ? null : self::ownClient();
+        $clientTimeout = isset($options['http_client_timeout']) ? (float) $options['http_client_timeout'] : null;
+        $http = $options['http_client'] ?? ($withTimeout !== null ? $withTimeout($timeout) : self::discover(Psr18ClientDiscovery::find(...)));
         if (!$http instanceof ClientInterface) {
             throw new VberException('http_client must implement Psr\Http\Client\ClientInterface');
         }
@@ -82,6 +86,9 @@ final class Client
             (float) ($options['max_retry_delay'] ?? 60),
             (array) ($options['default_headers'] ?? []),
             \Closure::fromCallable($sleep),
+            $withTimeout !== null ? $timeout : null,
+            $withTimeout,
+            $withTimeout !== null ? null : $clientTimeout,
         );
         $this->models = new Resources\Models($t);
         $this->chat = new Resources\Chat($t);
@@ -97,18 +104,23 @@ final class Client
         $this->webhooks = new Webhooks($options['webhook_secret'] ?? null);
     }
 
-    /** Symfony HttpClient or Guzzle when installed (with timeouts, no redirects), else discovery. */
-    private static function defaultClient(float $timeout): ClientInterface
+    /**
+     * Symfony HttpClient or Guzzle when installed (no redirects), as a function of the timeout; the
+     * clients it makes share their connections.
+     *
+     * @return (\Closure(float): ClientInterface)|null
+     */
+    private static function ownClient(): ?\Closure
     {
         if (class_exists(\Symfony\Component\HttpClient\Psr18Client::class)) {
-            return new \Symfony\Component\HttpClient\Psr18Client(
-                \Symfony\Component\HttpClient\HttpClient::create(['timeout' => $timeout, 'max_redirects' => 0]),
-            );
+            $base = \Symfony\Component\HttpClient\HttpClient::create(['max_redirects' => 0]);
+            return static fn (float $timeout) => new \Symfony\Component\HttpClient\Psr18Client($base->withOptions(['timeout' => $timeout]));
         }
         if (class_exists(\GuzzleHttp\Client::class)) {
-            return new \GuzzleHttp\Client(['timeout' => $timeout, 'allow_redirects' => false, 'http_errors' => false]);
+            $handler = \GuzzleHttp\HandlerStack::create();
+            return static fn (float $timeout) => new \GuzzleHttp\Client(['handler' => $handler, 'timeout' => $timeout, 'allow_redirects' => false, 'http_errors' => false]);
         }
-        return self::discover(Psr18ClientDiscovery::find(...));
+        return null;
     }
 
     /**

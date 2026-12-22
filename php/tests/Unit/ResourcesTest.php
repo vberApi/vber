@@ -206,7 +206,8 @@ final class ResourcesTest extends TestCase
             };
         });
         $t = $c->tasks->create(['model' => 'seedance-1-0-pro-fast', 'input' => ['prompt' => 'x']], ['wait' => 90]);
-        $this->assertSame('wait=60', $m->calls[0]->getHeaderLine('Prefer'));
+        // A client of the caller whose timeout is unknown: a wait it can outlast.
+        $this->assertSame('wait=20', $m->calls[0]->getHeaderLine('Prefer'));
         $this->assertTrue($t->isTerminal());
         $this->assertSame($t->cost, $t->meta()->cost);
         $page = $c->tasks->list(['limit' => 2, 'status' => 'succeeded']);
@@ -375,6 +376,9 @@ final class ResourcesTest extends TestCase
     {
         $t = Task::from(['output' => ['thumbnail_url' => 'https://c/t.jpg', 'video_url' => 'https://c/v.mp4', 'image_urls' => ['https://c/1.png'], 'seed' => 7]]);
         $this->assertSame(['https://c/1.png', 'https://c/v.mp4', 'https://c/t.jpg'], $t->outputUrls());
+        // One file under two names is one result.
+        $t = Task::from(['output' => ['thumbnail_url' => 'https://c/f.jpg', 'last_frame_url' => 'https://c/f.jpg', 'image_url' => 'https://c/1.png', 'image_urls' => ['https://c/1.png', 'https://c/2.png']]]);
+        $this->assertSame(['https://c/1.png', 'https://c/2.png', 'https://c/f.jpg'], $t->outputUrls());
     }
 
     public function testVideosCreateListDelete(): void

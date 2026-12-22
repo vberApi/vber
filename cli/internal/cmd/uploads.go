@@ -28,7 +28,7 @@ import (
 const (
 	uploadCacheFile = "uploads.json"
 	// uploadReuseMinLife is the life a cached upload must have left to be referenced again: the
-	// server's own floor for reusing a stored input (storage reuseMinLife), since a task re-signs
+	// server's own floor for reusing a stored input, since a task re-signs
 	// its inputs when it is submitted.
 	uploadReuseMinLife = 5 * time.Minute
 	// uploadCacheMax bounds the file; files live a day, so this is never reached

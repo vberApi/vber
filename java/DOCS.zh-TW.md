@@ -3,8 +3,8 @@ title: Java SDK
 description: 官方 Java 用戶端：支援 Java 11+，以 java.net.http 實作，透過 Maven 發布。
 sdk: java
 package: ai.vber:vber-sdk
-version: 0.1.6
-install: Maven dependency ai.vber:vber-sdk:0.1.6
+version: 0.2.0
+install: Maven dependency ai.vber:vber-sdk:0.2.0
 order: 5
 ---
 
@@ -20,11 +20,11 @@ English: [`DOCS.md`](DOCS.md)。
 <dependency>
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.1.6</version>
+  <version>0.2.0</version>
 </dependency>
 ```
 
-Gradle：`implementation("ai.vber:vber-sdk:0.1.6")`。
+Gradle：`implementation("ai.vber:vber-sdk:0.2.0")`。
 
 ## 設定
 
@@ -51,7 +51,7 @@ import ai.vber.sdk.resources.Resources.WaitOptions; // polling options of tasks(
 |---|---|---|
 | `apiKey` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。`anonymous()` 不帶金鑰讀取公開的模型目錄。 |
 | `baseUrl` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
-| `timeout` | 10 分鐘 | 單次嘗試；串流與下載則限制到收到標頭為止。 |
+| `timeout` | 10 分鐘 | 單次嘗試，包含讀取回應主體的時間；串流與下載則限制到收到標頭為止。送出 `Prefer: wait` 的嘗試，逾時至少會比該等待時間多 15 秒。 |
 | `maxRetries` | 2 | 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 之後的重試次數。 |
 | `maxRetryDelay` | 60 秒 | 自動等待的 `Retry-After` 上限；更長的會立即拋出。 |
 | `header` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
@@ -154,6 +154,26 @@ client.tasks().cancel(created.id());
 client.tasks().retrieve(created.id());
 ```
 
+`run` 與 `await` 同樣以 `RequestOptions` 作為最後一個引數：`timeout`、`maxRetries` 與標頭會套用到每次輪詢，
+冪等鍵則只用於建立任務。
+
+輪詢因暫時性的原因失敗時（連線、逾時、`408`、`429`、任何 `5xx`），`run()` 與 `await()` 不會就此結束，而是
+繼續輪詢；有 `Retry-After` 時會照著等待，最長 30 秒。直到達到 `maxWait`，或連續 5 分鐘沒有收到正常回應，
+才會停止；後者會拋出最後一次輪詢的例外。停滯的輪詢同樣會在這個時間點中斷，但至少會等 10 秒。其他錯誤會立即結束等待。任務建立之後拋出的每個例外，都會在 `taskId()`
+（其他例外為 `null`）與訊息中帶有任務 ID。任務仍會繼續執行，而且只收費一次，所以請重新等待它，不要再建立一個：
+
+```java
+Task task;
+try {
+    task = client.tasks().run(params, null);
+} catch (VberException e) {
+    if (e.taskId() == null || e instanceof TaskFailedException) {
+        throw e; // no task is known to exist, or it has ended
+    }
+    task = client.tasks().await(e.taskId(), null); // the same task, not a second one
+}
+```
+
 下載結果時不必把金鑰交給 CDN：
 
 ```java
@@ -164,6 +184,9 @@ byte[] still = client.tasks().download(task, 1).bytes(); // any result
 下載失敗時，會拋出對應其 HTTP 狀態的例外類別（404 為 `NotFoundException`，403 為
 `PermissionDeniedException`），訊息為 `could not download the file: HTTP <status> from <host>`：檔案主機的
 回應主體可能含有儲存空間的 bucket 與 key 名稱，因此不會納入。
+下載途中斷線時，會拋出 `ConnectionException`，且不會重試。`downloadTo()` 與 `saveTo()` 會先寫入目標旁的暫存檔，
+完成後才重新命名，因此下載失敗時不會留下不完整的檔案，既有的檔案也不受影響（若是連結，則是它指向的檔案；檔案權限
+保持不變）。裝置或管道（`/dev/stdout`）則直接寫入。若目標所在的目錄不允許建立檔案，但目標本身可以寫入，則直接寫入目標，此時中斷的下載會留下不完整的內容。
 
 ## 排隊與取消
 
@@ -354,8 +377,8 @@ API 錯誤是 `ApiException`（`status()`、`type()`、`code()`、`param()`、`r
 | `GatewayTimeoutException` | 504 | `timeout` |
 
 `MaxCostExceededException` 繼承 `BillingException`，422 類別繼承 `UnprocessableEntityException`，5xx
-類別繼承 `ServerException`。傳輸層的失敗是 `ConnectionException` 與 `ApiTimeoutException`；以上全部都
-繼承 `VberException`。
+類別繼承 `ServerException`。傳輸層的失敗是 `ConnectionException` 與繼承它的 `ApiTimeoutException`，讀取回應主體
+或串流途中斷線時也一樣；以上全部都繼承 `VberException`。
 
 `TaskNotCancellableException` 繼承 `ConflictException`，`QueueFullException` 繼承
 `RateLimitException`。呼叫本身從不拋出 `queue_timeout`：它是排隊超過最長排隊時間的任務（不收費）其
@@ -391,7 +414,8 @@ try {
 則恰好等待該時間（長於 `maxRetryDelay` 的會立即拋出）。不會重試的有：`409 task_not_cancellable`，以及
 `details().get("limit")` 為 `0` 的 `429 concurrency_limit_exceeded`（該模型不對你的帳戶開放，或你的
 API 金鑰自身的並行上限為 0）。每個 POST 都帶有 `Idempotency-Key`（`sdk-<uuid>`），每次重試都相同；設定
-`idempotencyKey`，就能讓請求跨行程安全地重複送出（鍵保留 24 小時）。
+`idempotencyKey`，就能讓請求跨行程安全地重複送出（鍵保留 24 小時）。讀取 JSON 回應途中斷線，也會以同樣方式
+重試；已經開始的串流或下載則不會。
 
 ## Webhook
 
@@ -416,7 +440,8 @@ if ("task.succeeded".equals(event.type())) {
 - 超過五分鐘的舊簽章一律拒絕，以防重送攻擊（`Webhooks.verify(body, header, secrets, tolerance, now)`
   可設定其他容許時間）。
 - 投遞至少一次且不保證順序：請以 `event.id()`（`X-Event-Id` 標頭）去除重複。
-- `Webhooks.sign(body, secret, Instant.now())` 會產生一個標頭，方便測試你自己的處理程式。
+- `Webhooks.sign(body, secret, Instant.now())` 會產生一個標頭，方便測試你自己的處理程式；`body` 可以是
+  `byte[]` 或 `String`。
 
 ## 金額
 

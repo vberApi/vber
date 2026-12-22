@@ -18,6 +18,7 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -25,7 +26,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Sends requests with java.net.http: authentication, Idempotency-Key, retries with backoff on
@@ -46,6 +50,8 @@ public final class HttpCore {
         Map<String, String> headers = new LinkedHashMap<>();
         boolean external;
         boolean redirectOk;
+        boolean stream;
+        Instant until;
 
         public static Call get(String path) {
             Call c = new Call();
@@ -77,6 +83,12 @@ public final class HttpCore {
         /** A CDN or pre-signed URL: no API key, no default headers, no Idempotency-Key. */
         public Call external() { this.external = true; return this; }
         public Call redirectOk() { this.redirectOk = true; return this; }
+        /** The caller reads the body of a 2xx answer itself: events, audio, a download. */
+        public Call stream() { this.stream = true; return this; }
+        /** No attempt lasts, and no retry starts, past this moment. */
+        public Call until(Instant t) { this.until = t; return this; }
+
+        boolean allows(Duration delay) { return until == null || Instant.now().plus(delay).isBefore(until); }
     }
 
     private final HttpClient http;
@@ -125,6 +137,19 @@ public final class HttpCore {
     }
 
     /**
+     * The message of an I/O exception without any URL or query string in it (a pre-signed URL
+     * carries its signature); the exception's class name when it has no message.
+     */
+    public static String reason(Throwable e) {
+        String m = e.getMessage() == null ? "" : e.getMessage()
+                .replaceAll("(?i)\\s*\\bfor\\s+\"?[a-z][a-z0-9+.-]*://\\S*", "")
+                .replaceAll("(?i)\"?[a-z][a-z0-9+.-]*://\\S*", "")
+                .replaceAll("\\?\\S*", "")
+                .trim();
+        return m.isEmpty() ? e.getClass().getSimpleName() : m;
+    }
+
+    /**
      * The host named in a transfer error, the same in every SDK: the lowercased host name, plus
      * {@code :port} only when the port is not the scheme's default.
      */
@@ -148,7 +173,10 @@ public final class HttpCore {
         }
     }
 
-    /** Sends the call; the body of a successful response is left unread (stream it or read it). */
+    /**
+     * Sends the call. The body is read here, inside the retries and the timeout of the attempt; only
+     * a successful answer to a {@link Call#stream()} call is left unread for the caller.
+     */
     public Result send(Call call, RequestOptions opts) {
         RequestOptions o = opts == null ? RequestOptions.NONE : opts;
         String url = call.external ? call.path : baseUrl + call.path;
@@ -189,7 +217,15 @@ public final class HttpCore {
 
         for (int attempt = 0; ; attempt++) {
             boolean last = attempt >= retries;
-            HttpRequest.Builder rb = HttpRequest.newBuilder(uri).timeout(attemptTimeout);
+            Duration pause = backoff(attempt);
+            Duration limit = attemptTimeout;
+            if (call.until != null) {
+                Duration left = Duration.between(Instant.now(), call.until);
+                if (left.compareTo(limit) < 0) {
+                    limit = left.toMillis() > 0 ? left : Duration.ofMillis(1);
+                }
+            }
+            HttpRequest.Builder rb = HttpRequest.newBuilder(uri).timeout(limit);
             headers.forEach((k, v) -> {
                 if (!RESTRICTED.contains(k.toLowerCase(Locale.ROOT))) {
                     rb.header(k, v);
@@ -197,46 +233,58 @@ public final class HttpCore {
             });
             rb.method(call.method, call.body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(call.body));
             HttpResponse<InputStream> resp;
+            String text = null;
+            boolean ok;
+            boolean storage;
+            URI answered;
+            long started = System.nanoTime();
             try {
                 resp = http.send(rb.build(), HttpResponse.BodyHandlers.ofInputStream());
+                int code = resp.statusCode();
+                answered = resp.uri() != null ? resp.uri() : uri;
+                storage = call.external && !sameOrigin(answered, URI.create(baseUrl));
+                ok = (code >= 200 && code < 300) || (call.redirectOk && code >= 300 && code < 400);
+                if (!ok && storage) {
+                    resp.body().close(); // judged by its status alone
+                } else if (!(call.stream && code < 300)) {
+                    text = readAll(resp.body(), limit.minusNanos(System.nanoTime() - started));
+                }
             } catch (HttpTimeoutException e) {
-                if (!last) {
-                    sleep(backoff(attempt));
+                if (!last && call.allows(pause)) {
+                    sleep(pause);
                     continue;
                 }
-                throw new ApiTimeoutException("no response from " + uri.getHost() + " within " + attemptTimeout, e);
+                throw new ApiTimeoutException("no response from " + uri.getHost() + " within " + limit, e);
             } catch (IOException e) {
-                if (!last) {
-                    sleep(backoff(attempt));
+                if (!last && call.allows(pause)) {
+                    sleep(pause);
                     continue;
                 }
-                throw new ConnectionException("connection to " + uri.getHost() + " failed: " + e.getMessage(), e);
+                throw new ConnectionException("connection to " + uri.getHost() + " failed: " + reason(e), e);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new VberException("interrupted", e);
             }
             int status = resp.statusCode();
             ResponseMeta meta = meta(resp, key);
-            if ((status >= 200 && status < 300) || (call.redirectOk && status >= 300 && status < 400)) {
-                return new Result(resp, meta);
+            if (ok) {
+                return new Result(resp, meta, text);
             }
-            String text = readAll(resp.body());
-            URI answered = resp.uri() != null ? resp.uri() : uri;
-            ApiException err = call.external && !sameOrigin(answered, URI.create(baseUrl))
+            ApiException err = storage
                     ? Errors.transfer(!"GET".equals(call.method), status, shownHost(answered), meta.headers())
                     : Errors.make(status, text, meta.headers());
             if (!last) {
                 Duration delay = null;
                 if (call.external && status >= 500) {
-                    delay = backoff(attempt);
+                    delay = pause;
                 } else if (!call.external && retryable(err)) {
                     if (err.retryAfter() != null) {
                         delay = err.retryAfter().compareTo(maxRetryDelay) <= 0 ? err.retryAfter() : null;
                     } else {
-                        delay = backoff(attempt);
+                        delay = pause;
                     }
                 }
-                if (delay != null) {
+                if (delay != null && call.allows(delay)) {
                     sleep(delay);
                     continue;
                 }
@@ -248,7 +296,7 @@ public final class HttpCore {
     /** A JSON call decoded into a model class, with its meta attached. */
     public <T extends ApiObject> T json(Call call, RequestOptions opts, Class<T> cls) {
         Result r = send(call, opts);
-        String text = readAll(r.response.body());
+        String text = r.text;
         try {
             T out = Json.MAPPER.readValue(text.isEmpty() ? "{}" : text, cls);
             out.attachMeta(r.meta);
@@ -259,23 +307,61 @@ public final class HttpCore {
         }
     }
 
-    /** A successful response with its body unread. */
+    /** A successful response: its body as text, or unread ({@code text} is null) for a streamed call. */
     public static final class Result {
         public final HttpResponse<InputStream> response;
         public final ResponseMeta meta;
+        public final String text;
 
-        Result(HttpResponse<InputStream> response, ResponseMeta meta) {
+        Result(HttpResponse<InputStream> response, ResponseMeta meta, String text) {
             this.response = response;
             this.meta = meta;
+            this.text = text;
         }
     }
 
-    public static String readAll(InputStream in) {
+    /**
+     * Reads a body to its end within {@code left}: the timeout of java.net.http ends at the headers,
+     * so a body that stalls is closed under its reader when the time is up.
+     */
+    private static String readAll(InputStream in, Duration left) throws IOException {
+        AtomicBoolean expired = new AtomicBoolean();
+        CompletableFuture<Void> alarm = new CompletableFuture<Void>().orTimeout(Math.max(1, left.toMillis()), TimeUnit.MILLISECONDS);
+        alarm.whenComplete((v, e) -> {
+            if (e != null) {
+                expired.set(true);
+                try {
+                    in.close();
+                } catch (IOException ignored) {
+                    // the reader reports the timeout
+                }
+            }
+        });
         try (InputStream s = in) {
-            return new String(s.readAllBytes(), StandardCharsets.UTF_8);
+            byte[] bytes = s.readAllBytes();
+            if (!expired.get()) {
+                return new String(bytes, StandardCharsets.UTF_8);
+            }
         } catch (IOException e) {
-            throw new ConnectionException("reading the response failed: " + e.getMessage(), e);
+            if (!expired.get()) {
+                throw e;
+            }
+        } finally {
+            alarm.complete(null);
         }
+        throw new HttpTimeoutException("the response body did not arrive in time");
+    }
+
+    /**
+     * Whether polling a task goes on after this error: the connection, 408, 429 (unless its limit
+     * is 0) and any 5xx say nothing about the task.
+     */
+    public static boolean isTransient(VberException e) {
+        if (!(e instanceof ApiException)) {
+            return e instanceof ConnectionException;
+        }
+        Integer status = ((ApiException) e).status();
+        return status != null && (status == 408 || status >= 500 || (status == 429 && retryable((ApiException) e)));
     }
 
     /**

@@ -421,8 +421,8 @@ test('result downloads follow at most five redirects, never from https to http',
   assert.deepEqual(page.calls.map((c) => c.init.redirect), ['manual', 'follow']);
 });
 
-test('outputUrls orders the main artefact first', () => {
-  const urls = outputUrls({ output: { thumbnail_url: 'https://c/t.jpg', video_url: 'https://c/v.mp4', image_urls: ['https://c/1.png', 'https://c/2.png'], seed: 7 } });
+test('outputUrls lists each file once, the main artefact first', () => {
+  const urls = outputUrls({ output: { thumbnail_url: 'https://c/t.jpg', last_frame_url: 'https://c/t.jpg', video_url: 'https://c/v.mp4', image_url: 'https://c/1.png', image_urls: ['https://c/1.png', 'https://c/2.png'], seed: 7 } });
   assert.deepEqual(urls, ['https://c/1.png', 'https://c/2.png', 'https://c/v.mp4', 'https://c/t.jpg']);
 });
 

@@ -3,7 +3,7 @@ title: PHP SDK
 description: 官方 PHP 用戶端：相容 PSR-18、支援 PHP 8.1+，以 Composer 安裝。
 sdk: php
 package: vber/sdk
-version: 0.1.6
+version: 0.2.0
 install: composer require vber/sdk
 order: 4
 ---
@@ -37,11 +37,12 @@ $client = new Vber\Client([
 |---|---|---|
 | `api_key` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。傳入 `null` 可匿名讀取公開的模型目錄。 |
 | `base_url` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
-| `timeout` | `600` | 秒數，套用在 SDK 建立的 Symfony 或 Guzzle 用戶端上。只能針對整個用戶端設定，沒有單次呼叫的逾時。 |
+| `timeout` | `600` | 秒數，套用在 SDK 所建立 Symfony 或 Guzzle 用戶端的每次嘗試上：Symfony 是最長的無資料時間，涵蓋收到回應之前與讀取主體期間（包括串流與下載）；Guzzle 則是整個傳輸的時間。送出 `Prefer: wait` 的嘗試，逾時至少會比該等待時間多 15 秒。只能針對整個用戶端設定，沒有單次呼叫的逾時。 |
 | `max_retries` | `2` | 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 之後的重試次數。 |
 | `max_retry_delay` | `60` | 自動等待的 `Retry-After` 上限；更長的會立即拋出。 |
 | `default_headers` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
-| `http_client` | 自動 | 任何 `Psr\Http\Client\ClientInterface`。請設定為**不**自動跟隨重新導向。 |
+| `http_client` | 自動 | 任何 `Psr\Http\Client\ClientInterface`。請設定為**不**自動跟隨重新導向。SDK 無法變更它的逾時，因此透過它送出的 `Prefer: wait` 最多只要求等待 20 秒，除非以 `http_client_timeout` 告知更長的逾時。 |
+| `http_client_timeout` | — | 秒數：你的 `http_client` 的逾時（`0` 表示沒有逾時）。此時 `Prefer: wait` 會比它短 15 秒：設為 75 以上（或 `0`），`tasks->run()` 才能請 API 等滿 60 秒。 |
 | `request_factory`、`stream_factory` | 自動 | PSR-17 factory。 |
 | `webhook_secret` | `VBER_WEBHOOK_SECRET` | `$client->webhooks` 使用的密鑰（可多組）。 |
 
@@ -139,6 +140,22 @@ $client->tasks->cancel($created->id);
 $client->tasks->retrieve($created->id);
 ```
 
+輪詢因暫時性的原因失敗時（連線、逾時、`408`、`429`、任何 `5xx`），`run()` 與 `wait()` 不會就此結束，而是
+繼續輪詢；有 `Retry-After` 時會照著等待，最長 30 秒。直到達到 `max_wait`，或連續 5 分鐘沒有收到正常回應，
+才會停止；後者會拋出最後一次輪詢的例外。停滯的輪詢同樣會在這個時間點中斷，但至少會等 10 秒。其他錯誤會立即結束等待。任務建立之後拋出的每個例外，都會在 `taskId`
+（其他例外為 `null`）與訊息中帶有任務 ID。任務仍會繼續執行，而且只收費一次，所以請重新等待它，不要再建立一個：
+
+```php
+try {
+    $task = $client->tasks->run(['model' => $model, 'input' => $input]);
+} catch (Vber\Exception\VberException $e) {
+    if ($e->taskId === null || $e instanceof Vber\Exception\TaskFailedException) {
+        throw $e; // no task is known to exist, or it has ended
+    }
+    $task = $client->tasks->wait($e->taskId); // the same task, not a second one
+}
+```
+
 下載結果時不必把金鑰交給 CDN：
 
 ```php
@@ -148,6 +165,8 @@ $bytes = $client->tasks->download($task, 1)->contents(); // any result, in memor
 
 下載失敗時會拋出對應其 HTTP 狀態碼的例外（404 為 `NotFoundException`，以此類推），訊息為
 `could not download the file: HTTP <status> from <host>`；儲存主機回傳的錯誤內容不會包含在內。
+下載途中連線中斷或停滯時，會拋出 `ConnectionException` 或 `TimeoutException`，且不會重試。`downloadTo()` 與
+`saveTo()` 會先寫入目標旁的暫存檔，完成後才重新命名，因此下載失敗時不會留下不完整的檔案，既有的檔案也不受影響。若目標所在的目錄不允許建立檔案，但目標本身可以寫入，則直接寫入目標，此時中斷的下載會留下不完整的內容。Guzzle 會先讀完整個回應才傳回：使用 Guzzle 時，檔案會先讀入暫存串流，下載途中斷線則會從頭重試，與收到標頭前斷線相同。
 
 ## 排隊與取消
 
@@ -229,6 +248,8 @@ $text = $client->audio->transcriptions->create(['model' => $model, 'file' => Fil
 ## 檔案
 
 ```php
+use Vber\FileInput;
+
 $file = $client->files->upload(FileInput::fromPath('first-frame.png'));
 $client->tasks->run(['model' => 'seedance-2-5', 'input' => ['prompt' => $prompt, 'image_url' => $file->url]]);
 ```
@@ -262,6 +283,8 @@ if (!$library->enabled) {
 ```
 
 ```php
+use Vber\FileInput;
+
 $file = $client->files->upload(FileInput::fromPath('fox.png'), options: [
     'purpose' => 'library',
     'folder' => 'characters/fox',
@@ -340,8 +363,8 @@ API 錯誤是 `Vber\Exception\ApiException`，帶有 `status`、`type`、`errorC
 | `GatewayTimeoutException` | 504 | `timeout` |
 
 `MaxCostExceededException` 繼承 `BillingException`，422 類別繼承 `UnprocessableEntityException`，5xx
-類別繼承 `ServerException`。傳輸層的失敗是 `ConnectionException` 與 `TimeoutException`；以上全部都繼承
-`VberException`。
+類別繼承 `ServerException`。傳輸層的失敗是 `ConnectionException` 與繼承它的 `TimeoutException`，讀取回應主體或
+串流途中斷線時也一樣；以上全部都繼承 `VberException`。
 
 `TaskNotCancellableException` 繼承 `ConflictException`，`QueueFullException` 繼承
 `RateLimitException`。呼叫本身從不拋出 `queue_timeout`：它是排隊超過最長排隊時間的任務（不收費）其
@@ -377,7 +400,8 @@ try {
 則恰好等待該時間（長於 `max_retry_delay` 的會立即拋出）。不會重試的有：`409 task_not_cancellable`，以
 及 `details['limit']` 為 `0` 的 `429 concurrency_limit_exceeded`（該模型不對你的帳戶開放，或你的 API
 金鑰自身的並行上限為 0）。每個 POST 都帶有 `Idempotency-Key`（`sdk-<uuid>`），每次重試都相同；傳入
-`idempotency_key`，就能讓請求跨行程安全地重複送出（鍵保留 24 小時）。
+`idempotency_key`，就能讓請求跨行程安全地重複送出（鍵保留 24 小時）。讀取 JSON 回應途中斷線，也會以同樣方式
+重試；已經開始的串流或下載則不會（使用 Guzzle 時，下載會在該次嘗試內整個讀完，因此會重試）。
 
 ## Webhook
 

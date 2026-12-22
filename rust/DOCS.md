@@ -3,7 +3,7 @@ title: Rust SDK
 description: The official Rust client — async on tokio, typed requests and responses, rustls by default.
 sdk: rust
 package: vber
-version: 0.1.6
+version: 0.2.0
 install: cargo add vber
 order: 6
 ---
@@ -40,7 +40,7 @@ let client = Client::builder()
 |---|---|---|
 | `api_key` | `VBER_API_KEY` | Your key (`sk-vb-…`). `anonymous()` reads the public catalogue without one. |
 | `base_url` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
-| `timeout` | 10 min | Bound of one buffered attempt; streams and downloads run until you drop them. |
+| `timeout` | 10 min | Bound of one buffered attempt, reading the body included; streams and downloads run until you drop them. |
 | `max_retries` | 2 | Retries after connection errors, timeouts, `409 request_in_progress`, `429` and `503`. |
 | `max_retry_delay` | 60 s | Longest `Retry-After` waited out automatically; a longer one is returned at once. |
 | `header` | — | Extra header on every API request (never sent to result downloads). |
@@ -232,6 +232,27 @@ match client.tasks().run(params, WaitOptions::new().max_wait(Duration::from_secs
 }
 ```
 
+A failed poll does not end the wait. When the connection drops, a poll times out, or the API answers
+`408`, `429` or any 5xx, the SDK keeps polling (after `Retry-After` when sent, at most 30 s) until
+`max_wait`, or until 5 minutes have passed without a good answer; then it returns the error of the last
+poll. A poll that stalls is cut at that point too (after 10 seconds at the earliest). Any other answer (`401`, `404` …) ends the wait at once, and so does a `429` whose limit is `0`.
+
+Every error returned once the task exists names it, in its message and in `err.task_id()` (`None` on
+other errors). The task carries on and is charged for what it produces: wait for it again instead of
+running, and paying for, a second one:
+
+```rust
+match client.tasks().run(params, WaitOptions::new()).await {
+    Ok(task) => println!("{:?}", task.output_urls()),
+    Err(Error::TaskFailed(task)) => eprintln!("task {} {}", task.id, task.status),
+    Err(err) => {
+        let Some(id) = err.task_id() else { return Err(err) };
+        eprintln!("{err}"); // names the task
+        client.tasks().wait(id, WaitOptions::new()).await?; // the same task, not a second one
+    }
+}
+```
+
 The building blocks are available on their own:
 
 ```rust
@@ -259,7 +280,10 @@ Result files expire at `task.expires_at` (7 days by default).
 
 A failed download is an `Error::Api` classified by its HTTP status (`ErrorKind::NotFound`,
 `ErrorKind::PermissionDenied` …). Its message names only the host, never the storage's response:
-`could not download the file: HTTP 403 from <host>`.
+`could not download the file: HTTP 403 from <host>`. A download or stream cut off midway is an
+`Error::Connection` and is not retried. `download_to` and `save` write a temporary file beside the target
+and rename it once complete, so a cut download leaves no partial file and an existing file as it was. A target in a directory where no file can be created, but
+that can itself be written, is written in place, and a cut download then leaves it partial.
 
 ## Queue and cancellation
 
@@ -585,14 +609,18 @@ if let Err(err) = client.tasks().create(params).await {
 
 ## Retries, timeouts and idempotency
 
-- Connection errors, timeouts, `409 request_in_progress`, `429` and `503` are retried with exponential
-  backoff (0.5 s, 1 s, 2 s … with jitter), waiting exactly `Retry-After` when sent. A `Retry-After`
+- Connection errors and timeouts (while the response body is read too), `409 request_in_progress`,
+  `429` and `503` are retried with exponential backoff (0.5 s, 1 s, 2 s … with jitter), waiting
+  exactly `Retry-After` when sent. A `Retry-After`
   longer than `max_retry_delay` is returned at once. Never retried: `409 task_not_cancellable`, and
   a `429 concurrency_limit_exceeded` whose `details.limit` is `0` (the model is not available to your
   account, or your API key's own concurrency limit is 0).
 - Every POST carries an `Idempotency-Key` (`sdk-<uuid>`), the same on every retry: the API replays the
   first result instead of running and charging twice. `RequestOptions::idempotency_key` makes a
   request safe to repeat across processes (keys are kept for 24 hours).
+- `RequestOptions::wait` and `tasks().run` raise the timeout of that attempt to the wait plus 15 s when
+  it is shorter, the `timeout` of your own `http_client` settings included. A `read_timeout` set there
+  cannot be raised: keep it at 75 s or more, the longest a `Prefer: wait` call takes.
 - Dropping a call's future cancels it at once, retries, waits and polling included:
   `tokio::time::timeout` bounds a whole call.
 

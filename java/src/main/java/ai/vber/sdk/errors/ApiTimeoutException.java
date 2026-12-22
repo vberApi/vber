@@ -1,6 +1,6 @@
 package ai.vber.sdk.errors;
 
-/** No response within the configured timeout. */
+/** No complete response within the configured timeout (for streams and downloads: no headers). */
 public class ApiTimeoutException extends ConnectionException {
     private static final long serialVersionUID = 1L;
 

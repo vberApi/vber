@@ -3,7 +3,7 @@ title: TypeScript SDK
 description: 官方 TypeScript 與 JavaScript 用戶端：支援 Node 18+、Deno、Bun 與 Edge 執行環境。
 sdk: typescript
 package: '@vber.ai/sdk'
-version: 0.1.6
+version: 0.2.0
 install: npm install @vber.ai/sdk
 order: 1
 ---
@@ -39,7 +39,7 @@ const client = new Vber({
 |---|---|---|
 | `apiKey` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。傳入 `null` 可匿名讀取公開的模型目錄。 |
 | `baseURL` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
-| `timeout` | `600000` | 單次嘗試的等待時間（毫秒）。 |
+| `timeout` | `600000` | 單次嘗試的時間上限（毫秒），包含讀取回應主體。 |
 | `maxRetries` | `2` | 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 之後的重試次數。 |
 | `maxRetryDelay` | `60000` | 自動等待的 `Retry-After` 上限；更長的會立即拋出。 |
 | `defaultHeaders` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
@@ -78,7 +78,8 @@ const joined = await (await client.chat.completions.stream({ model, messages }))
 
 以 `stream.controller.abort()`（或傳入 `signal`）中止串流：請求會被取消，已產生的 token 照常扣費。
 接著迴圈會拋出該 signal 的 `AbortError`（即它的 `reason`），而不是 `VberError`；任何透過 `signal`
-中止的呼叫都是如此。輸出開始之後才發生的錯誤，會以有型別的錯誤從迴圈中拋出。
+中止的呼叫都是如此。輸出開始之後才發生的錯誤，會以有型別的錯誤從迴圈中拋出；
+中途斷線則是 `APIConnectionError`，且串流不會重試。
 
 不屬於 OpenAI 格式的模型參數直接放進請求主體即可，可用的參數見模型的 `input_schema`
 （`client.models.retrieve(id)`）。
@@ -145,7 +146,13 @@ const one = await client.tasks.retrieve(created.id);
 ```
 
 `wait()` 會以任何終止狀態的任務（`succeeded`、`failed` 或 `canceled`）完成，只會拋出
-`WaitTimeoutError`：請自行檢查 `status`。只有 `run()` 會拋出 `TaskFailedError`。
+`WaitTimeoutError` 或輪詢本身的錯誤：請自行檢查 `status`。只有 `run()` 會拋出 `TaskFailedError`。
+
+輪詢若因暫時性原因失敗（連線中斷、逾時、`408`、`429` 或 5xx），等待不會因此結束：SDK 會繼續輪詢，
+直到超過 `maxWait`（拋出 `WaitTimeoutError`）；只有連續 5 分鐘沒有任何一次輪詢得到回應時，才會拋出最後一次的
+錯誤。停滯的輪詢同樣會在這個時間點中斷，但至少會等 10 秒。任務一旦建立，`run()`
+與 `wait()` 拋出的每個錯誤都會在 `taskId` 與訊息中帶有任務的 ID。任務可能仍在執行：請用這個 ID
+再次等待，因為再呼叫一次 `run()` 會建立第二個任務並另外收費。
 
 下載結果時不必把金鑰交給 CDN：SDK 會自行抓取結果網址，且不附帶任何憑證。
 
@@ -159,7 +166,8 @@ const bytes = await (await client.tasks.download(task)).bytes(); // or keep it i
 
 結果檔案在 `task.expires_at` 到期（預設為 7 天）。從 CDN 下載失敗時，會拋出對應其狀態碼的錯誤類別
 （檔案已到期或已刪除時為 `NotFoundError`），訊息為 `could not download the file: HTTP 404 from <host>`；
-不會包含儲存服務本身的回應內容。
+不會包含儲存服務本身的回應內容。下載途中斷線會拋出 `APIConnectionError`，且不會重試。`saveTo` 會先寫入
+目標旁的暫存檔，完成後再改名，因此中斷的下載不會留下不完整的檔案，也不會損壞既有的檔案。若目標所在的目錄不允許建立檔案，但目標本身可以寫入，則直接寫入目標，此時中斷的下載會留下不完整的內容。
 
 ## 排隊與取消
 
@@ -259,6 +267,9 @@ const file = await client.files.upload(data, { filename, contentType });
 await client.tasks.run({ model: 'seedance-2-5', input: { prompt, image_url: file.url } });
 ```
 
+檔案未通過驗證時（例如不是可讀取的圖片、音訊或影片檔），會拋出 `FileRejectedError`。它繼承 `VberError`
+而不是 `APIError`，因此需要另外處理。
+
 ## 資源庫
 
 以 `purpose: "library"` 上傳的檔案會保留在帳戶的資源庫中，直到你刪除為止（一次性的輸入檔會在一天後過期）。資源庫以 SHA-256
@@ -354,7 +365,8 @@ const response = await client.responses.create({ model, input: 'Write a tagline.
 | `GatewayTimeoutError` | 504 | `timeout` |
 
 `MaxCostExceededError` 繼承 `BillingError`；三個 422 類別繼承 `UnprocessableEntityError`；5xx 類別繼承
-`ServerError`。用戶端這一側的失敗是 `APIConnectionError` 及其子類別 `APITimeoutError`。
+`ServerError`。用戶端這一側的失敗是 `APIConnectionError` 及其子類別 `APITimeoutError`、`WaitTimeoutError`、
+`TaskFailedError` 與 `FileRejectedError`（上傳的檔案未通過驗證）；以上全部都繼承 `VberError`。
 
 `TaskNotCancellableError` 繼承 `ConflictError`，`QueueFullError` 繼承 `RateLimitError`。呼叫本身從不
 拋出 `queue_timeout`：它是排隊超過最長排隊時間的任務（不收費）其 `TaskFailedError` 的 `code`。
@@ -403,7 +415,10 @@ try {
   自身的並行上限為 0）。
 - 每個 POST 都帶有 `Idempotency-Key`（`sdk-<uuid>`），每次重試都相同：API 會重送第一次的結果，而不會
   執行並扣費兩次。傳入你自己的 `idempotencyKey`，就能讓請求跨行程安全地重複送出（鍵保留 24 小時）。
-- `timeout` 限制單次嘗試；串流與下載在收到標頭之前受它限制，之後則由你的 `signal` 控制。
+- `timeout` 限制單次嘗試，包含讀取回應主體：回應途中斷線或停滯時，會與完全沒有回應時一樣重試。串流與
+  下載在收到標頭之前受它限制，之後則由你的 `signal` 控制，而且一旦開始就不會重試。
+- 建立時的 `wait` 若比逾時時間更長，SDK 會自動延長該次呼叫的逾時時間。你自己的 `fetch` 若有自己的逾時，
+  請設為 75 秒以上，這是帶 `Prefer: wait` 的呼叫最長所需的時間。
 
 ## Webhook
 

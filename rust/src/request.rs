@@ -86,8 +86,7 @@ pub(crate) struct Sent {
 }
 
 fn retryable(e: &ApiError) -> bool {
-    // The model is not available to the account, or the key's own limit is 0: waiting cannot help.
-    if e.code == "concurrency_limit_exceeded" && e.details.as_ref().is_some_and(|d| d.limit == 0) {
+    if e.limit_is_zero() {
         return false;
     }
     match e.status {
@@ -179,10 +178,23 @@ fn set(h: &mut HeaderMap, k: &str, v: &str) -> Result<()> {
     Ok(())
 }
 
-fn connection(timeout: bool, source: Option<reqwest::Error>) -> Error {
+pub(crate) fn connection(timeout: bool, source: Option<reqwest::Error>) -> Error {
     Error::Connection {
         timeout: timeout || source.as_ref().is_some_and(reqwest::Error::is_timeout),
-        source,
+        source: source.map(host_only),
+        task_id: None,
+    }
+}
+
+/// The error with its URL cut down to the origin: reqwest prints the whole URL, and that of a
+/// result file or a pre-signed upload carries its signature in the query.
+fn host_only(e: reqwest::Error) -> reqwest::Error {
+    let origin = e
+        .url()
+        .and_then(|u| Url::parse(&u.origin().ascii_serialization()).ok());
+    match origin {
+        Some(o) => e.without_url().with_url(o),
+        None => e.without_url(),
     }
 }
 
@@ -193,6 +205,7 @@ impl Client {
         let retries = o.max_retries.unwrap_or(cfg.max_retries);
         let mut timeout = o.timeout.filter(|d| !d.is_zero()).unwrap_or(cfg.timeout);
         if let Some(w) = o.wait {
+            // The attempt must outlast the server-side wait, or a created task is reported as a timeout.
             timeout = timeout.max(Duration::from_secs(u64::from(w) + 15));
         }
 
@@ -245,13 +258,17 @@ impl Client {
         let mut attempt = 0u32;
         loop {
             let last = attempt >= retries;
-            let deadline = crate::time::deadline(timeout);
+            let mut deadline = crate::time::deadline(timeout);
             let mut req = cfg
                 .http
                 .request(call.method.clone(), url.clone())
                 .headers(h.clone());
             if let Some((bytes, _)) = &call.body {
                 req = req.body(bytes.clone());
+            }
+            if o.wait.is_some() {
+                // Over a shorter `timeout` of the caller's own HTTP client settings.
+                req = req.timeout(timeout);
             }
             let sent = if call.stream {
                 Ok(req.send().await)
@@ -283,24 +300,22 @@ impl Client {
                     meta,
                 });
             }
-            let read = timeout_at(deadline, resp.bytes()).await;
-            let body = match read {
+            if call.stream {
+                // Refused: what is left to read is an ordinary error body.
+                deadline = crate::time::deadline(timeout);
+            }
+            let body = match timeout_at(deadline, resp.bytes()).await {
                 Ok(Ok(b)) => b,
-                Ok(Err(e)) => {
-                    if !last && !ok {
+                failed => {
+                    if !last {
                         sleep(backoff(attempt)).await;
                         attempt += 1;
                         continue;
                     }
-                    return Err(connection(false, Some(e)));
-                }
-                Err(_) => {
-                    if !last && !ok {
-                        sleep(backoff(attempt)).await;
-                        attempt += 1;
-                        continue;
-                    }
-                    return Err(connection(true, None));
+                    return Err(match failed {
+                        Ok(Err(e)) => connection(false, Some(e)),
+                        _ => connection(true, None),
+                    });
                 }
             };
             if ok {
@@ -364,6 +379,7 @@ pub(crate) fn decode<T: DeserializeOwned + SetResponse>(
     let mut out: T = serde_json::from_slice(text).map_err(|source| Error::Decode {
         request_id: meta.request_id.clone(),
         source,
+        task_id: None,
     })?;
     out.set_response(meta, body);
     Ok(out)

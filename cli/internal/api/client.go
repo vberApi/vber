@@ -1,5 +1,5 @@
 // Package api is the CLI's client of the public /v1 API. It speaks only the public contract
-// (api/openapi.yaml): responses are decoded into the declared public types or passed through
+// (https://www.vber.ai/openapi.json): responses are decoded into the declared public types or passed through
 // verbatim for --json output.
 package api
 
@@ -31,8 +31,15 @@ type Client struct {
 	debug     io.Writer
 	// sleep is replaceable in tests.
 	sleep func(context.Context, time.Duration) error
-	// MaxRetries bounds automatic retries of safe requests (rate limits, 503, connection errors).
+	// MaxRetries bounds automatic retries of safe requests (rate limits, 503, a request still
+	// running under the same Idempotency-Key, connection errors, timeouts).
 	MaxRetries int
+	// readTimeout and runTimeout bound one attempt: runTimeout that of a billable request, whose
+	// answer may take as long as the model does, readTimeout every other. runTimeout is well past
+	// the API's own limit on a synchronous call (10 minutes), since this clock starts earlier
+	// (connect, upload, admission): the API's 504 then arrives instead of an abandoned attempt
+	// whose retry under the same key is refused with 409 request_in_progress.
+	readTimeout, runTimeout time.Duration
 }
 
 // Options configure a Client.
@@ -64,15 +71,14 @@ func New(o Options) (*Client, error) {
 	}
 	return &Client{
 		base: u, key: o.APIKey, http: hc, userAgent: o.UserAgent, debug: o.Debug,
-		sleep: sleepCtx, MaxRetries: 2,
+		sleep: sleepCtx, MaxRetries: 2, readTimeout: 90 * time.Second, runTimeout: 12 * time.Minute,
 	}, nil
 }
 
-// DefaultHTTPClient has connection and header timeouts but no overall timeout (streams and
-// downloads may legitimately run for a long time; contexts bound them instead).
+// DefaultHTTPClient has connection timeouts but none for the answer: the client bounds each attempt
+// by what the request does, and streams may legitimately run for a long time.
 func DefaultHTTPClient() *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone() //nolint:forcetypeassert // the stdlib default is always *http.Transport
-	tr.ResponseHeaderTimeout = 90 * time.Second
 	tr.TLSHandshakeTimeout = 15 * time.Second
 	return &http.Client{
 		Transport: tr,
@@ -171,6 +177,14 @@ type Request struct {
 	Content string // Content-Type for a raw body
 	// Idempotent marks a POST as safe to retry (it carries an Idempotency-Key).
 	Idempotent bool
+	// DryRun marks a request that only prices: it carries a key like the real one but charges nothing.
+	DryRun bool
+}
+
+// billable reports whether the request can be charged: a POST under an Idempotency-Key that is not
+// a dry run.
+func (r Request) billable() bool {
+	return r.Method == http.MethodPost && r.Header.Get("Idempotency-Key") != "" && !r.DryRun
 }
 
 // NewIdempotencyKey returns a random UUIDv4-shaped key.
@@ -186,22 +200,18 @@ func NewIdempotencyKey() string {
 // Do runs the request, retries what is safe to retry and decodes a JSON success body into out
 // (when non-nil). Errors are *Error for API answers.
 func (c *Client) Do(ctx context.Context, r Request, out any) (*Response, error) {
-	resp, err := c.send(ctx, r)
+	resp, lost, err := c.send(ctx, r, false)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		// The API answered, so the request reached it; only the answer was lost.
-		if ctx.Err() != nil {
-			return nil, unanswered(r, true, c.base.Host, ctx.Err())
-		}
-		return nil, unanswered(r, true, c.base.Host, &NetworkError{Err: err, Host: c.base.Host, Sent: true})
+		return nil, err // never: send has read the whole body
 	}
 	res := &Response{Status: resp.StatusCode, Header: resp.Header, RequestID: resp.Header.Get("X-Request-Id"), Cost: resp.Header.Get("X-Cost"), Body: body}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return res, decodeError(resp, body)
+	if !success(resp) {
+		return res, c.refused(r, lost, decodeError(resp, body))
 	}
 	if out != nil {
 		if err := json.Unmarshal(body, out); err != nil {
@@ -214,19 +224,24 @@ func (c *Client) Do(ctx context.Context, r Request, out any) (*Response, error) 
 // Open runs the request and returns the live response for streaming or binary bodies. The caller
 // closes the body. Non-2xx answers are returned as *Error with the body already consumed.
 func (c *Client) Open(ctx context.Context, r Request) (*http.Response, error) {
-	resp, err := c.send(ctx, r)
+	resp, lost, err := c.send(ctx, r, true)
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+	if !success(resp) {
 		defer func() { _ = resp.Body.Close() }()
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return nil, decodeError(resp, body)
+		body, _ := io.ReadAll(resp.Body)
+		return nil, c.refused(r, lost, decodeError(resp, body))
 	}
 	return resp, nil
 }
 
-func (c *Client) send(ctx context.Context, r Request) (*http.Response, error) {
+func success(resp *http.Response) bool { return resp.StatusCode >= 200 && resp.StatusCode <= 299 }
+
+// send runs the request with its retries. The body of the response has been read in full, except
+// that of a success when stream is set. lost reports that an earlier attempt was written in full
+// and never answered: it may have run, whatever this answer says.
+func (c *Client) send(ctx context.Context, r Request, stream bool) (resp *http.Response, lost bool, err error) {
 	var payload []byte
 	var raw io.Reader
 	switch b := r.Body.(type) {
@@ -234,13 +249,16 @@ func (c *Client) send(ctx context.Context, r Request) (*http.Response, error) {
 	case io.Reader:
 		raw = b
 	default:
-		var err error
 		if payload, err = json.Marshal(b); err != nil {
-			return nil, fmt.Errorf("encoding request: %w", err)
+			return nil, false, fmt.Errorf("encoding request: %w", err)
 		}
 	}
 	retryable := raw == nil && (r.Method == http.MethodGet || r.Idempotent)
-	// sent records whether any attempt wrote the whole request: after that, a failure without an
+	timeout := c.readTimeout
+	if r.billable() {
+		timeout = c.runTimeout
+	}
+	// sent records whether the attempt wrote the whole request: after that, a failure without an
 	// answer may still have run (and been charged) on the API side.
 	var sent atomic.Bool
 	tctx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(i httptrace.WroteRequestInfo) {
@@ -251,39 +269,99 @@ func (c *Client) send(ctx context.Context, r Request) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
 		req, err := c.newRequest(tctx, r, payload, raw)
 		if err != nil {
-			return nil, err
+			return nil, lost, err
 		}
 		start := time.Now()
 		c.debugf("→ %s %s", r.Method, req.URL.Redacted())
-		resp, err := c.http.Do(req)
+		sent.Store(false)
+		resp, err := c.attempt(req, timeout, stream)
+		var wait time.Duration
 		if err != nil {
+			lost = lost || sent.Load()
 			if ctx.Err() != nil {
-				return nil, unanswered(r, sent.Load(), c.base.Host, ctx.Err())
+				return nil, lost, unanswered(r, lost, c.base.Host, ctx.Err())
 			}
 			c.debugf("← %s (%s)", err, time.Since(start).Round(time.Millisecond))
-			if retryable && attempt < c.MaxRetries {
-				if serr := c.sleep(ctx, backoff(attempt, 0)); serr != nil {
-					return nil, unanswered(r, sent.Load(), c.base.Host, serr)
-				}
-				continue
+			if !retryable || attempt >= c.MaxRetries {
+				return nil, lost, unanswered(r, lost, c.base.Host, &NetworkError{Err: err, Host: c.base.Host, Sent: lost})
 			}
-			return nil, unanswered(r, sent.Load(), c.base.Host, &NetworkError{Err: err, Host: c.base.Host, Sent: sent.Load()})
-		}
-		c.debugf("← %d %s (%s)", resp.StatusCode, resp.Header.Get("X-Request-Id"), time.Since(start).Round(time.Millisecond))
-		if retryable && attempt < c.MaxRetries && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable) {
-			wait := retryAfter(resp)
-			if wait <= 30*time.Second && !unavailablePool(resp) {
-				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-				_ = resp.Body.Close()
-				if serr := c.sleep(ctx, backoff(attempt, wait)); serr != nil {
-					return nil, unanswered(r, sent.Load(), c.base.Host, serr)
-				}
-				continue
+		} else {
+			c.debugf("← %d %s (%s)", resp.StatusCode, resp.Header.Get("X-Request-Id"), time.Since(start).Round(time.Millisecond))
+			var again bool
+			wait, again = retryAnswer(resp)
+			if !again || !retryable || attempt >= c.MaxRetries || wait > maxRetryWait {
+				return resp, lost, nil
 			}
 		}
-		return resp, nil
+		if serr := c.sleep(ctx, backoff(attempt, wait)); serr != nil {
+			return nil, lost, unanswered(r, lost, c.base.Host, serr)
+		}
 	}
 }
+
+// attempt runs one attempt of a request, bounded by timeout: until the whole answer has been read
+// or, for the success of a stream, until its headers arrived.
+func (c *Client) attempt(req *http.Request, timeout time.Duration, stream bool) (*http.Response, error) {
+	ctx, cancel := context.WithCancelCause(req.Context())
+	expired := &timeoutError{after: timeout}
+	timer := time.AfterFunc(timeout, func() { cancel(expired) })
+	fail := func(err error) (*http.Response, error) {
+		timer.Stop()
+		if errors.Is(context.Cause(ctx), expired) {
+			err = expired
+		}
+		cancel(nil)
+		return nil, err
+	}
+	resp, err := c.http.Do(req.WithContext(ctx))
+	if err != nil {
+		return fail(err)
+	}
+	if stream && success(resp) {
+		if !timer.Stop() {
+			_ = resp.Body.Close()
+			return fail(expired)
+		}
+		resp.Body = &streamBody{ReadCloser: resp.Body, release: func() { cancel(nil) }}
+		return resp, nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	_ = resp.Body.Close()
+	if err != nil {
+		return fail(err)
+	}
+	timer.Stop()
+	cancel(nil)
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	return resp, nil
+}
+
+// streamBody releases the attempt's context when the caller closes the stream.
+type streamBody struct {
+	io.ReadCloser
+	release func()
+}
+
+func (b *streamBody) Close() error {
+	defer b.release()
+	return b.ReadCloser.Close()
+}
+
+// timeoutError: an attempt got no complete answer in time.
+type timeoutError struct{ after time.Duration }
+
+func (e *timeoutError) Error() string { return "no complete answer within " + e.limit() }
+
+// limit is the time allowed, "10m" rather than "10m0s".
+func (e *timeoutError) limit() string {
+	d := e.after.String()
+	if strings.HasSuffix(d, "m0s") {
+		return strings.TrimSuffix(d, "0s")
+	}
+	return d
+}
+
+func (e *timeoutError) Timeout() bool { return true }
 
 func (c *Client) newRequest(ctx context.Context, r Request, payload []byte, raw io.Reader) (*http.Request, error) {
 	u := *c.base
@@ -329,39 +407,27 @@ func (c *Client) debugf(format string, args ...any) {
 	}
 }
 
-// unavailablePool reports a 429 concurrency_limit_exceeded whose limit is 0 — a pool's (the model is
-// not available to the account) or the API key's own (it may start nothing) — so a retry cannot
-// succeed. The body is read and put back.
-func unavailablePool(resp *http.Response) bool {
-	if resp.StatusCode != http.StatusTooManyRequests {
-		return false
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	_ = resp.Body.Close()
-	resp.Body = io.NopCloser(bytes.NewReader(body))
-	if err != nil {
-		return false
-	}
-	var env struct {
-		Error *struct {
-			Code    string        `json:"code"`
-			Details *ErrorDetails `json:"details"`
-		} `json:"error"`
-	}
-	if json.Unmarshal(body, &env) != nil || env.Error == nil || env.Error.Code != "concurrency_limit_exceeded" || env.Error.Details == nil {
-		return false
-	}
-	return env.Error.Details.Limit != nil && *env.Error.Details.Limit == 0
-}
+// maxRetryWait is the longest Retry-After an automatic retry waits for; a longer one is reported.
+const maxRetryWait = 30 * time.Second
 
-func retryAfter(resp *http.Response) time.Duration {
-	if s := resp.Header.Get("Retry-After"); s != "" {
-		var n int
-		if _, err := fmt.Sscanf(s, "%d", &n); err == nil && n >= 0 {
-			return time.Duration(n) * time.Second
-		}
+// retryAnswer reports whether an answer is worth repeating the same request for, and how long it
+// asks to wait: a rate limit, 503, and the 409 of a request still running under this
+// Idempotency-Key. Not a 429 concurrency_limit_exceeded whose limit is 0 — a pool's (the model is
+// not available to the account) or the API key's own (it may start nothing) — since waiting does
+// not change that. The body is read and put back.
+func retryAnswer(resp *http.Response) (wait time.Duration, again bool) {
+	switch resp.StatusCode {
+	case http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable:
+	default:
+		return 0, false
 	}
-	return 0
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	e := decodeError(resp, body)
+	if resp.StatusCode == http.StatusConflict && e.Code != codeInProgress {
+		return 0, false
+	}
+	return e.RetryAfter, !e.ZeroLimit()
 }
 
 func backoff(attempt int, floor time.Duration) time.Duration {
@@ -395,7 +461,11 @@ type NetworkError struct {
 }
 
 func (e *NetworkError) Error() string {
-	if e.Sent {
+	var te *timeoutError
+	switch {
+	case e.Sent && errors.As(e.Err, &te):
+		return fmt.Sprintf("no complete answer from %s within %s", e.Host, te.limit())
+	case e.Sent:
 		return fmt.Sprintf("the connection to %s closed without a complete answer: %v", e.Host, rootCause(e.Err))
 	}
 	return fmt.Sprintf("could not reach %s: %v", e.Host, rootCause(e.Err))
@@ -404,9 +474,10 @@ func (e *NetworkError) Error() string {
 func (e *NetworkError) Unwrap() error { return e.Err }
 
 // UnansweredError wraps the failure of a billable request (a POST carrying an Idempotency-Key)
-// that ended without an answer: a network failure or an interruption. When Sent, the API may have
-// received it and run it; repeating it under IdempotencyKey returns that first result instead of
-// running (and charging) it again. Err keeps its own meaning (a *NetworkError, context.Canceled…).
+// that ended without a known outcome: a network failure, an interruption, a server error, or a
+// first attempt still running. When Sent, the API may have received it and run it; repeating it
+// under IdempotencyKey returns that first result instead of running (and charging) it again. Err
+// keeps its own meaning (a *NetworkError, an *Error, context.Canceled…).
 type UnansweredError struct {
 	Err            error
 	IdempotencyKey string
@@ -418,16 +489,28 @@ func (e *UnansweredError) Error() string { return e.Err.Error() }
 
 func (e *UnansweredError) Unwrap() error { return e.Err }
 
-// unanswered wraps err for a keyed POST and returns it unchanged otherwise.
+// unanswered wraps err for a billable request and returns it unchanged otherwise.
 func unanswered(r Request, sent bool, host string, err error) error {
-	key := ""
-	if r.Header != nil {
-		key = r.Header.Get("Idempotency-Key")
-	}
-	if r.Method != http.MethodPost || key == "" || err == nil {
+	if !r.billable() || err == nil {
 		return err
 	}
-	return &UnansweredError{Err: err, IdempotencyKey: key, Sent: sent, Host: host}
+	return &UnansweredError{Err: err, IdempotencyKey: r.Header.Get("Idempotency-Key"), Sent: sent, Host: host}
+}
+
+// refused is the error of a non-2xx answer: with the key, for a billable request whose outcome it
+// leaves open. Those are a server error that was not charged (a charged one is final for its key),
+// a first attempt that is still running, and a refusal that says nothing about an earlier attempt
+// that was lost.
+func (c *Client) refused(r Request, lost bool, e *Error) error {
+	open := e.Status >= 500 || e.Status == http.StatusRequestTimeout || e.Code == codeInProgress
+	switch e.Status {
+	case http.StatusPaymentRequired, http.StatusConflict, http.StatusTooManyRequests:
+		open = open || lost
+	}
+	if !open || strings.Trim(e.Cost, "0.") != "" {
+		return e
+	}
+	return unanswered(r, true, c.base.Host, e)
 }
 
 func rootCause(err error) error {

@@ -113,6 +113,11 @@ public final class Webhooks {
         return "t=" + ts + ",v1=" + hmacHex(secret, ts, payload);
     }
 
+    /** Same, for a raw body held as a String (encoded as UTF-8). */
+    public static String sign(String rawBody, String secret, Instant at) {
+        return sign(rawBody.getBytes(StandardCharsets.UTF_8), secret, at);
+    }
+
     /** The task snapshot of a task.* event. */
     public static Task task(WebhookEvent event) {
         return Json.MAPPER.convertValue(event.data(), Task.class);

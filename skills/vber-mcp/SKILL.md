@@ -48,11 +48,13 @@ floats. Treat each paid call as a purchase you make on the user's behalf.
 
 - `list_models` (filter `modality`: `video`, `image`, `audio`, `text`, `embedding`) gives IDs,
   endpoints and the account's prices. `get_model` gives the input JSON Schema: use only parameters
-  it lists, with values from its enums and ranges.
+  it lists, with values from its enums and ranges. Never put `dry_run`, `stream`, `stream_options`,
+  `model` or `max_cost` inside `parameters` or `input`: they are refused. `estimate_cost` is the dry run.
 - `generate_image` answers at once for fast models; slower ones start a task — continue with
   `wait_task`. A result that carries a `task` says `status: task_created` while the task waits or
   runs; with `wait_seconds` it may already say `succeeded` (or `failed`, `canceled`), with its
-  `result_urls`.
+  `result_urls`. Send `n` above 1 only when the model's `input_schema` has `n`; otherwise call once
+  per image, and give the user the total.
 - Video and other long jobs: `create_video_task` (video models) or `create_task` (any asynchronous
   model), then `wait_task` (waits at most 60 s per call; call again while `timed_out` is true) or
   `get_task`. Do not poll `get_task` in a tight loop.
@@ -70,7 +72,8 @@ floats. Treat each paid call as a purchase you make on the user's behalf.
   `create_file_upload` for a local file) and pass the file id (`file_…`) wherever a URL input is
   taken. `get_file_usage` says whether the library is open and takes new files; opening it is the
   user's own step in the console, under Library. `list_files`, `update_file` and `delete_file`
-  manage what it holds.
+  manage what it holds. `list_files` with `folder: ""` lists only the files in no folder; add
+  `recursive: true`, or leave `folder` out, for all of them. `delete_file` is permanent: ask first.
 - Successful generation results carry `cost` (the final charge). Tasks carry `cost_estimate` while
   running and `cost` when finished. With an agent key a call is bound to the amount the policy or
   the user accepted — its quote — so a task's `max_cost` shows that amount, even when you sent a

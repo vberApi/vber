@@ -2,6 +2,13 @@ import type { ErrorCode, ErrorType, Modality, Money, Task, TaskError } from './t
 
 /** Base class of every error this SDK throws. */
 export class VberError extends Error {
+  /**
+   * The task `tasks.run()` / `tasks.wait()` was waiting for, on every error they throw once its ID
+   * is known (also in `message`). The task may still be running: retrieve it or wait for it again
+   * instead of creating a new one.
+   */
+  declare readonly taskId?: string;
+
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, options);
     this.name = new.target.name;
@@ -153,21 +160,28 @@ export class ServiceUnavailableError extends ServerError {}
 /** 504 `timeout`: the synchronous request timed out and was refunded. */
 export class GatewayTimeoutError extends ServerError {}
 
-/** The request never produced a response (DNS, TLS, connection reset...). */
+/** The connection failed (DNS, TLS, reset ...), or was lost before the whole response was read. */
 export class APIConnectionError extends VberError {}
-/** No response within the configured `timeout`. */
+/** No complete response within the configured `timeout`. */
 export class APITimeoutError extends APIConnectionError {}
 
 /**
  * `tasks.wait()` / `tasks.run()` gave up before the task reached a terminal status. The task keeps
  * running (or waiting in its queue); `task` is the last state seen. A `queued` task can still be
- * canceled free of charge.
+ * canceled free of charge. When no poll of a wait by ID was answered, `task` has only its `id` and
+ * `cause` is the last poll's error.
  */
 export class WaitTimeoutError extends VberError {
-  constructor(readonly task: Task) {
+  constructor(readonly task: Task, options?: { cause?: unknown }) {
     const where =
       task.status === 'queued' && task.queue_position != null ? `queued (position ${task.queue_position})` : task.status;
-    super(`task ${task.id} is still ${where} after the wait timeout`);
+    super(
+      where
+        ? `task ${task.id} is still ${where} after the wait timeout`
+        : `no state of task ${task.id} was received within the wait timeout`,
+      options,
+    );
+    Object.assign(this, { taskId: task.id });
   }
 }
 
@@ -186,6 +200,7 @@ export class TaskFailedError extends VberError {
         ? `task ${task.id} ${task.status}: ${err.code}: ${err.message}`
         : `task ${task.id} ${task.status}`,
     );
+    Object.assign(this, { taskId: task.id });
     this.code = err?.code;
     this.type = err?.type;
     this.param = err?.param;

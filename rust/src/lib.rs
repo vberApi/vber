@@ -12,6 +12,9 @@ mod time;
 mod types;
 mod webhooks;
 
+#[cfg(test)]
+mod resilience_tests;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -93,6 +96,8 @@ pub(crate) struct Inner {
     pub(crate) headers: Vec<(String, String)>,
     pub(crate) http: reqwest::Client,
     pub(crate) webhook_secrets: Vec<String>,
+    /// How long a wait goes on without one good poll (shorter in tests).
+    pub(crate) poll_grace: Duration,
 }
 
 /// The vber.ai API client. Clone it freely: clones share one connection pool.
@@ -155,7 +160,7 @@ impl ClientBuilder {
         self
     }
 
-    /// Bounds one attempt of a buffered call (default 10 minutes). Streams and downloads are not
+    /// Bounds one attempt of a buffered call, reading its body included (default 10 minutes). Streams and downloads are not
     /// bounded: drop them to stop.
     pub fn timeout(mut self, d: Duration) -> Self {
         self.timeout = Some(d);
@@ -184,6 +189,8 @@ impl ClientBuilder {
 
     /// The underlying HTTP client's settings (proxies, TLS roots, connection pool). The SDK turns
     /// its redirect following off: it follows redirects to result files itself, without the key.
+    /// A `read_timeout` also cuts a create that waits for its task (`Prefer: wait`, up to 60 s):
+    /// keep it above 75 s, or prefer [`timeout`](Self::timeout).
     pub fn http_client(mut self, builder: reqwest::ClientBuilder) -> Self {
         self.http = Some(builder);
         self
@@ -259,6 +266,7 @@ impl ClientBuilder {
                 headers: self.headers,
                 http,
                 webhook_secrets,
+                poll_grace: Duration::from_secs(300),
             }),
         })
     }

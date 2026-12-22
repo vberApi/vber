@@ -17,7 +17,7 @@ final class Speech extends Resource
      */
     public function create(array $params, array $options = []): BinaryResponse
     {
-        [$response, $meta] = $this->t->send('POST', '/v1/audio/speech', json: self::body($params), headers: ['Accept' => 'audio/*'], options: $options);
+        [$response, $meta] = $this->t->send('POST', '/v1/audio/speech', json: self::body($params), headers: ['Accept' => 'audio/*'], options: $options, stream: true);
         return new BinaryResponse($response->getBody(), $response->getHeaderLine('Content-Type') ?: null, $meta);
     }
 

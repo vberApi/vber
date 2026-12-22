@@ -44,11 +44,11 @@ func newRunChatCmd(a *App) *cobra.Command {
 		Short: "Chat with a text model (streams the answer)",
 		Long: `Chat with a text model. The answer streams to the terminal as it is generated. Without a
 prompt (and with a terminal) an interactive conversation starts; with a pipe, standard input is the
-prompt.`,
+prompt. Beside a prompt, piped input is only read with a trailing "-", which appends it to the prompt.`,
 		Example: `
 vber models list --modality text      # the chat model IDs and their prices
 vber run chat <chat-model-id> "Write a haiku about a mosaic"
-git diff | vber run chat <chat-model-id> "Review this change:" --max-tokens 800 --max-cost 0.05
+git diff | vber run chat <chat-model-id> "Review this change:" --max-tokens 800 --max-cost 0.05 -
 vber run chat <chat-model-id> --image ./chart.png "What does this chart show?"
 vber run chat <chat-model-id> "Summarise" --messages @history.json --json`,
 		Args:              cobra.MinimumNArgs(1),
@@ -248,9 +248,14 @@ func (a *App) chatTurn(ctx context.Context, client *api.Client, model string, ms
 			defer func() { o.cap, a.cap = prev, prevApp }()
 		}
 	}
+	// Chosen here so that every failure after the request was sent can name it.
+	key := o.idemKey
+	if key == "" {
+		key = api.NewIdempotencyKey()
+	}
 	if o.dryRun || o.noStream || a.jsonOut() {
 		live := a.live(a.withNote("Thinking", estimate))
-		res, err := client.Generate(ctx, "/v1/chat/completions", o.body(model, msgs, false), o.idemKey)
+		res, err := client.Generate(ctx, "/v1/chat/completions", o.body(model, msgs, false), key)
 		live.Stop()
 		if err != nil {
 			return "", err
@@ -263,7 +268,7 @@ func (a *App) chatTurn(ctx context.Context, client *api.Client, model string, ms
 		}
 		var cc api.ChatCompletion
 		if err := json.Unmarshal(res.Body, &cc); err != nil {
-			return "", fmt.Errorf("unexpected answer: %w", err)
+			return "", unreadable(client, key, err)
 		}
 		text := ""
 		if len(cc.Choices) > 0 {
@@ -283,10 +288,6 @@ func (a *App) chatTurn(ctx context.Context, client *api.Client, model string, ms
 	}
 
 	h := http.Header{}
-	key := o.idemKey
-	if key == "" {
-		key = api.NewIdempotencyKey()
-	}
 	h.Set("Idempotency-Key", key)
 	live := a.live(a.withNote("Thinking", estimate))
 	resp, err := client.Open(ctx, api.Request{Method: http.MethodPost, Path: "/v1/chat/completions", Body: o.body(model, msgs, true), Header: h, Idempotent: true})
@@ -332,6 +333,10 @@ func (a *App) chatTurn(ctx context.Context, client *api.Client, model string, ms
 			// the error event carries that cost (the same amount a rerun under key replays in X-Cost).
 			if usage != nil && ch.Error.Cost == "" {
 				ch.Error.Cost = usage.Cost
+			}
+			if ch.Error.Type == "api_error" && !charged(ch.Error.Cost) {
+				ch.Error.Status = http.StatusBadGateway // the event carries none; hints go by it
+				return text.String(), &api.UnansweredError{Err: ch.Error, IdempotencyKey: key, Sent: true, Host: client.Host()}
 			}
 			return text.String(), ch.Error
 		}
@@ -462,7 +467,8 @@ func (a *App) chatREPL(ctx context.Context, client *api.Client, model string, ba
 			}
 			var ae *api.Error
 			if errors.As(err, &ae) {
-				msg, hint, _ := a.describe(ctx, err)
+				// The bare API error: "rerun the same command" is no advice inside a conversation.
+				msg, hint, _ := a.describe(ctx, ae)
 				fmt.Fprintf(a.Stderr, "  %s %s\n", st.Danger(ui.GlyphFail), ui.Sanitize(msg))
 				if hint != "" {
 					fmt.Fprintf(a.Stderr, "    %s %s\n", st.Accent(ui.GlyphArrow), hint)
