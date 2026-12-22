@@ -57,4 +57,7 @@ public class ApiException extends VberException {
     public Map<String, String> headers() { return headers; }
     /** Raw response body. */
     public String body() { return body; }
+
+    @Override
+    boolean outcomeUnknown() { return "request_in_progress".equals(code); }
 }

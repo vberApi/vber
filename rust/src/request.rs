@@ -8,7 +8,7 @@ use reqwest::{Method, StatusCode, Url};
 use serde::de::DeserializeOwned;
 use tokio::time::{sleep, timeout_at};
 
-use crate::error::{ApiError, Error, ErrorKind, Result, header, parse_retry_after};
+use crate::error::{ApiError, Error, ErrorKind, IN_PROGRESS, Result, header, parse_retry_after};
 use crate::types::{ConcurrencySlots, RateLimit, ResponseMeta, SetResponse};
 use crate::{Client, RequestOptions};
 
@@ -85,12 +85,16 @@ pub(crate) struct Sent {
     pub meta: ResponseMeta,
 }
 
+/// How long one call goes on repeating a request answered `request_in_progress`: the API's own limit
+/// on a synchronous call, after which the first attempt has ended either way (2 s in unit tests).
+const IN_PROGRESS_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 600 });
+
 fn retryable(e: &ApiError) -> bool {
     if e.limit_is_zero() {
         return false;
     }
     match e.status {
-        409 => e.code.is_empty() || e.code == "request_in_progress",
+        409 => e.code.is_empty() || e.code == IN_PROGRESS,
         429 | 503 => true,
         _ => false,
     }
@@ -178,11 +182,16 @@ fn set(h: &mut HeaderMap, k: &str, v: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn connection(timeout: bool, source: Option<reqwest::Error>) -> Error {
+pub(crate) fn connection(
+    timeout: bool,
+    source: Option<reqwest::Error>,
+    idempotency_key: Option<String>,
+) -> Error {
     Error::Connection {
         timeout: timeout || source.as_ref().is_some_and(reqwest::Error::is_timeout),
         source: source.map(host_only),
         task_id: None,
+        idempotency_key,
     }
 }
 
@@ -256,6 +265,9 @@ impl Client {
         }
 
         let mut attempt = 0u32;
+        // How often, and for how long in all, the call has waited for its first attempt to finish.
+        let mut busy = 0u32;
+        let mut waited = Duration::ZERO;
         loop {
             let last = attempt >= retries;
             let mut deadline = crate::time::deadline(timeout);
@@ -284,8 +296,8 @@ impl Client {
                         continue;
                     }
                     return Err(match failed {
-                        Ok(Err(e)) => connection(false, Some(e)),
-                        _ => connection(true, None),
+                        Ok(Err(e)) => connection(false, Some(e), key),
+                        _ => connection(true, None, key),
                     });
                 }
             };
@@ -313,8 +325,8 @@ impl Client {
                         continue;
                     }
                     return Err(match failed {
-                        Ok(Err(e)) => connection(false, Some(e)),
-                        _ => connection(true, None),
+                        Ok(Err(e)) => connection(false, Some(e), key),
+                        _ => connection(true, None, key),
                     });
                 }
             };
@@ -330,11 +342,28 @@ impl Client {
                 && Url::parse(&cfg.base_url)
                     .ok()
                     .is_none_or(|b| b.origin() != url.origin());
-            let err = if foreign {
+            let mut err = if foreign {
                 storage_error(status.as_u16(), &call.method, &url, headers)
             } else {
                 ApiError::from_response(status.as_u16(), body, headers)
             };
+            err.idempotency_key.clone_from(&key);
+            if key.is_some() && retries > 0 && err.status == 409 && err.code == IN_PROGRESS {
+                // An earlier attempt is still running. Giving up here loses its result, and running
+                // the call again under a new key pays for it twice: wait for it, outside the retry
+                // count.
+                let told = err.retry_after.filter(|d| !d.is_zero());
+                let delay = told.unwrap_or_else(|| backoff(busy));
+                if told.is_some_and(|d| d > cfg.max_retry_delay)
+                    || waited.saturating_add(delay) > IN_PROGRESS_WAIT
+                {
+                    return Err(err.into());
+                }
+                sleep(delay).await;
+                waited += delay;
+                busy += 1;
+                continue;
+            }
             if !last {
                 let delay = if call.external {
                     status.is_server_error().then(|| backoff(attempt))

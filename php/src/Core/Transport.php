@@ -25,6 +25,11 @@ use Vber\Version;
 final class Transport
 {
     private const RETRY_STATUS = [409 => true, 429 => true, 503 => true];
+    /**
+     * How many seconds one call goes on repeating a request answered request_in_progress: the API's
+     * own limit on a synchronous call, after which the first attempt has ended either way.
+     */
+    private const IN_PROGRESS_WAIT = 600.0;
     /** How many seconds the timeout of an attempt exceeds the Prefer: wait it carries. */
     private const WAIT_MARGIN = 15;
     /**
@@ -112,6 +117,9 @@ final class Transport
         $host = (string) parse_url($url, PHP_URL_HOST);
         $storage = $external && self::origin($url) !== self::origin($this->baseUrl);
 
+        // How often, and for how long in all, the call has waited for its first attempt to finish.
+        $busy = 0;
+        $waited = 0.0;
         for ($attempt = 0; ; $attempt++) {
             $last = $attempt >= $retries;
             $pause = self::backoff($attempt);
@@ -136,7 +144,7 @@ final class Transport
                     ($this->sleep)($pause);
                     continue;
                 }
-                throw $e;
+                throw $e->forKey($key);
             } catch (ClientExceptionInterface $e) {
                 $timeout = self::isTimeout($e);
                 if (!$last && ($timeout || self::isNetwork($e)) && self::before($until, $pause)) {
@@ -146,9 +154,10 @@ final class Transport
                 // The client's own message can name the whole (pre-signed) URL: only its reason is
                 // kept, and the original stays on the previous exception.
                 $reason = self::reason($e);
-                throw $timeout
+                $failure = $timeout
                     ? new TimeoutException("no response from $host within the timeout" . ($reason === '' ? '' : ": $reason"), 0, $e)
                     : new ConnectionException("connection to $host failed" . ($reason === '' ? '' : ": $reason"), 0, $e);
+                throw $failure->forKey($key);
             }
             $meta = self::meta($response, $key);
             if ($ok) {
@@ -157,6 +166,21 @@ final class Transport
             $error = $storage
                 ? Errors::download($response, self::shownHost($url), upload: $method !== 'GET')
                 : Errors::fromResponse($response);
+            $error->forKey($key);
+            if ($key !== null && $retries > 0 && $status === 409 && $error->errorCode === 'request_in_progress') {
+                // An earlier attempt is still running. Giving up here loses its result, and running the
+                // call again under a new key pays for it twice: wait for it, outside the retry count.
+                $told = (float) $error->retryAfter;
+                $delay = $told > 0 ? $told : self::backoff($busy);
+                if ($told > $this->maxRetryDelay || $waited + $delay > self::IN_PROGRESS_WAIT) {
+                    throw $error;
+                }
+                ($this->sleep)($delay);
+                $waited += $delay;
+                $busy++;
+                $attempt--;
+                continue;
+            }
             if (!$last) {
                 $delay = null;
                 if ($external && $status >= 500) {

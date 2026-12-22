@@ -11,4 +11,7 @@ public class ConnectionException extends VberException {
     public ConnectionException(String message, Throwable cause) {
         super(message, cause);
     }
+
+    @Override
+    boolean outcomeUnknown() { return true; }
 }

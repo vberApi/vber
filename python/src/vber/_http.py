@@ -8,7 +8,6 @@ generators that yield :class:`Request` / :class:`Sleep` steps; :func:`drive` and
 from __future__ import annotations
 
 import asyncio
-import itertools
 import os
 import platform
 import random
@@ -28,6 +27,10 @@ from ._version import __version__
 
 RETRY_STATUS = frozenset({409, 429, 503})
 """Statuses retried automatically, with the same Idempotency-Key."""
+
+IN_PROGRESS_WAIT = 600.0
+"""Seconds one call goes on repeating a request answered ``request_in_progress``: the API's own limit on
+a synchronous call, after which the first attempt has ended either way."""
 
 FileTuple = Tuple[str, bytes, Optional[str]]
 
@@ -296,6 +299,11 @@ def retryable(err: APIError) -> bool:
     return True
 
 
+def in_progress(err: APIError) -> bool:
+    """The first request under the same Idempotency-Key is still running."""
+    return err.status == 409 and err.code == "request_in_progress"
+
+
 def transient(err: VberError) -> bool:
     """Whether polling a task goes on after this error: a lost connection, a timeout, 408, 429
     (unless its limit is 0) or any 5xx says nothing about the task."""
@@ -367,6 +375,33 @@ def _error_delay(cfg: Config, req: Request, attempt: int, err: APIError) -> Opti
     return retry_delay(attempt, err, cfg.max_retry_delay) if retryable(err) else None
 
 
+class _Busy:
+    """The wait of one call for its first attempt to finish (409 ``request_in_progress``). Giving up
+    loses that attempt's result, and running the call again under a new key pays for it twice, so
+    this wait is not part of the retry count."""
+
+    def __init__(self) -> None:
+        self.count = 0
+        self.waited = 0.0
+
+    def delay(self, cfg: Config, req: Request, key: Optional[str], err: APIError) -> Optional[float]:
+        """Seconds until the request is repeated; ``None`` when this is not that case or the wait is over."""
+        retries = req.options.get("max_retries")
+        if not key or not in_progress(err) or (cfg.max_retries if retries is None else retries) <= 0:
+            return None
+        after = err.retry_after or backoff(self.count)
+        if (err.retry_after or 0.0) > cfg.max_retry_delay or self.waited + after > IN_PROGRESS_WAIT:
+            return None
+        self.count += 1
+        self.waited += after
+        return after
+
+
+def _keyed(err: VberError, key: Optional[str]) -> VberError:
+    err.idempotency_key = key
+    return err
+
+
 class SyncTransport:
     def __init__(self, cfg: Config, http_client: Optional[httpx.Client]) -> None:
         self.cfg = cfg
@@ -376,7 +411,9 @@ class SyncTransport:
     def execute(self, req: Request) -> Any:
         url, headers, key = build(self.cfg, req)
         stream = _streamed(req)
-        for attempt in itertools.count():
+        attempt = 0
+        busy = _Busy()
+        while True:
             try:
                 hreq = self.http.build_request(req.method, url, headers=headers, timeout=_timeout(self.cfg, req), **_params(req), **body_of(req))
                 resp = self.http.send(hreq, stream=stream, follow_redirects=False)
@@ -398,18 +435,24 @@ class SyncTransport:
                 delay = backoff(attempt)
                 if _again(self.cfg, req, attempt, delay):
                     time.sleep(delay)
+                    attempt += 1
                     continue
                 if isinstance(e, httpx.TimeoutException):
-                    raise APITimeoutError(f"no response within the timeout ({reason_of(e)})") from e
-                raise APIConnectionError(f"connection to {httpx.URL(url).host} failed: {reason_of(e)}") from e
+                    raise _keyed(APITimeoutError(f"no response within the timeout ({reason_of(e)})"), key) from e
+                raise _keyed(APIConnectionError(f"connection to {httpx.URL(url).host} failed: {reason_of(e)}"), key) from e
             meta = meta_of(resp, key)
             if not ok:
                 err = _error(self.cfg, req, resp)
-                wait = _error_delay(self.cfg, req, attempt, err)
+                pause = busy.delay(self.cfg, req, key, err)
+                if pause is not None:
+                    time.sleep(pause)
+                    continue
+                wait = None if key and in_progress(err) else _error_delay(self.cfg, req, attempt, err)
                 if wait is not None and _again(self.cfg, req, attempt, wait):
                     time.sleep(wait)
+                    attempt += 1
                     continue
-                raise err
+                raise _keyed(err, key)
             if req.kind == "stream":
                 wrapper = req.stream_wrapper or Stream
                 return wrapper(resp, req.stream_cls, meta)
@@ -429,8 +472,6 @@ class SyncTransport:
                 finally:
                     resp.close()
             return decode(req, resp, meta)
-        raise VberError("unreachable")  # pragma: no cover
-
     def close(self) -> None:
         if self.owned:
             self.http.close()
@@ -445,7 +486,9 @@ class AsyncTransport:
     async def execute(self, req: Request) -> Any:
         url, headers, key = build(self.cfg, req)
         stream = _streamed(req)
-        for attempt in itertools.count():
+        attempt = 0
+        busy = _Busy()
+        while True:
             try:
                 hreq = self.http.build_request(req.method, url, headers=headers, timeout=_timeout(self.cfg, req), **_params(req), **body_of(req))
                 resp = await self.http.send(hreq, stream=stream, follow_redirects=False)
@@ -467,18 +510,24 @@ class AsyncTransport:
                 delay = backoff(attempt)
                 if _again(self.cfg, req, attempt, delay):
                     await asyncio.sleep(delay)
+                    attempt += 1
                     continue
                 if isinstance(e, httpx.TimeoutException):
-                    raise APITimeoutError(f"no response within the timeout ({reason_of(e)})") from e
-                raise APIConnectionError(f"connection to {httpx.URL(url).host} failed: {reason_of(e)}") from e
+                    raise _keyed(APITimeoutError(f"no response within the timeout ({reason_of(e)})"), key) from e
+                raise _keyed(APIConnectionError(f"connection to {httpx.URL(url).host} failed: {reason_of(e)}"), key) from e
             meta = meta_of(resp, key)
             if not ok:
                 err = _error(self.cfg, req, resp)
-                wait = _error_delay(self.cfg, req, attempt, err)
+                pause = busy.delay(self.cfg, req, key, err)
+                if pause is not None:
+                    await asyncio.sleep(pause)
+                    continue
+                wait = None if key and in_progress(err) else _error_delay(self.cfg, req, attempt, err)
                 if wait is not None and _again(self.cfg, req, attempt, wait):
                     await asyncio.sleep(wait)
+                    attempt += 1
                     continue
-                raise err
+                raise _keyed(err, key)
             if req.kind == "stream":
                 wrapper = req.stream_wrapper or AsyncStream
                 return wrapper(resp, req.stream_cls, meta)
@@ -498,8 +547,6 @@ class AsyncTransport:
                 finally:
                     await resp.aclose()
             return decode(req, resp, meta)
-        raise VberError("unreachable")  # pragma: no cover
-
     async def close(self) -> None:
         if self.owned:
             await self.http.aclose()

@@ -3,7 +3,7 @@ title: Python SDK
 description: The official Python client — sync and asyncio, fully typed, built on httpx.
 sdk: python
 package: vber
-version: 0.2.0
+version: 0.2.1
 install: pip install vber
 order: 2
 ---
@@ -34,7 +34,7 @@ async_client = AsyncVber()
 | `api_key` | `VBER_API_KEY` | Your key (`sk-vb-…`). Pass `None` to read the public catalogue anonymously. |
 | `base_url` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
 | `timeout` | `600` | Seconds one attempt may wait to connect, or for the next bytes of the response. |
-| `max_retries` | `2` | Retries after connection errors, timeouts, `409 request_in_progress`, `429` and `503`. |
+| `max_retries` | `2` | Retries after connection errors, timeouts, `429` and `503`; `0` also turns off the wait for a request still running. |
 | `max_retry_delay` | `60` | Longest `Retry-After` waited out automatically; a longer one is raised at once. |
 | `default_headers` | — | Extra headers on every API request (never sent to result downloads). |
 | `webhook_secret` | `VBER_WEBHOOK_SECRET` | Secret(s) for `client.webhooks.verify()`. |
@@ -417,7 +417,7 @@ except vber.ModelRetiredError as e:
 
 ## Retries, timeouts and idempotency
 
-- Connection errors, timeouts, `409 request_in_progress`, `429` and `503` are retried `max_retries`
+- Connection errors, timeouts, `429` and `503` are retried `max_retries`
   times with exponential backoff (0.5 s, 1 s, 2 s … with jitter), waiting exactly `Retry-After` when
   the API sends it. A `Retry-After` longer than `max_retry_delay` is raised at once. Never retried:
   `409 task_not_cancellable`, and a `429 concurrency_limit_exceeded` whose `details["limit"]` is `0`
@@ -425,6 +425,11 @@ except vber.ModelRetiredError as e:
 - Every POST carries an `Idempotency-Key` (`sdk-<uuid>`), the same on every retry: the API replays
   the first result instead of running and charging twice. Pass your own `idempotency_key=` to make a
   request safe to repeat across processes (keys are kept for 24 hours).
+- A `409 request_in_progress` means an earlier attempt of the same call is still running. It does
+  not count as a retry: the call is repeated under the same key for up to 10 minutes (`max_retries`
+  0 turns this off), so you get the first result instead of an error. Every error of a POST carries
+  the key it was sent under in `e.idempotency_key`: to try again, repeat the same call with that
+  key. A new key could run and charge it twice.
 - `timeout` also covers reading the response body: a connection that is lost or stalls in the middle of a
   response is retried like one that never answered. Streams and result downloads are not retried once
   they have begun.

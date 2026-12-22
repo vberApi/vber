@@ -31,8 +31,9 @@ type Client struct {
 	debug     io.Writer
 	// sleep is replaceable in tests.
 	sleep func(context.Context, time.Duration) error
-	// MaxRetries bounds automatic retries of safe requests (rate limits, 503, a request still
-	// running under the same Idempotency-Key, connection errors, timeouts).
+	// MaxRetries bounds automatic retries of safe requests (rate limits, 503, connection errors,
+	// timeouts). A request still running under the same Idempotency-Key is waited for apart from
+	// them, for inProgressWait; 0 turns both off.
 	MaxRetries int
 	// readTimeout and runTimeout bound one attempt: runTimeout that of a billable request, whose
 	// answer may take as long as the model does, readTimeout every other. runTimeout is well past
@@ -266,6 +267,9 @@ func (c *Client) send(ctx context.Context, r Request, stream bool) (resp *http.R
 			sent.Store(true)
 		}
 	}})
+	// How often, and for how long in all, this call has waited for its first attempt to finish.
+	var busy int
+	var waited time.Duration
 	for attempt := 0; ; attempt++ {
 		req, err := c.newRequest(tctx, r, payload, raw)
 		if err != nil {
@@ -288,7 +292,23 @@ func (c *Client) send(ctx context.Context, r Request, stream bool) (resp *http.R
 		} else {
 			c.debugf("← %d %s (%s)", resp.StatusCode, resp.Header.Get("X-Request-Id"), time.Since(start).Round(time.Millisecond))
 			var again bool
-			wait, again = retryAnswer(resp)
+			var running bool
+			wait, again, running = retryAnswer(resp)
+			if running && retryable && c.MaxRetries > 0 {
+				// Giving up here loses the result of the first attempt; a rerun under a new key would
+				// pay for it twice.
+				pause := backoff(min(busy, 4), wait)
+				if wait > maxRetryWait || waited+pause > inProgressWait {
+					return resp, lost, nil
+				}
+				if serr := c.sleep(ctx, pause); serr != nil {
+					return nil, lost, unanswered(r, lost, c.base.Host, serr)
+				}
+				waited += pause
+				busy++
+				attempt--
+				continue
+			}
 			if !again || !retryable || attempt >= c.MaxRetries || wait > maxRetryWait {
 				return resp, lost, nil
 			}
@@ -410,24 +430,28 @@ func (c *Client) debugf(format string, args ...any) {
 // maxRetryWait is the longest Retry-After an automatic retry waits for; a longer one is reported.
 const maxRetryWait = 30 * time.Second
 
+// inProgressWait is how long one call goes on repeating a request whose first attempt is still
+// running: the API's own limit on a synchronous call, after which that attempt has ended either way.
+const inProgressWait = 10 * time.Minute
+
 // retryAnswer reports whether an answer is worth repeating the same request for, and how long it
 // asks to wait: a rate limit, 503, and the 409 of a request still running under this
 // Idempotency-Key. Not a 429 concurrency_limit_exceeded whose limit is 0 — a pool's (the model is
 // not available to the account) or the API key's own (it may start nothing) — since waiting does
-// not change that. The body is read and put back.
-func retryAnswer(resp *http.Response) (wait time.Duration, again bool) {
+// not change that. running is that 409. The body is read and put back.
+func retryAnswer(resp *http.Response) (wait time.Duration, again, running bool) {
 	switch resp.StatusCode {
 	case http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable:
 	default:
-		return 0, false
+		return 0, false, false
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	e := decodeError(resp, body)
-	if resp.StatusCode == http.StatusConflict && e.Code != codeInProgress {
-		return 0, false
+	if resp.StatusCode == http.StatusConflict {
+		return e.RetryAfter, e.InProgress(), e.InProgress()
 	}
-	return e.RetryAfter, !e.ZeroLimit()
+	return e.RetryAfter, !e.ZeroLimit(), false
 }
 
 func backoff(attempt int, floor time.Duration) time.Duration {

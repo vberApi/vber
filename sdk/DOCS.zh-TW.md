@@ -3,7 +3,7 @@ title: Go SDK
 description: 官方 Go 用戶端：只用標準函式庫、支援 context、以迭代器處理分頁。
 sdk: go
 package: go.vber.ai/sdk
-version: 0.2.0
+version: 0.2.1
 install: go get go.vber.ai/sdk
 order: 3
 ---
@@ -37,7 +37,7 @@ client, err := vber.NewClient(
 | `WithAPIKey` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。`WithAnonymous()` 不帶金鑰讀取公開的模型目錄。 |
 | `WithBaseURL` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
 | `WithTimeout` | 10 分鐘 | 單次緩衝式嘗試的時間上限，包含讀取回應主體；串流與下載由 context 控制。 |
-| `WithMaxRetries` | 2 | 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 之後的重試次數。 |
+| `WithMaxRetries` | 2 | 連線錯誤、逾時、`429` 與 `503` 之後的重試次數；設為 `0` 時，也不會等待仍在執行的請求。 |
 | `WithMaxRetryDelay` | 60 秒 | 自動等待的 `Retry-After` 上限；更長的會立即回傳錯誤。 |
 | `WithHeader` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
 | `WithHTTPClient` | `&http.Client{}` | 你自己的用戶端（代理伺服器、transport、測試）。 |
@@ -428,12 +428,17 @@ if errors.Is(err, vber.ErrModelRetired) && errors.As(err, &apiErr) && apiErr.Det
 
 ## 重試、逾時與冪等
 
-- 連線錯誤與逾時（包含讀取回應主體期間）、`409 request_in_progress`、`429` 與 `503` 會以指數退避
+- 連線錯誤與逾時（包含讀取回應主體期間）、`429` 與 `503` 會以指數退避
   重試（0.5 秒、1 秒、2 秒…… 並加上隨機抖動）；API 送出 `Retry-After` 時則恰好等待該時間。長於 `WithMaxRetryDelay` 的 `Retry-After`
   會立即回傳錯誤。不會重試的有：`409 task_not_cancellable`，以及 `Details.Limit` 為 `0` 的
   `429 concurrency_limit_exceeded`（該模型不對你的帳戶開放，或你的 API 金鑰自身的並行上限為 0）。
 - 每個 POST 都帶有 `Idempotency-Key`（`sdk-<uuid>`），每次重試都相同：API 會重送第一次的結果，而不會
   執行並扣費兩次。`WithIdempotencyKey` 能讓請求跨行程安全地重複送出（鍵保留 24 小時）。
+- `409 request_in_progress` 表示同一次呼叫先前的嘗試仍在執行。它不計入重試次數：呼叫會以相同的鍵重複
+  送出，最長 10 分鐘（`WithMaxRetries` 設為 0 時關閉），讓你取得第一次的結果而不是錯誤。每個 POST 的
+  錯誤都會在 `IdempotencyKey` 中帶有送出時使用的鍵：要再試一次，請以該鍵重複相同的呼叫，換用新的鍵可
+  能會執行並扣費兩次。context 本身的錯誤不帶鍵：若可能重複已取消的呼叫，請自行設定
+  `WithIdempotencyKey`。
 - `WithWait` 與 `Tasks.Run` 會在逾時較短時，把該次嘗試的逾時提高到等待時間加 15 秒，你自己的
   `http.Client` 所設的逾時也一樣。你的 transport 所設的 `ResponseHeaderTimeout` 無法提高：等待時間會改為比它
   短 15 秒，因此要等滿 60 秒，請設為 75 秒以上。若你自己的 `RoundTripper` 不是 `*http.Transport`（包裝器、

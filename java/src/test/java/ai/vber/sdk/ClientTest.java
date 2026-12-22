@@ -81,7 +81,7 @@ class ClientTest {
             Account a = Support.client(s, new ArrayList<>(), b -> b.header("X-Trace", "abc")).account().retrieve();
             Support.Req r = s.call(0);
             assertEquals("Bearer " + Support.KEY, r.header("Authorization"));
-            assertTrue(r.header("User-Agent").startsWith("vber-sdk-java/0.2.0"));
+            assertTrue(r.header("User-Agent").startsWith("vber-sdk-java/0.2.1"));
             assertEquals("abc", r.header("X-Trace"));
             assertNull(r.header("Idempotency-Key"));
             assertEquals("account", a.object());
@@ -163,6 +163,43 @@ class ClientTest {
             assertEquals(2, s.calls.size());
             assertEquals(s.call(0).header("Idempotency-Key"), s.call(1).header("Idempotency-Key"));
         }
+    }
+
+    @Test
+    void aRunningRequestIsWaitedForOutsideTheRetryCount() {
+        Map<String, Object> busy = Map.of("error", Map.of("type", "conflict_error", "code", "request_in_progress", "message", "m", "request_id", "req_x"));
+        // One retry, spent on the 503; the conflicts do not count.
+        try (Server s = new Server((r, i) -> i == 0 ? Reply.of("error_503") : i < 20 ? Reply.json(409, busy) : Reply.of("task_create"))) {
+            VberClient c = Support.client(s, new ArrayList<>(), b -> b.maxRetries(1));
+            assertEquals("task", c.tasks().create(TaskCreateParams.of("m", Map.of())).object());
+            assertEquals(21, s.calls.size());
+            assertEquals(1, s.calls.stream().map(r -> r.header("Idempotency-Key")).distinct().count());
+        }
+        try (Server s = new Server((r, i) -> Reply.json(409, busy))) {
+            List<Duration> sleeps = new ArrayList<>();
+            VberClient c = Support.client(s, sleeps, b -> b.maxRetries(1));
+            ConflictException e = assertThrows(ConflictException.class, () -> c.tasks().create(TaskCreateParams.of("m", Map.of())));
+            long total = sleeps.stream().mapToLong(Duration::toMillis).sum();
+            assertTrue(total > 590_000 && total <= 600_000, "waited " + total + " ms");
+            String key = s.call(0).header("Idempotency-Key");
+            assertEquals(key, e.idempotencyKey());
+            assertTrue(e.getMessage().contains(key), e.getMessage());
+        }
+        try (Server s = new Server((r, i) -> Reply.json(409, busy))) {
+            VberClient c = Support.client(s, new ArrayList<>(), b -> b.maxRetries(0));
+            assertThrows(ConflictException.class, () -> c.tasks().create(TaskCreateParams.of("m", Map.of())));
+            assertEquals(1, s.calls.size(), "no retries: thrown at once");
+        }
+    }
+
+    @Test
+    void aLostPostNamesItsKey() {
+        VberClient c = VberClient.builder().apiKey("sk-vb-x").baseUrl("http://127.0.0.1:1").maxRetries(0).build();
+        ConnectionException e = assertThrows(ConnectionException.class,
+                () -> c.tasks().create(TaskCreateParams.of("m", Map.of()), RequestOptions.builder().idempotencyKey("order-42").build()));
+        assertEquals("order-42", e.idempotencyKey());
+        assertTrue(e.getMessage().contains("order-42"), e.getMessage());
+        assertNull(assertThrows(ConnectionException.class, () -> c.account().retrieve()).idempotencyKey());
     }
 
     @Test

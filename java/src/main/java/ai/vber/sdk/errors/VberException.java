@@ -4,6 +4,7 @@ package ai.vber.sdk.errors;
 public class VberException extends RuntimeException {
     private static final long serialVersionUID = 1L;
     private String taskId;
+    private String idempotencyKey;
 
     public VberException(String message) {
         super(message);
@@ -28,10 +29,28 @@ public class VberException extends RuntimeException {
     /** Called by the SDK. */
     public final void attachTaskId(String id) { this.taskId = id; }
 
-    /** The message; it names the task when {@link #taskId()} is set. */
+    /**
+     * The Idempotency-Key the failed request was sent under, on every exception of a POST; {@code null}
+     * on others. Repeat the same call with this key and nothing runs or is charged twice.
+     */
+    public final String idempotencyKey() { return idempotencyKey; }
+
+    /** Called by the SDK. */
+    public final void attachIdempotencyKey(String key) { this.idempotencyKey = key; }
+
+    /** Whether the request may have run, or still be running, although it failed. */
+    boolean outcomeUnknown() { return false; }
+
+    /**
+     * The message; it names the task when {@link #taskId()} is set, and the {@link #idempotencyKey()}
+     * when the outcome is unknown (no answer, or still running).
+     */
     @Override
     public String getMessage() {
         String message = super.getMessage();
+        if (idempotencyKey != null && outcomeUnknown()) {
+            message += " (Idempotency-Key " + idempotencyKey + ")";
+        }
         return taskId == null || (message != null && message.contains(taskId)) ? message : message + " (task " + taskId + ")";
     }
 }

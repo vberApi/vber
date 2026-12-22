@@ -3,7 +3,7 @@ title: Python SDK
 description: 官方 Python 用戶端：同步與 asyncio 兩種介面、完整型別標註，以 httpx 為基礎。
 sdk: python
 package: vber
-version: 0.2.0
+version: 0.2.1
 install: pip install vber
 order: 2
 ---
@@ -34,7 +34,7 @@ async_client = AsyncVber()
 | `api_key` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。傳入 `None` 可匿名讀取公開的模型目錄。 |
 | `base_url` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
 | `timeout` | `600` | 單次嘗試中，建立連線或等待下一段回應資料的秒數上限。 |
-| `max_retries` | `2` | 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 之後的重試次數。 |
+| `max_retries` | `2` | 連線錯誤、逾時、`429` 與 `503` 之後的重試次數；設為 `0` 時，也不會等待仍在執行的請求。 |
 | `max_retry_delay` | `60` | 自動等待的 `Retry-After` 上限；更長的會立即引發例外。 |
 | `default_headers` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
 | `webhook_secret` | `VBER_WEBHOOK_SECRET` | `client.webhooks.verify()` 使用的密鑰（可多組）。 |
@@ -394,13 +394,17 @@ except vber.ModelRetiredError as e:
 
 ## 重試、逾時與冪等
 
-- 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 會以指數退避重試 `max_retries` 次（0.5
+- 連線錯誤、逾時、`429` 與 `503` 會以指數退避重試 `max_retries` 次（0.5
   秒、1 秒、2 秒……並加上隨機抖動）；API 送出 `Retry-After` 時則恰好等待該時間。長於 `max_retry_delay`
   的 `Retry-After` 會立即引發例外。不會重試的有：`409 task_not_cancellable`，以及 `details["limit"]`
   為 `0` 的 `429 concurrency_limit_exceeded`（該模型不對你的帳戶開放，或你的 API 金鑰自身的並行上限為
   0）。
 - 每個 POST 都帶有 `Idempotency-Key`（`sdk-<uuid>`），每次重試都相同：API 會重送第一次的結果，而不會
   執行並扣費兩次。傳入你自己的 `idempotency_key=`，就能讓請求跨行程安全地重複送出（鍵保留 24 小時）。
+- `409 request_in_progress` 表示同一次呼叫先前的嘗試仍在執行。它不計入重試次數：呼叫會以相同的鍵重複
+  送出，最長 10 分鐘（`max_retries` 設為 0 時關閉），讓你取得第一次的結果而不是錯誤。每個 POST 的錯
+  誤都會在 `e.idempotency_key` 中帶有送出時使用的鍵：要再試一次，請以該鍵重複相同的呼叫，換用新的鍵
+  可能會執行並扣費兩次。
 - `timeout` 也涵蓋讀取回應主體：回應途中斷線或停滯時，會與完全沒有回應時一樣重試。串流與結果下載一旦
   開始就不會重試。
 - 建立時的 `wait` 若比逾時時間更長，SDK 會自動延長該次呼叫的逾時時間，也會蓋過你自己的 `http_client` 所設的

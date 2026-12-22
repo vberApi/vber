@@ -3,7 +3,7 @@ title: Rust SDK
 description: 官方 Rust 用戶端：以 tokio 非同步執行、有型別的請求與回應，預設使用 rustls。
 sdk: rust
 package: vber
-version: 0.2.0
+version: 0.2.1
 install: cargo add vber
 order: 6
 ---
@@ -41,7 +41,7 @@ let client = Client::builder()
 | `api_key` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。`anonymous()` 不帶金鑰讀取公開的模型目錄。 |
 | `base_url` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
 | `timeout` | 10 分鐘 | 單次緩衝式嘗試的時間上限，包含讀取回應主體；串流與下載會持續到你 drop 它們為止。 |
-| `max_retries` | 2 | 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 之後的重試次數。 |
+| `max_retries` | 2 | 連線錯誤、逾時、`429` 與 `503` 之後的重試次數；設為 `0` 時，也不會等待仍在執行的請求。 |
 | `max_retry_delay` | 60 秒 | 自動等待的 `Retry-After` 上限；更長的會立即回傳錯誤。 |
 | `header` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
 | `http_client` | `vber::reqwest::ClientBuilder::new()` | 你自己的 reqwest 設定（代理伺服器、TLS 根憑證、連線池）。重新導向由 SDK 自行處理。 |
@@ -584,12 +584,16 @@ if let Err(err) = client.tasks().create(params).await {
 
 ## 重試、逾時與冪等
 
-- 連線錯誤與逾時（包含讀取回應主體期間）、`409 request_in_progress`、`429` 與 `503` 會以指數退避
+- 連線錯誤與逾時（包含讀取回應主體期間）、`429` 與 `503` 會以指數退避
   重試（0.5 秒、1 秒、2 秒…… 並加上隨機抖動）；API 送出 `Retry-After` 時則恰好等待該時間。長於 `max_retry_delay` 的 `Retry-After`
   會立即回傳錯誤。不會重試的有：`409 task_not_cancellable`，以及 `details.limit` 為 `0` 的
   `429 concurrency_limit_exceeded`（該模型不對你的帳戶開放，或你的 API 金鑰自身的並行上限為 0）。
 - 每個 POST 都帶有 `Idempotency-Key`（`sdk-<uuid>`），每次重試都相同：API 會重送第一次的結果，而不會
   執行並扣費兩次。`RequestOptions::idempotency_key` 能讓請求跨行程安全地重複送出（鍵保留 24 小時）。
+- `409 request_in_progress` 表示同一次呼叫先前的嘗試仍在執行。它不計入重試次數：呼叫會以相同的鍵重複
+  送出，最長 10 分鐘（`max_retries` 設為 0 時關閉），讓你取得第一次的結果而不是錯誤。每個 POST 的錯
+  誤都會在 `idempotency_key()` 中帶有送出時使用的鍵：要再試一次，請以該鍵重複相同的呼叫，換用新的鍵
+  可能會執行並扣費兩次。
 - `RequestOptions::wait` 與 `tasks().run` 會在逾時較短時，把該次嘗試的逾時提高到等待時間加 15 秒，
   你自己的 `http_client` 設定中的 `timeout` 也一樣。其中的 `read_timeout` 無法提高：請設為 75 秒以上，這是帶 `Prefer: wait` 的呼叫最長所需的時間。
 - drop 一個呼叫的 future 會立即取消它，連同重試、等待與輪詢；以 `tokio::time::timeout` 限制整個呼叫的

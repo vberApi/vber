@@ -89,7 +89,7 @@ final class ClientTest extends TestCase
         $acct = $c->account->retrieve();
         $r = $m->calls[0];
         $this->assertSame('Bearer ' . Support::KEY, $r->getHeaderLine('Authorization'));
-        $this->assertStringStartsWith('vber-sdk-php/0.2.0', $r->getHeaderLine('User-Agent'));
+        $this->assertStringStartsWith('vber-sdk-php/0.2.1', $r->getHeaderLine('User-Agent'));
         $this->assertSame('abc', $r->getHeaderLine('X-Trace'));
         $this->assertFalse($r->hasHeader('Idempotency-Key'));
         $this->assertSame(Support::fixture('account')['response']['headers']['X-Request-Id'], $acct->meta()->requestId);
@@ -166,6 +166,60 @@ final class ClientTest extends TestCase
         $this->assertSame('task', $c->tasks->create(['model' => 'm', 'input' => []])->object);
         $this->assertCount(2, $m->calls);
         $this->assertSame($m->calls[0]->getHeaderLine('Idempotency-Key'), $m->calls[1]->getHeaderLine('Idempotency-Key'));
+    }
+
+    public function testARunningRequestIsWaitedForOutsideTheRetryCount(): void
+    {
+        $busy = fn () => Support::json(409, ['error' => ['type' => 'conflict_error', 'code' => 'request_in_progress', 'message' => 'm', 'request_id' => 'req_x']]);
+        // One retry, spent on the 503; the conflicts do not count.
+        [$c, $m] = Support::client(
+            fn (RequestInterface $r, int $i) => $i === 0 ? Support::respond(Support::fixture('error_503')) : ($i < 20 ? $busy() : Support::respond(Support::fixture('task_create'))),
+            ['max_retries' => 1],
+        );
+        $this->assertSame('task', $c->tasks->create(['model' => 'm', 'input' => []])->object);
+        $this->assertCount(21, $m->calls);
+        $this->assertCount(1, array_unique(array_map(static fn ($r) => $r->getHeaderLine('Idempotency-Key'), (array) $m->calls)));
+
+        [$c, $m, $sleeps] = Support::client($busy, ['max_retries' => 1]);
+        try {
+            $c->tasks->create(['model' => 'm', 'input' => []]);
+            $this->fail('no exception');
+        } catch (Exception\ConflictException $e) {
+            $total = array_sum($sleeps->getArrayCopy());
+            $this->assertTrue($total > 590 && $total <= 600, "waited $total s");
+            $key = $m->calls[0]->getHeaderLine('Idempotency-Key');
+            $this->assertSame($key, $e->idempotencyKey);
+            $this->assertStringContainsString($key, $e->getMessage());
+        }
+
+        [$c, $m] = Support::client($busy, ['max_retries' => 0]);
+        try {
+            $c->tasks->create(['model' => 'm', 'input' => []]);
+            $this->fail('no exception');
+        } catch (Exception\ConflictException) {
+            $this->assertCount(1, $m->calls, 'no retries: thrown at once');
+        }
+    }
+
+    public function testALostPostNamesItsKey(): void
+    {
+        $lost = fn () => throw new class ('reset') extends \RuntimeException implements \Psr\Http\Client\ClientExceptionInterface {
+        };
+        [$c, $m] = Support::client($lost, ['max_retries' => 0]);
+        try {
+            $c->tasks->create(['model' => 'm', 'input' => []]);
+            $this->fail('no exception');
+        } catch (Exception\ConnectionException $e) {
+            $key = $m->calls[0]->getHeaderLine('Idempotency-Key');
+            $this->assertSame($key, $e->idempotencyKey);
+            $this->assertStringContainsString($key, $e->getMessage());
+        }
+        try {
+            $c->account->retrieve();
+            $this->fail('no exception');
+        } catch (Exception\ConnectionException $e) {
+            $this->assertNull($e->idempotencyKey);
+        }
     }
 
     public function testPoolRefusals(): void

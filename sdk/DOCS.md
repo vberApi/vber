@@ -3,7 +3,7 @@ title: Go SDK
 description: The official Go client — standard library only, context-aware, iterators for pagination.
 sdk: go
 package: go.vber.ai/sdk
-version: 0.2.0
+version: 0.2.1
 install: go get go.vber.ai/sdk
 order: 3
 ---
@@ -37,7 +37,7 @@ client, err := vber.NewClient(
 | `WithAPIKey` | `VBER_API_KEY` | Your key (`sk-vb-…`). `WithAnonymous()` reads the public catalogue without one. |
 | `WithBaseURL` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
 | `WithTimeout` | 10 min | Bound of one buffered attempt, reading the body included; streams and downloads are bounded by the context. |
-| `WithMaxRetries` | 2 | Retries after connection errors, timeouts, `409 request_in_progress`, `429` and `503`. |
+| `WithMaxRetries` | 2 | Retries after connection errors, timeouts, `429` and `503`; `0` also turns off the wait for a request still running. |
 | `WithMaxRetryDelay` | 60 s | Longest `Retry-After` waited out automatically; a longer one is returned at once. |
 | `WithHeader` | — | Extra header on every API request (never sent to result downloads). |
 | `WithHTTPClient` | `&http.Client{}` | Your own client (proxies, transports, tests). |
@@ -448,7 +448,7 @@ if errors.Is(err, vber.ErrModelRetired) && errors.As(err, &apiErr) && apiErr.Det
 
 ## Retries, timeouts and idempotency
 
-- Connection errors and timeouts (while the response body is read too), `409 request_in_progress`,
+- Connection errors and timeouts (while the response body is read too),
   `429` and `503` are retried with exponential backoff (0.5 s, 1 s, 2 s … with jitter), waiting
   exactly `Retry-After` when sent. A `Retry-After`
   longer than `WithMaxRetryDelay` is returned at once. Never retried: `409 task_not_cancellable`, and
@@ -457,6 +457,12 @@ if errors.Is(err, vber.ErrModelRetired) && errors.As(err, &apiErr) && apiErr.Det
 - Every POST carries an `Idempotency-Key` (`sdk-<uuid>`), the same on every retry: the API replays the
   first result instead of running and charging twice. `WithIdempotencyKey` makes a request safe to
   repeat across processes (keys are kept for 24 hours).
+- A `409 request_in_progress` means an earlier attempt of the same call is still running. It does
+  not count as a retry: the call is repeated under the same key for up to 10 minutes
+  (`WithMaxRetries` 0 turns this off), so you get the first result instead of an error. Every error
+  of a POST carries the key it was sent under in `IdempotencyKey`: to try again, repeat the same
+  call with that key. A new key could run and charge it twice. The context's own error carries no
+  key: set `WithIdempotencyKey` when you may repeat a call you cancel.
 - `WithWait` and `Tasks.Run` raise the timeout of that attempt to the wait plus 15 s when it is
   shorter, that of your own `http.Client` included. A `ResponseHeaderTimeout` of your own transport
   cannot be raised: the wait stays 15 s under it instead, so keep it at 75 s or more for the full

@@ -53,9 +53,10 @@ class Vber:
 
     ``api_key`` defaults to ``VBER_API_KEY`` (pass ``None`` explicitly for anonymous catalogue
     calls); ``base_url`` to ``VBER_BASE_URL``, then the production API. Connection errors,
-    timeouts, 409 ``request_in_progress``, 429 and 503 are retried ``max_retries`` times, honouring
-    ``Retry-After`` up to ``max_retry_delay`` seconds; every POST carries an Idempotency-Key, reused
-    by its retries.
+    timeouts, 429 and 503 are retried ``max_retries`` times, honouring ``Retry-After`` up to
+    ``max_retry_delay`` seconds; every POST carries an Idempotency-Key, reused by its retries. A
+    request answered 409 ``request_in_progress`` is repeated for up to 10 minutes without counting
+    (``max_retries=0`` turns that off too).
     """
 
     def __init__(

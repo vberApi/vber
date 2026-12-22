@@ -13,6 +13,24 @@ class VberException extends \RuntimeException
      */
     public ?string $taskId = null;
 
+    /**
+     * The Idempotency-Key the failed request was sent under, on every exception of a POST (also in the
+     * message when the outcome is unknown: no answer, or still running). Repeat the same call with
+     * this `idempotency_key` and nothing runs or is charged twice.
+     */
+    public ?string $idempotencyKey = null;
+
+    /** @internal */
+    public function forKey(?string $key): static
+    {
+        $this->idempotencyKey = $key;
+        $open = $this instanceof ConnectionException || ($this instanceof ApiException && $this->errorCode === 'request_in_progress');
+        if ($key !== null && $open && !str_contains($this->message, $key)) {
+            $this->message .= " (Idempotency-Key $key)";
+        }
+        return $this;
+    }
+
     /** @internal */
     public function forTask(string $id): static
     {

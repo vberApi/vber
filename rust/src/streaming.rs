@@ -235,7 +235,7 @@ impl<T: StreamItem> Stream<T> {
                 }
                 Err(e) => {
                     self.end();
-                    return Some(Err(connection(false, Some(e))));
+                    return Some(Err(connection(false, Some(e), None)));
                 }
             }
         }

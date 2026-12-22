@@ -3,7 +3,7 @@ title: TypeScript SDK
 description: The official TypeScript and JavaScript client — Node 18+, Deno, Bun and edge runtimes.
 sdk: typescript
 package: '@vber.ai/sdk'
-version: 0.2.0
+version: 0.2.1
 install: npm install @vber.ai/sdk
 order: 1
 ---
@@ -40,7 +40,7 @@ const client = new Vber({
 | `apiKey` | `VBER_API_KEY` | Your key (`sk-vb-…`). Pass `null` to read the public catalogue anonymously. |
 | `baseURL` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
 | `timeout` | `600000` | Milliseconds one attempt may take, its response body included. |
-| `maxRetries` | `2` | Retries after connection errors, timeouts, `409 request_in_progress`, `429` and `503`. |
+| `maxRetries` | `2` | Retries after connection errors, timeouts, `429` and `503`; `0` also turns off the wait for a request still running. |
 | `maxRetryDelay` | `60000` | Longest `Retry-After` waited out automatically; a longer one is thrown at once. |
 | `defaultHeaders` | — | Extra headers on every API request (never sent to result downloads). |
 | `fetch` | global `fetch` | A custom implementation (proxies, instrumentation, tests). |
@@ -433,7 +433,7 @@ try {
 
 ## Retries, timeouts and idempotency
 
-- Connection errors, timeouts, `409 request_in_progress`, `429` and `503` are retried `maxRetries`
+- Connection errors, timeouts, `429` and `503` are retried `maxRetries`
   times with exponential backoff (0.5 s, 1 s, 2 s … with jitter), waiting exactly `Retry-After` when
   the API sends it. A `Retry-After` longer than `maxRetryDelay` is thrown at once so you can decide.
   Never retried: `409 task_not_cancellable`, and a `429 concurrency_limit_exceeded` whose
@@ -442,6 +442,12 @@ try {
 - Every POST carries an `Idempotency-Key` (`sdk-<uuid>`), the same on every retry: the API replays
   the first result instead of running and charging twice. Pass your own `idempotencyKey` to make a
   request safe to repeat across processes (keys are kept for 24 hours).
+- A `409 request_in_progress` means an earlier attempt of the same call is still running. It does
+  not count as a retry: the call is repeated under the same key for up to 10 minutes (`maxRetries` 0
+  turns this off), so you get the first result instead of an error. Every error of a POST carries
+  the key it was sent under in `idempotencyKey`: to try again, repeat the same call with that key. A
+  new key could run and charge it twice. The reason of your own `signal` carries no key: pass
+  `idempotencyKey` when you may repeat a call you abort.
 - `timeout` bounds one attempt, reading the response body included: a connection that is lost or stalls
   in the middle of a response is retried like one that never answered. Streams and downloads are
   bounded until their headers arrive, then by your `signal`, and are not retried once they have begun.

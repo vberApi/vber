@@ -37,6 +37,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class HttpCore {
     private static final Set<Integer> RETRY_STATUS = Set.of(409, 429, 503);
+    /**
+     * How long one call goes on repeating a request answered request_in_progress: the API's own limit
+     * on a synchronous call, after which the first attempt has ended either way.
+     */
+    private static final Duration IN_PROGRESS_WAIT = Duration.ofMinutes(10);
     /** Headers java.net.http sets itself and refuses to take from callers (e.g. from pre-signed upload instructions). */
     private static final Set<String> RESTRICTED = Set.of("connection", "content-length", "expect", "host", "upgrade");
 
@@ -215,6 +220,9 @@ public final class HttpCore {
         int retries = o.maxRetries() != null ? o.maxRetries() : maxRetries;
         URI uri = URI.create(url);
 
+        // How often, and for how long in all, the call has waited for its first attempt to finish.
+        int busy = 0;
+        Duration waited = Duration.ZERO;
         for (int attempt = 0; ; attempt++) {
             boolean last = attempt >= retries;
             Duration pause = backoff(attempt);
@@ -254,13 +262,13 @@ public final class HttpCore {
                     sleep(pause);
                     continue;
                 }
-                throw new ApiTimeoutException("no response from " + uri.getHost() + " within " + limit, e);
+                throw keyed(new ApiTimeoutException("no response from " + uri.getHost() + " within " + limit, e), key);
             } catch (IOException e) {
                 if (!last && call.allows(pause)) {
                     sleep(pause);
                     continue;
                 }
-                throw new ConnectionException("connection to " + uri.getHost() + " failed: " + reason(e), e);
+                throw keyed(new ConnectionException("connection to " + uri.getHost() + " failed: " + reason(e), e), key);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new VberException("interrupted", e);
@@ -273,6 +281,21 @@ public final class HttpCore {
             ApiException err = storage
                     ? Errors.transfer(!"GET".equals(call.method), status, shownHost(answered), meta.headers())
                     : Errors.make(status, text, meta.headers());
+            keyed(err, key);
+            if (key != null && retries > 0 && status == 409 && "request_in_progress".equals(err.code())) {
+                // An earlier attempt is still running. Giving up here loses its result, and running the
+                // call again under a new key pays for it twice: wait for it, outside the retry count.
+                boolean told = err.retryAfter() != null && !err.retryAfter().isZero();
+                Duration delay = told ? err.retryAfter() : backoff(busy);
+                if ((told && delay.compareTo(maxRetryDelay) > 0) || waited.plus(delay).compareTo(IN_PROGRESS_WAIT) > 0) {
+                    throw err;
+                }
+                sleep(delay);
+                waited = waited.plus(delay);
+                busy++;
+                attempt--;
+                continue;
+            }
             if (!last) {
                 Duration delay = null;
                 if (call.external && status >= 500) {
@@ -291,6 +314,12 @@ public final class HttpCore {
             }
             throw err;
         }
+    }
+
+    /** Records the key a failed POST was sent under. */
+    private static <E extends VberException> E keyed(E e, String key) {
+        e.attachIdempotencyKey(key);
+        return e;
     }
 
     /** A JSON call decoded into a model class, with its meta attached. */

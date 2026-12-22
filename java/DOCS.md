@@ -3,8 +3,8 @@ title: Java SDK
 description: The official Java client — Java 11+, java.net.http, Maven.
 sdk: java
 package: ai.vber:vber-sdk
-version: 0.2.0
-install: Maven dependency ai.vber:vber-sdk:0.2.0
+version: 0.2.1
+install: Maven dependency ai.vber:vber-sdk:0.2.1
 order: 5
 ---
 
@@ -20,11 +20,11 @@ unchecked `VberException`. 繁體中文版：[`DOCS.zh-TW.md`](DOCS.zh-TW.md).
 <dependency>
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.2.0</version>
+  <version>0.2.1</version>
 </dependency>
 ```
 
-Gradle: `implementation("ai.vber:vber-sdk:0.2.0")`.
+Gradle: `implementation("ai.vber:vber-sdk:0.2.1")`.
 
 ## Configure
 
@@ -53,7 +53,7 @@ write one of them with its package.
 | `apiKey` | `VBER_API_KEY` | Your key (`sk-vb-…`). `anonymous()` reads the public catalogue without one. |
 | `baseUrl` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
 | `timeout` | 10 min | One attempt, the reading of its body included; streams and downloads until their headers arrive. An attempt that sends `Prefer: wait` gets at least 15 seconds more than that wait. |
-| `maxRetries` | 2 | Retries after connection errors, timeouts, `409 request_in_progress`, `429` and `503`. |
+| `maxRetries` | 2 | Retries after connection errors, timeouts, `429` and `503`; `0` also turns off the wait for a request still running. |
 | `maxRetryDelay` | 60 s | Longest `Retry-After` waited out automatically; a longer one is thrown at once. |
 | `header` | — | Extra header on every API request (never sent to result downloads). |
 | `httpClient` | redirects off | Your own `java.net.http.HttpClient` (keep `Redirect.NEVER`). |
@@ -436,7 +436,7 @@ try {
 
 ## Retries and idempotency
 
-Connection errors, timeouts, `409 request_in_progress`, `429` and `503` are retried with exponential
+Connection errors, timeouts, `429` and `503` are retried with exponential
 backoff, waiting exactly `Retry-After` when sent (a longer one than `maxRetryDelay` is thrown at
 once). Never retried: `409 task_not_cancellable`, and a `429 concurrency_limit_exceeded` whose
 `details().get("limit")` is `0` (the model is not available to your account, or your API key's own
@@ -444,6 +444,12 @@ concurrency limit is 0). Every POST carries an `Idempotency-Key` (`sdk-<uuid>`),
 retry; set `idempotencyKey` to make a request safe to repeat across processes (keys are kept for 24
 hours). A connection lost while a JSON answer is being read is retried the same way; a stream or a
 download that has started is not.
+
+A `409 request_in_progress` means an earlier attempt of the same call is still running. It does not
+count as a retry: the call is repeated under the same key for up to 10 minutes (`maxRetries` 0 turns
+this off), so you get the first result instead of an error. Every error of a POST carries the key it
+was sent under in `idempotencyKey()`: to try again, repeat the same call with that key. A new key
+could run and charge it twice.
 
 ## Webhooks
 

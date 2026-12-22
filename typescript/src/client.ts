@@ -23,8 +23,8 @@ export interface ClientOptions {
   /** Milliseconds to wait for one attempt (default 600 000 = 10 min). */
   timeout?: number;
   /**
-   * Automatic retries (default 2) after connection errors, timeouts, 409 `request_in_progress`,
-   * 429 and 503.
+   * Automatic retries (default 2) after connection errors, timeouts, 429 and 503; 0 also turns
+   * off the wait, up to 10 minutes, for a request answered 409 `request_in_progress`.
    */
   maxRetries?: number;
   /**

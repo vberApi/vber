@@ -69,7 +69,8 @@ func WithBaseURL(u string) Option { return func(c *config) { c.baseURL = u } }
 // minutes). Streams and downloads are bounded by the context instead.
 func WithTimeout(d time.Duration) Option { return func(c *config) { c.timeout = d } }
 
-// WithMaxRetries sets the automatic retries after connection errors, timeouts, 409 request_in_progress, 429 and 503 (default 2).
+// WithMaxRetries sets the automatic retries after connection errors, timeouts, 429 and 503 (default 2);
+// 0 also turns off the wait, up to 10 minutes, for a request answered 409 request_in_progress.
 func WithMaxRetries(n int) Option { return func(c *config) { c.maxRetries = n } }
 
 // WithMaxRetryDelay is the longest Retry-After waited out automatically (default 60 s); a longer

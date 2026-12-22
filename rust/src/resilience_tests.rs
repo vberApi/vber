@@ -455,3 +455,54 @@ async fn a_locked_directory_gets_the_file_written_in_place() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[tokio::test]
+async fn a_request_still_running_is_waited_for_outside_the_retry_count() {
+    let busy = Answer(409, refusal("request_in_progress"));
+    // One retry, spent on the lost connection; the two conflicts do not count.
+    let s = Stub::start(vec![
+        Reset,
+        busy.clone(),
+        busy.clone(),
+        Answer(200, running()),
+    ])
+    .await;
+    let task = s
+        .client(|b| b.max_retries(1))
+        .tasks()
+        .create(params())
+        .await;
+    assert_eq!(task.unwrap().id, "task_1");
+    assert_eq!(s.count(), 4);
+    let key = s.header(0, "idempotency-key");
+    assert!(key.starts_with("sdk-"));
+    for i in 1..4 {
+        assert_eq!(s.header(i, "idempotency-key"), key);
+    }
+
+    // The wait ends (after 2 s here), and the error names the key; without retries, at once.
+    for (retries, calls) in [(1, 3), (0, 1)] {
+        let s = Stub::start(vec![busy.clone()]).await;
+        let c = s.client(|b| b.max_retries(retries));
+        let err = c.tasks().create(params()).await.unwrap_err();
+        assert!(err.is(ErrorKind::Conflict), "{err}");
+        assert_eq!(s.count(), calls);
+        let key = s.header(0, "idempotency-key");
+        assert_eq!(err.idempotency_key(), Some(key.as_str()));
+        assert!(err.to_string().contains(&key), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn a_lost_post_names_its_key() {
+    let s = Stub::start(vec![Reset]).await;
+    let c = s.client(|b| b);
+    let err = c.tasks().create(params()).await.unwrap_err();
+    let key = s.header(0, "idempotency-key");
+    assert!(err.is_connection());
+    assert_eq!(err.idempotency_key(), Some(key.as_str()));
+    assert!(err.to_string().contains(&key), "{err}");
+    // A GET has none.
+    let err = c.tasks().get("task_1").await.unwrap_err();
+    assert_eq!(err.idempotency_key(), None);
+}

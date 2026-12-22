@@ -442,7 +442,7 @@ impl BinaryResponse {
         self.response
             .chunk()
             .await
-            .map_err(|e| connection(false, Some(e)))
+            .map_err(|e| connection(false, Some(e), None))
     }
 
     /// Reads the whole body.
@@ -450,7 +450,7 @@ impl BinaryResponse {
         self.response
             .bytes()
             .await
-            .map_err(|e| connection(false, Some(e)))
+            .map_err(|e| connection(false, Some(e), None))
     }
 
     /// Streams the body into the file at `path`, replacing one already there; returns the bytes
@@ -782,7 +782,7 @@ impl<'a> Tasks<'a> {
             let cut = deadline.min(give_up).max(Instant::now() + grace / 30);
             let polled = match timeout_at(cut, polls.get(id)).await {
                 Ok(polled) => polled,
-                Err(_) => Err(connection(true, None)),
+                Err(_) => Err(connection(true, None, None)),
             };
             match polled.map_err(|e| e.with_task_id(id)) {
                 Ok(t) => {

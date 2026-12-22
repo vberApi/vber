@@ -58,9 +58,9 @@ Reference: `vber --help`, `vber <command> --help` and the CLI guide, https://www
      that failed after delivering output): that failure is final and charged, its key only returns
      the same error, so tell the user before a new attempt with a new key. If it keeps failing, report it.
 
-   The CLI itself retries a lost connection, a timeout, `429`, `503` and `request_in_progress` twice
-   (waiting out a `Retry-After` of up to 30 seconds), and waits up to 12 minutes per attempt for a
-   synchronous result. So one billable command can take about 37 minutes (three attempts plus the
+   The CLI itself retries a lost connection, a timeout, `429` and `503` twice (waiting out a
+   `Retry-After` of up to 30 seconds), waits up to 10 minutes on `request_in_progress`, and waits up to 12 minutes per attempt for a
+   synchronous result. So one billable command can take about 47 minutes (three attempts plus the
    waits) before it exits: give the process that long, and do not start a second one meanwhile.
    When you gave no key, a failure whose outcome is open names the one it used
    (`error.idempotency_key`). A changed request needs a new key (the old one fails with exit `8`, `idempotency_key_reused`).

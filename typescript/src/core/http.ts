@@ -7,6 +7,7 @@ import {
   parseRetryAfter,
 } from '../errors.js';
 import type { ResponseMeta, WithMeta } from '../types.js';
+import { withIdempotencyKey } from './annotate.js';
 import { reasonOf } from './body.js';
 import { randomUUID, sleep, userAgent } from './runtime.js';
 
@@ -17,8 +18,9 @@ export interface RequestOptions {
   /** Milliseconds one attempt may take, body included; a stream or download is bounded until its headers arrive. */
   timeout?: number;
   /**
-   * Retries after a connection error, a timeout, 409 `request_in_progress`, 429 or 503 (never
-   * after 409 `task_not_cancellable`, nor a 429 of a pool whose limit is 0).
+   * Retries after a connection error, a timeout, 429 or 503 (never after 409
+   * `task_not_cancellable`, nor a 429 of a pool whose limit is 0). A 409 `request_in_progress` is
+   * repeated for up to 10 minutes without counting; 0 turns that off too.
    */
   maxRetries?: number;
   /** Extra headers for this call. */
@@ -56,6 +58,12 @@ export interface CallSpec {
 
 /** What an attempt gets even when the deadline is nearer, in ms. */
 const MIN_ATTEMPT = 10_000;
+
+/**
+ * How long, in ms, one call goes on repeating a request answered `request_in_progress`: the API's own
+ * limit on a synchronous call, after which the first attempt has ended either way.
+ */
+const IN_PROGRESS_WAIT = 600_000;
 
 /** HTTP statuses retried automatically (with the same Idempotency-Key). */
 const RETRY_STATUS = new Set([409, 429, 503]);
@@ -125,6 +133,9 @@ export class HttpCore {
       return true;
     };
 
+    // How often, and for how long in all, the call has waited for its first attempt to finish.
+    let busy = 0;
+    let waited = 0;
     for (let attempt = 0; ; attempt++) {
       const timeout =
         spec.deadline === undefined ? callTimeout : Math.min(callTimeout, Math.max(MIN_ATTEMPT, spec.deadline - Date.now()));
@@ -163,11 +174,22 @@ export class HttpCore {
       }
       if (failure) {
         if (await again(attempt, backoff(attempt))) continue;
-        throw failure;
+        throw withIdempotencyKey(failure, idempotencyKey);
       }
       const meta = readMeta(response!, idempotencyKey);
       if (ok) return { response: response!, meta, controller, text };
-      const error = toError(response!, text);
+      const error = withIdempotencyKey(toError(response!, text), idempotencyKey);
+      if (idempotencyKey !== undefined && maxRetries > 0 && error.status === 409 && error.code === 'request_in_progress') {
+        // An earlier attempt is still running. Giving up here loses its result, and running the call
+        // again under a new key pays for it twice: wait for it, outside the retry count.
+        const delay = retryDelay(busy, error.retryAfter || undefined, this.config.maxRetryDelay);
+        if (delay === undefined || waited + delay > IN_PROGRESS_WAIT) throw error;
+        await sleep(delay, opts.signal);
+        waited += delay;
+        busy++;
+        attempt--;
+        continue;
+      }
       if (isRetryable(error)) {
         const delay = retryDelay(attempt, error.retryAfter, this.config.maxRetryDelay);
         if (delay !== undefined && (await again(attempt, delay))) continue;

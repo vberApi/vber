@@ -3,7 +3,7 @@ title: PHP SDK
 description: 官方 PHP 用戶端：相容 PSR-18、支援 PHP 8.1+，以 Composer 安裝。
 sdk: php
 package: vber/sdk
-version: 0.2.0
+version: 0.2.1
 install: composer require vber/sdk
 order: 4
 ---
@@ -38,7 +38,7 @@ $client = new Vber\Client([
 | `api_key` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。傳入 `null` 可匿名讀取公開的模型目錄。 |
 | `base_url` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
 | `timeout` | `600` | 秒數，套用在 SDK 所建立 Symfony 或 Guzzle 用戶端的每次嘗試上：Symfony 是最長的無資料時間，涵蓋收到回應之前與讀取主體期間（包括串流與下載）；Guzzle 則是整個傳輸的時間。送出 `Prefer: wait` 的嘗試，逾時至少會比該等待時間多 15 秒。只能針對整個用戶端設定，沒有單次呼叫的逾時。 |
-| `max_retries` | `2` | 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 之後的重試次數。 |
+| `max_retries` | `2` | 連線錯誤、逾時、`429` 與 `503` 之後的重試次數；設為 `0` 時，也不會等待仍在執行的請求。 |
 | `max_retry_delay` | `60` | 自動等待的 `Retry-After` 上限；更長的會立即拋出。 |
 | `default_headers` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
 | `http_client` | 自動 | 任何 `Psr\Http\Client\ClientInterface`。請設定為**不**自動跟隨重新導向。SDK 無法變更它的逾時，因此透過它送出的 `Prefer: wait` 最多只要求等待 20 秒，除非以 `http_client_timeout` 告知更長的逾時。 |
@@ -396,12 +396,17 @@ try {
 
 ## 重試與冪等
 
-連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 會以指數退避重試；API 送出 `Retry-After` 時
+連線錯誤、逾時、`429` 與 `503` 會以指數退避重試；API 送出 `Retry-After` 時
 則恰好等待該時間（長於 `max_retry_delay` 的會立即拋出）。不會重試的有：`409 task_not_cancellable`，以
 及 `details['limit']` 為 `0` 的 `429 concurrency_limit_exceeded`（該模型不對你的帳戶開放，或你的 API
 金鑰自身的並行上限為 0）。每個 POST 都帶有 `Idempotency-Key`（`sdk-<uuid>`），每次重試都相同；傳入
 `idempotency_key`，就能讓請求跨行程安全地重複送出（鍵保留 24 小時）。讀取 JSON 回應途中斷線，也會以同樣方式
 重試；已經開始的串流或下載則不會（使用 Guzzle 時，下載會在該次嘗試內整個讀完，因此會重試）。
+
+`409 request_in_progress` 表示同一次呼叫先前的嘗試仍在執行。它不計入重試次數：呼叫會以相同的鍵重複送
+出，最長 10 分鐘（`max_retries` 設為 0 時關閉），讓你取得第一次的結果而不是錯誤。每個 POST 的錯誤都
+會在 `$e->idempotencyKey` 中帶有送出時使用的鍵：要再試一次，請以該鍵重複相同的呼叫，換用新的鍵可能會
+執行並扣費兩次。
 
 ## Webhook
 

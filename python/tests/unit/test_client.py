@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import time
 
 import httpx
@@ -49,7 +50,7 @@ def test_headers_and_meta(make_client) -> None:
     acct = c.account.retrieve()
     h = rec.calls[0].headers
     assert h["authorization"] == f"Bearer {KEY}"
-    assert h["user-agent"].startswith("vber-sdk-python/0.2.0")
+    assert h["user-agent"].startswith("vber-sdk-python/0.2.1")
     assert h["x-trace"] == "abc"
     assert "idempotency-key" not in h
     assert acct.meta is not None and acct.meta.request_id == fixture("account")["response"]["headers"]["X-Request-Id"]
@@ -182,3 +183,77 @@ def test_per_call_timeout_and_extra_body(make_client) -> None:
 def test_context_manager_closes() -> None:
     with vber.Vber(api_key=KEY, base_url="http://api.test") as c:
         assert c.base_url == "http://api.test"
+
+
+BUSY = {"status": 409, "headers": {}, "body": {"error": {"type": "conflict_error", "code": "request_in_progress", "message": "m", "request_id": "req_x"}}}
+
+
+@pytest.fixture
+def waits(monkeypatch: pytest.MonkeyPatch) -> list:
+    """Retry waits pass at once and are recorded."""
+    seen: list = []
+
+    async def nap(seconds: float) -> None:
+        seen.append(seconds)
+
+    monkeypatch.setattr("vber._http.time.sleep", seen.append)
+    monkeypatch.setattr("vber._http.asyncio.sleep", nap)
+    return seen
+
+
+def _lost_then_busy(r: httpx.Request, i: int) -> httpx.Response:
+    if i == 0:
+        raise httpx.ReadError("reset")
+    return respond(BUSY if i < 20 else fixture("task_create"))
+
+
+def test_running_request_is_waited_for_outside_the_retry_count(make_client, waits: list) -> None:
+    # One retry, spent on the lost connection; the conflicts do not count.
+    c, rec = make_client(_lost_then_busy, max_retries=1)
+    assert c.tasks.create(model="m", input={}).object == "task"
+    assert len(rec.calls) == 21 and len({r.headers["idempotency-key"] for r in rec.calls}) == 1
+
+
+def test_running_request_is_waited_for_async(waits: list) -> None:
+    keys: list = []
+
+    def answer(r: httpx.Request) -> httpx.Response:
+        keys.append(r.headers["idempotency-key"])
+        return _lost_then_busy(r, len(keys) - 1)
+
+    async def run() -> None:
+        http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        c = vber.AsyncVber(api_key=KEY, base_url="http://api.test", http_client=http, max_retries=1)
+        assert (await c.tasks.create(model="m", input={})).object == "task"
+        await http.aclose()
+
+    asyncio.run(run())
+    assert len(keys) == 21 and len(set(keys)) == 1
+
+
+def test_wait_for_a_running_request_ends_with_its_key(make_client, waits: list) -> None:
+    c, rec = make_client(lambda r, i: respond(BUSY), max_retries=1)
+    with pytest.raises(vber.ConflictError) as ei:
+        c.tasks.create(model="m", input={})
+    assert 590 < sum(waits) <= 600
+    key = rec.calls[0].headers["idempotency-key"]
+    assert ei.value.idempotency_key == key and key in str(ei.value)
+
+    c, rec = make_client(lambda r, i: respond(BUSY), max_retries=0)
+    with pytest.raises(vber.ConflictError):
+        c.tasks.create(model="m", input={})
+    assert len(rec.calls) == 1
+
+
+def test_lost_post_names_its_key(make_client) -> None:
+    def lose(r: httpx.Request, i: int) -> httpx.Response:
+        raise httpx.ReadError("reset")
+
+    c, rec = make_client(lose, max_retries=0)
+    with pytest.raises(vber.APIConnectionError) as ei:
+        c.tasks.create(model="m", input={})
+    key = rec.calls[0].headers["idempotency-key"]
+    assert ei.value.idempotency_key == key and key in str(ei.value)
+    with pytest.raises(vber.APIConnectionError) as ei:
+        c.account.retrieve()
+    assert ei.value.idempotency_key is None

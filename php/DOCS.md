@@ -3,7 +3,7 @@ title: PHP SDK
 description: The official PHP client — PSR-18 compatible, PHP 8.1+, Composer.
 sdk: php
 package: vber/sdk
-version: 0.2.0
+version: 0.2.1
 install: composer require vber/sdk
 order: 4
 ---
@@ -39,7 +39,7 @@ $client = new Vber\Client([
 | `api_key` | `VBER_API_KEY` | Your key (`sk-vb-…`). Pass `null` to read the public catalogue anonymously. |
 | `base_url` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
 | `timeout` | `600` | Seconds, applied to each attempt of the Symfony or Guzzle client the SDK creates: with Symfony the longest silence, before the response and while its body is read (streams and downloads included); with Guzzle the whole transfer. An attempt that sends `Prefer: wait` gets at least 15 seconds more than that wait. Per client only: there is no per-call timeout. |
-| `max_retries` | `2` | Retries after connection errors, timeouts, `409 request_in_progress`, `429` and `503`. |
+| `max_retries` | `2` | Retries after connection errors, timeouts, `429` and `503`; `0` also turns off the wait for a request still running. |
 | `max_retry_delay` | `60` | Longest `Retry-After` waited out automatically; a longer one is thrown at once. |
 | `default_headers` | — | Extra headers on every API request (never sent to result downloads). |
 | `http_client` | auto | Any `Psr\Http\Client\ClientInterface`. Configure it **not** to follow redirects. The SDK cannot change its timeout, so a `Prefer: wait` sent through it asks for at most 20 seconds, unless `http_client_timeout` says more. |
@@ -425,7 +425,7 @@ try {
 
 ## Retries and idempotency
 
-Connection errors, timeouts, `409 request_in_progress`, `429` and `503` are retried with exponential
+Connection errors, timeouts, `429` and `503` are retried with exponential
 backoff, waiting exactly `Retry-After` when sent (a longer one than `max_retry_delay` is thrown at
 once). Never retried: `409 task_not_cancellable`, and a `429 concurrency_limit_exceeded` whose
 `details['limit']` is `0` (the model is not available to your account, or your API key's own
@@ -433,6 +433,12 @@ concurrency limit is 0). Every POST carries an `Idempotency-Key` (`sdk-<uuid>`),
 retry; pass `idempotency_key` to make a request safe to repeat across processes (keys are kept for 24
 hours). A connection lost while a JSON answer is being read is retried the same way; a stream or a
 download that has started is not (with Guzzle, a download is read whole within its attempt, and is).
+
+A `409 request_in_progress` means an earlier attempt of the same call is still running. It does not
+count as a retry: the call is repeated under the same key for up to 10 minutes (`max_retries` 0
+turns this off), so you get the first result instead of an error. Every error of a POST carries the
+key it was sent under in `$e->idempotencyKey`: to try again, repeat the same call with that key. A
+new key could run and charge it twice.
 
 ## Webhooks
 

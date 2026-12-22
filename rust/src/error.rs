@@ -200,6 +200,9 @@ pub struct ApiError {
     pub details: Option<ErrorDetails>,
     /// The task `Tasks::wait` or `Tasks::run` was waiting for; `None` on every other error.
     pub task_id: Option<String>,
+    /// The `Idempotency-Key` the failed request was sent under, on every error of a POST: repeat
+    /// the same call with it and nothing runs or is charged twice.
+    pub idempotency_key: Option<String>,
     /// The response headers.
     pub headers: HeaderMap,
     /// The raw response body.
@@ -272,6 +275,7 @@ impl ApiError {
             retry_after,
             details: e.details,
             task_id: None,
+            idempotency_key: None,
             headers,
             body,
             kind,
@@ -289,6 +293,7 @@ impl ApiError {
             retry_after: None,
             details: None,
             task_id: None,
+            idempotency_key: None,
             headers: HeaderMap::new(),
             body: Bytes::new(),
             kind,
@@ -325,7 +330,21 @@ impl fmt::Display for ApiError {
         if let Some(id) = &self.request_id {
             write!(f, " (request {id})")?;
         }
+        if self.code == IN_PROGRESS {
+            write_key(f, &self.idempotency_key)?;
+        }
         write_task(f, &self.task_id)
+    }
+}
+
+/// The code of a request whose first attempt, under the same `Idempotency-Key`, is still running.
+pub(crate) const IN_PROGRESS: &str = "request_in_progress";
+
+/// Names the key of a request whose outcome is unknown.
+fn write_key(f: &mut fmt::Formatter<'_>, key: &Option<String>) -> fmt::Result {
+    match key {
+        Some(key) => write!(f, " (Idempotency-Key {key})"),
+        None => Ok(()),
     }
 }
 
@@ -353,6 +372,9 @@ pub enum Error {
         source: Option<reqwest::Error>,
         /// The task `Tasks::wait` or `Tasks::run` was waiting for; `None` on every other error.
         task_id: Option<String>,
+        /// The `Idempotency-Key` a POST was sent under. It may have run all the same: repeat the
+        /// same call with it to get its result without running or paying twice.
+        idempotency_key: Option<String>,
     },
     /// `Tasks::wait` / `Tasks::run` gave up before the task was terminal. The task carries on
     /// (running, or waiting in its queue); this is the last state seen. A queued task can still be
@@ -424,6 +446,18 @@ impl Error {
         }
     }
 
+    /// The `Idempotency-Key` a failed POST was sent under. Repeat the same call with it
+    /// (`RequestOptions::idempotency_key`) and nothing runs or is charged twice.
+    pub fn idempotency_key(&self) -> Option<&str> {
+        match self {
+            Error::Api(e) => e.idempotency_key.as_deref(),
+            Error::Connection {
+                idempotency_key, ..
+            } => idempotency_key.as_deref(),
+            _ => None,
+        }
+    }
+
     pub(crate) fn with_task_id(mut self, id: &str) -> Error {
         match &mut self {
             Error::Api(e) => e.task_id = Some(id.into()),
@@ -460,6 +494,7 @@ impl fmt::Display for Error {
                 timeout,
                 source,
                 task_id,
+                idempotency_key,
             } => {
                 f.write_str(if *timeout {
                     "vber: request timed out"
@@ -469,6 +504,7 @@ impl fmt::Display for Error {
                 if let Some(s) = source {
                     write!(f, ": {s}")?;
                 }
+                write_key(f, idempotency_key)?;
                 write_task(f, task_id)
             }
             Error::WaitTimeout(t) if t.status.as_str().is_empty() => write!(

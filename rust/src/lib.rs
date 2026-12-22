@@ -167,8 +167,9 @@ impl ClientBuilder {
         self
     }
 
-    /// The automatic retries after connection errors, timeouts, `409 request_in_progress`, `429`
-    /// and `503` (default 2).
+    /// The automatic retries after connection errors, timeouts, `429` and `503` (default 2);
+    /// 0 also turns off the wait, up to 10 minutes, for a request answered
+    /// `409 request_in_progress`.
     pub fn max_retries(mut self, n: u32) -> Self {
         self.max_retries = Some(n);
         self

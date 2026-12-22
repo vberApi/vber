@@ -21,7 +21,7 @@ import java.util.Map;
  * }</pre>
  */
 public final class VberClient {
-    public static final String VERSION = "0.2.0";
+    public static final String VERSION = "0.2.1";
     public static final String DEFAULT_BASE_URL = "https://api.vber.ai";
 
     private final String baseUrl;
@@ -123,7 +123,10 @@ public final class VberClient {
         public Builder baseUrl(String url) { this.baseUrl = url; return this; }
         /** Timeout of one attempt (default 10 minutes; until the headers for streams and downloads). */
         public Builder timeout(Duration d) { this.timeout = d; return this; }
-        /** Retries after connection errors, timeouts, 409 request_in_progress, 429 and 503 (default 2). */
+        /**
+         * Retries after connection errors, timeouts, 429 and 503 (default 2); 0 also turns off the wait,
+         * up to 10 minutes, for a request answered 409 request_in_progress.
+         */
         public Builder maxRetries(int n) { this.maxRetries = n; return this; }
         /** Longest Retry-After waited out automatically (default 60 s); longer ones are thrown. */
         public Builder maxRetryDelay(Duration d) { this.maxRetryDelay = d; return this; }

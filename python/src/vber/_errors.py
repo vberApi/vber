@@ -52,8 +52,18 @@ class VberError(Exception):
     ID is known (also in ``str(e)``). The task may still be running: retrieve it or wait for it again
     instead of creating a new one."""
 
+    idempotency_key: Optional[str] = None
+    """The Idempotency-Key the failed request was sent under, on every error of a POST (also in
+    ``str(e)`` when the outcome is unknown: no answer, or still running). Repeat the same call with this
+    ``idempotency_key`` and nothing runs or is charged twice."""
+
+    def _outcome_unknown(self) -> bool:
+        return False
+
     def __str__(self) -> str:
         text = super().__str__()
+        if self.idempotency_key and self._outcome_unknown() and self.idempotency_key not in text:
+            text = f"{text} (Idempotency-Key {self.idempotency_key})"
         return f"{text} (task {self.task_id})" if self.task_id and self.task_id not in text else text
 
 
@@ -93,6 +103,9 @@ class APIError(VberError):
         ``replacement``."""
         self.headers = dict(headers) if headers is not None else {}
         self.body = body
+
+    def _outcome_unknown(self) -> bool:
+        return self.code == "request_in_progress"
 
 
 class BadRequestError(APIError):
@@ -208,6 +221,9 @@ class GatewayTimeoutError(ServerError):
 
 class APIConnectionError(VberError):
     """The connection failed, or was lost before the whole response was read."""
+
+    def _outcome_unknown(self) -> bool:
+        return True
 
 
 class APITimeoutError(APIConnectionError):

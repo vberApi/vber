@@ -3,7 +3,7 @@ title: Rust SDK
 description: The official Rust client — async on tokio, typed requests and responses, rustls by default.
 sdk: rust
 package: vber
-version: 0.2.0
+version: 0.2.1
 install: cargo add vber
 order: 6
 ---
@@ -41,7 +41,7 @@ let client = Client::builder()
 | `api_key` | `VBER_API_KEY` | Your key (`sk-vb-…`). `anonymous()` reads the public catalogue without one. |
 | `base_url` | `VBER_BASE_URL`, then `https://api.vber.ai` | API origin; a trailing `/v1` is accepted. |
 | `timeout` | 10 min | Bound of one buffered attempt, reading the body included; streams and downloads run until you drop them. |
-| `max_retries` | 2 | Retries after connection errors, timeouts, `409 request_in_progress`, `429` and `503`. |
+| `max_retries` | 2 | Retries after connection errors, timeouts, `429` and `503`; `0` also turns off the wait for a request still running. |
 | `max_retry_delay` | 60 s | Longest `Retry-After` waited out automatically; a longer one is returned at once. |
 | `header` | — | Extra header on every API request (never sent to result downloads). |
 | `http_client` | `vber::reqwest::ClientBuilder::new()` | Your own reqwest settings (proxies, TLS roots, pool). The SDK follows redirects itself. |
@@ -609,7 +609,7 @@ if let Err(err) = client.tasks().create(params).await {
 
 ## Retries, timeouts and idempotency
 
-- Connection errors and timeouts (while the response body is read too), `409 request_in_progress`,
+- Connection errors and timeouts (while the response body is read too),
   `429` and `503` are retried with exponential backoff (0.5 s, 1 s, 2 s … with jitter), waiting
   exactly `Retry-After` when sent. A `Retry-After`
   longer than `max_retry_delay` is returned at once. Never retried: `409 task_not_cancellable`, and
@@ -618,6 +618,11 @@ if let Err(err) = client.tasks().create(params).await {
 - Every POST carries an `Idempotency-Key` (`sdk-<uuid>`), the same on every retry: the API replays the
   first result instead of running and charging twice. `RequestOptions::idempotency_key` makes a
   request safe to repeat across processes (keys are kept for 24 hours).
+- A `409 request_in_progress` means an earlier attempt of the same call is still running. It does
+  not count as a retry: the call is repeated under the same key for up to 10 minutes (`max_retries`
+  0 turns this off), so you get the first result instead of an error. Every error of a POST carries
+  the key it was sent under in `idempotency_key()`: to try again, repeat the same call with that
+  key. A new key could run and charge it twice.
 - `RequestOptions::wait` and `tasks().run` raise the timeout of that attempt to the wait plus 15 s when
   it is shorter, the `timeout` of your own `http_client` settings included. A `read_timeout` set there
   cannot be raised: keep it at 75 s or more, the longest a `Prefer: wait` call takes.

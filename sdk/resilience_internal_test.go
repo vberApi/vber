@@ -431,3 +431,58 @@ func TestSaveToALockedDirectoryWritesTheFileInPlace(t *testing.T) {
 		t.Fatalf("a new file in a locked directory: %v", err)
 	}
 }
+
+func TestRequestStillRunningIsWaitedForOutsideTheRetryCount(t *testing.T) {
+	saved := inProgressWait
+	inProgressWait = 2 * time.Second
+	defer func() { inProgressWait = saved }()
+	busy := func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, `{"error":{"type":"conflict_error","code":"request_in_progress","message":"m"}}`)
+	}
+	// One retry, spent on the lost connection; the two conflicts do not count.
+	s := newStub(t, func(w http.ResponseWriter, _ *http.Request, i int) {
+		switch i {
+		case 0:
+			panic(http.ErrAbortHandler)
+		case 1, 2:
+			busy(w)
+		default:
+			_, _ = io.WriteString(w, `{"id":"task_1","status":"processing"}`)
+		}
+	})
+	task, err := s.client(t, WithMaxRetries(1)).Tasks.New(context.Background(), TaskCreateParams{Model: "m"})
+	if err != nil || task.ID != "task_1" || s.count() != 4 {
+		t.Fatalf("%v after %d requests", err, s.count())
+	}
+	for i := 1; i < 4; i++ {
+		if k := s.header(i, "Idempotency-Key"); k == "" || k != s.header(0, "Idempotency-Key") {
+			t.Fatalf("request %d under key %q", i, k)
+		}
+	}
+	// The wait ends, and the error names the key; without retries, at once.
+	for retries, calls := range map[int]int{1: 3, 0: 1} {
+		s := newStub(t, func(w http.ResponseWriter, _ *http.Request, _ int) { busy(w) })
+		_, err := s.client(t, WithMaxRetries(retries)).Tasks.New(context.Background(), TaskCreateParams{Model: "m"})
+		var e *APIError
+		if !errors.As(err, &e) || !errors.Is(err, ErrConflict) || s.count() != calls {
+			t.Fatalf("%d retries: %v after %d requests", retries, err, s.count())
+		}
+		if k := s.header(0, "Idempotency-Key"); e.IdempotencyKey != k || !strings.Contains(err.Error(), k) {
+			t.Fatalf("sent under %q: %v", k, err)
+		}
+	}
+}
+
+func TestLostPostNamesItsKey(t *testing.T) {
+	s := newStub(t, func(http.ResponseWriter, *http.Request, int) { panic(http.ErrAbortHandler) })
+	c := s.client(t)
+	_, err := c.Tasks.New(context.Background(), TaskCreateParams{Model: "m"})
+	var e *ConnectionError
+	if k := s.header(0, "Idempotency-Key"); !errors.As(err, &e) || k == "" || e.IdempotencyKey != k || !strings.Contains(err.Error(), k) {
+		t.Fatalf("sent under %q: %v", k, err)
+	}
+	if _, err := c.Tasks.Get(context.Background(), "task_1"); !errors.As(err, &e) || e.IdempotencyKey != "" {
+		t.Fatalf("a GET has no key: %v", err)
+	}
+}

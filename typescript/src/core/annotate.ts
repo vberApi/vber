@@ -1,4 +1,4 @@
-import type { VberError } from '../errors.js';
+import { APIConnectionError, APIError, type VberError } from '../errors.js';
 
 /** Replaces an error's message, also where the runtime copied it into `stack`. */
 export function setMessage(err: Error, message: string): void {
@@ -12,5 +12,14 @@ export function withTaskId<E extends VberError>(err: E, taskId: string): E {
     Object.assign(err, { taskId });
     if (!err.message.includes(taskId)) setMessage(err, `${err.message} (task ${taskId})`);
   }
+  return err;
+}
+
+/** Records the key a failed POST was sent under; the message names it when the outcome is unknown. */
+export function withIdempotencyKey<E extends VberError>(err: E, key: string | undefined): E {
+  if (key === undefined) return err;
+  Object.assign(err, { idempotencyKey: key });
+  const open = err instanceof APIConnectionError || (err instanceof APIError && err.code === 'request_in_progress');
+  if (open && !err.message.includes(key)) setMessage(err, `${err.message} (Idempotency-Key ${key})`);
   return err;
 }

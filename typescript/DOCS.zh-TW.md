@@ -3,7 +3,7 @@ title: TypeScript SDK
 description: 官方 TypeScript 與 JavaScript 用戶端：支援 Node 18+、Deno、Bun 與 Edge 執行環境。
 sdk: typescript
 package: '@vber.ai/sdk'
-version: 0.2.0
+version: 0.2.1
 install: npm install @vber.ai/sdk
 order: 1
 ---
@@ -40,7 +40,7 @@ const client = new Vber({
 | `apiKey` | `VBER_API_KEY` | 你的金鑰（`sk-vb-…`）。傳入 `null` 可匿名讀取公開的模型目錄。 |
 | `baseURL` | `VBER_BASE_URL`，其次為 `https://api.vber.ai` | API 來源；結尾帶 `/v1` 亦可。 |
 | `timeout` | `600000` | 單次嘗試的時間上限（毫秒），包含讀取回應主體。 |
-| `maxRetries` | `2` | 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 之後的重試次數。 |
+| `maxRetries` | `2` | 連線錯誤、逾時、`429` 與 `503` 之後的重試次數；設為 `0` 時，也不會等待仍在執行的請求。 |
 | `maxRetryDelay` | `60000` | 自動等待的 `Retry-After` 上限；更長的會立即拋出。 |
 | `defaultHeaders` | — | 附加在每個 API 請求上的標頭（下載結果時絕不送出）。 |
 | `fetch` | 全域 `fetch` | 自訂實作（代理伺服器、監測、測試）。 |
@@ -408,13 +408,18 @@ try {
 
 ## 重試、逾時與冪等
 
-- 連線錯誤、逾時、`409 request_in_progress`、`429` 與 `503` 會以指數退避重試 `maxRetries` 次（0.5 秒、
+- 連線錯誤、逾時、`429` 與 `503` 會以指數退避重試 `maxRetries` 次（0.5 秒、
   1 秒、2 秒……並加上隨機抖動）；API 送出 `Retry-After` 時則恰好等待該時間。長於 `maxRetryDelay` 的
   `Retry-After` 會立即拋出，由你決定如何處理。不會重試的有：`409 task_not_cancellable`，以及
   `details.limit` 為 `0` 的 `429 concurrency_limit_exceeded`（該模型不對你的帳戶開放，或你的 API 金鑰
   自身的並行上限為 0）。
 - 每個 POST 都帶有 `Idempotency-Key`（`sdk-<uuid>`），每次重試都相同：API 會重送第一次的結果，而不會
   執行並扣費兩次。傳入你自己的 `idempotencyKey`，就能讓請求跨行程安全地重複送出（鍵保留 24 小時）。
+- `409 request_in_progress` 表示同一次呼叫先前的嘗試仍在執行。它不計入重試次數：呼叫會以相同的鍵重複
+  送出，最長 10 分鐘（`maxRetries` 設為 0 時關閉），讓你取得第一次的結果而不是錯誤。每個 POST 的錯誤
+  都會在 `idempotencyKey` 中帶有送出時使用的鍵：要再試一次，請以該鍵重複相同的呼叫，換用新的鍵可能會
+  執行並扣費兩次。你自己的 `signal` 中止時的原因不帶鍵：若可能重複已中止的呼叫，請傳入
+  `idempotencyKey`。
 - `timeout` 限制單次嘗試，包含讀取回應主體：回應途中斷線或停滯時，會與完全沒有回應時一樣重試。串流與
   下載在收到標頭之前受它限制，之後則由你的 `signal` 控制，而且一旦開始就不會重試。
 - 建立時的 `wait` 若比逾時時間更長，SDK 會自動延長該次呼叫的逾時時間。你自己的 `fetch` 若有自己的逾時，

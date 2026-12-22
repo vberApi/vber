@@ -536,14 +536,27 @@ func TestInProgressIsRetriedUnderTheSameKey(t *testing.T) {
 	if strings.Join(keys, ",") != "k,k,k" || len(waits) != 2 || waits[0] != 7*time.Second {
 		t.Fatalf("keys %v, waits %v", keys, waits)
 	}
-	// Bounded, and then the key is reported.
-	keys, until = nil, 100
+	// The wait is not part of the retry count; it ends after 10 minutes, and then the key is reported.
+	keys, until, waits = nil, 10_000, nil
 	_, err := c.Generate(context.Background(), "/v1/images/generations", map[string]any{"model": "m"}, "k")
 	var ua *UnansweredError
 	var ae *Error
-	if !errors.As(err, &ua) || !ua.Sent || ua.IdempotencyKey != "k" || !errors.As(err, &ae) || !ae.InProgress() || len(keys) != 3 {
+	if !errors.As(err, &ua) || !ua.Sent || ua.IdempotencyKey != "k" || !errors.As(err, &ae) || !ae.InProgress() {
 		t.Fatalf("%v after %d requests", err, len(keys))
 	}
+	var total time.Duration
+	for _, w := range waits {
+		total += w
+	}
+	if total <= 590*time.Second || total > 10*time.Minute {
+		t.Fatalf("waited %s over %d requests", total, len(keys))
+	}
+	// Without retries it is reported at once.
+	keys, c.MaxRetries = nil, 0
+	if _, err := c.Generate(context.Background(), "/v1/images/generations", map[string]any{"model": "m"}, "k"); !errors.As(err, &ua) || len(keys) != 1 {
+		t.Fatalf("%v after %d requests", err, len(keys))
+	}
+	c.MaxRetries = 2
 	// Another conflict is an answer, not a wait.
 	keys, code = nil, "task_not_cancellable"
 	if _, _, err := c.CancelTask(context.Background(), "task_1"); err == nil || len(keys) != 1 {

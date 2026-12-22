@@ -54,7 +54,7 @@ test('sends the key, a user agent and default headers; exposes response meta', a
   const acct = await client(f, { defaultHeaders: { 'X-Trace': 'abc' } }).account.retrieve();
   const h = f.calls[0].headers;
   assert.equal(h.authorization, `Bearer ${KEY}`);
-  assert.match(h['user-agent'], /^vber-sdk-js\/0\.2\.0 \(node\//);
+  assert.match(h['user-agent'], /^vber-sdk-js\/0\.2\.1 \(node\//);
   assert.equal(h['x-trace'], 'abc');
   assert.equal(h['idempotency-key'], undefined, 'GET carries no Idempotency-Key');
   assert.equal(acct.object, 'account');
@@ -185,4 +185,63 @@ test('an AbortSignal cancels the call', async () => {
   const p = client(f).account.retrieve({ signal: ac.signal });
   ac.abort(new Error('stop'));
   await assert.rejects(p, /stop/);
+});
+
+/** Runs fn with retry waits (at most 60 s) that pass at once; returns the waits. */
+async function withoutWaiting(fn) {
+  const real = globalThis.setTimeout;
+  const waits = [];
+  globalThis.setTimeout = (f, ms, ...rest) => {
+    if (ms > 60_000) return real(f, ms, ...rest);
+    waits.push(ms);
+    return real(f, 0, ...rest);
+  };
+  try {
+    await fn();
+  } finally {
+    globalThis.setTimeout = real;
+  }
+  return waits;
+}
+
+const BUSY = { status: 409, headers: {}, body: { error: { type: 'conflict_error', code: 'request_in_progress', message: 'm', request_id: 'req_x' } } };
+
+test('a request still running is waited for under its key, outside the retry count', async () => {
+  await withoutWaiting(async () => {
+    // One retry, spent on the lost connection; the conflicts do not count.
+    const f = mockFetch((_req, i) => {
+      if (i === 0) throw new TypeError('fetch failed');
+      return respond(i < 20 ? BUSY : fixture('task_create'));
+    });
+    assert.equal((await client(f, { maxRetries: 1 }).tasks.create({ model: 'm', input: {} })).object, 'task');
+    assert.equal(f.calls.length, 21);
+    assert.equal(new Set(f.calls.map((c) => c.headers['idempotency-key'])).size, 1);
+  });
+});
+
+test('the wait for a running request ends after 10 minutes with the key in the error', async () => {
+  const f = mockFetch(() => respond(BUSY));
+  const named = (e) => {
+    const key = f.calls[0].headers['idempotency-key'];
+    return e instanceof ConflictError && e.idempotencyKey === key && e.message.includes(key);
+  };
+  const waits = await withoutWaiting(() => assert.rejects(client(f, { maxRetries: 1 }).tasks.create({ model: 'm', input: {} }), named));
+  const total = waits.reduce((a, b) => a + b, 0);
+  assert.ok(total > 590_000 && total <= 600_000, `waited ${total} ms`);
+
+  f.calls.length = 0;
+  await assert.rejects(client(f, { maxRetries: 0 }).tasks.create({ model: 'm', input: {} }), named);
+  assert.equal(f.calls.length, 1, 'no retries: thrown at once');
+});
+
+test('a POST that got no answer names its key; a GET has none', async () => {
+  const f = mockFetch(() => {
+    throw new TypeError('fetch failed');
+  });
+  const c = client(f, { maxRetries: 0 });
+  await assert.rejects(c.tasks.create({ model: 'm', input: {} }), (e) => {
+    const key = f.calls[0].headers['idempotency-key'];
+    return e instanceof APIConnectionError && e.idempotencyKey === key && e.message.includes(key);
+  });
+  await assert.rejects(c.account.retrieve(), (e) => e instanceof APIConnectionError && e.idempotencyKey === undefined);
 });

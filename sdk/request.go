@@ -73,6 +73,14 @@ type call struct {
 	redirect bool // a 3xx is a success (the SDK follows it itself)
 }
 
+// codeInProgress is the 409 of a request whose first attempt, under the same Idempotency-Key, is
+// still running.
+const codeInProgress = "request_in_progress"
+
+// inProgressWait is how long one call goes on repeating a request answered request_in_progress: the
+// API's own limit on a synchronous call, after which the first attempt has ended either way.
+var inProgressWait = 10 * time.Minute
+
 var retryStatus = map[int]bool{409: true, 429: true, 503: true}
 
 // retryable: a retried status, except a 409 that is not request_in_progress (a task that can no
@@ -84,7 +92,7 @@ func retryable(e *APIError) bool {
 	case !retryStatus[e.Status]:
 		return false
 	case e.Status == http.StatusConflict:
-		return e.Code == "" || e.Code == "request_in_progress"
+		return e.Code == "" || e.Code == codeInProgress
 	}
 	return !limitIsZero(e)
 }
@@ -234,6 +242,9 @@ func (c *Client) do(ctx context.Context, cl call, opts []RequestOption) (*http.R
 		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
 
+	// How often, and for how long in all, the call has waited for its first attempt to finish.
+	var busy int
+	var waited time.Duration
 	for attempt := 0; ; attempt++ {
 		last := attempt >= retries
 		// A buffered attempt is bounded, reading its body included; a stream lives as long as ctx.
@@ -269,7 +280,7 @@ func (c *Client) do(ctx context.Context, cl call, opts []RequestOption) (*http.R
 				// signature included.
 				return nil, nil, ResponseMeta{}, nil, refused
 			}
-			cerr := &ConnectionError{Timeout: isTimeout(err), Err: hostOnly(err)}
+			cerr := &ConnectionError{Timeout: isTimeout(err), Err: hostOnly(err), IdempotencyKey: key}
 			if !last {
 				if e := sleepCtx(ctx, backoff(attempt)); e != nil {
 					return nil, nil, ResponseMeta{}, nil, e
@@ -297,7 +308,7 @@ func (c *Client) do(ctx context.Context, cl call, opts []RequestOption) (*http.R
 			if ctx.Err() != nil {
 				return nil, nil, ResponseMeta{}, nil, ctx.Err()
 			}
-			cerr := &ConnectionError{Timeout: isTimeout(rerr), Err: rerr}
+			cerr := &ConnectionError{Timeout: isTimeout(rerr), Err: rerr, IdempotencyKey: key}
 			if !last {
 				if e := sleepCtx(ctx, backoff(attempt)); e != nil {
 					return nil, nil, ResponseMeta{}, nil, e
@@ -314,6 +325,25 @@ func (c *Client) do(ctx context.Context, cl call, opts []RequestOption) (*http.R
 			apiErr = downloadError(resp, resp.Request)
 		} else {
 			apiErr = makeAPIError(resp.StatusCode, body, resp.Header)
+		}
+		apiErr.IdempotencyKey = key
+		if key != "" && retries > 0 && apiErr.Status == http.StatusConflict && apiErr.Code == codeInProgress {
+			// An earlier attempt is still running. Giving up here loses its result, and running the
+			// call again under a new key pays for it twice: wait for it, outside the retry count.
+			delay := apiErr.RetryAfter
+			if delay <= 0 {
+				delay = backoff(busy)
+			}
+			if apiErr.RetryAfter > c.cfg.maxRetryDelay || waited+delay > inProgressWait {
+				return nil, nil, ResponseMeta{}, nil, apiErr
+			}
+			if e := sleepCtx(ctx, delay); e != nil {
+				return nil, nil, ResponseMeta{}, nil, e
+			}
+			waited += delay
+			busy++
+			attempt--
+			continue
 		}
 		if !last {
 			var delay time.Duration = -1

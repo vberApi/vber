@@ -60,9 +60,12 @@ type APIError struct {
 	Details *ErrorDetails
 	// TaskID is the task Tasks.Wait or Tasks.Run was waiting for; "" on every other error.
 	TaskID string
-	Header http.Header
-	Body   []byte
-	class  error
+	// IdempotencyKey the failed request was sent under, on every error of a POST: repeat the same
+	// call WithIdempotencyKey(it) and nothing runs or is charged twice.
+	IdempotencyKey string
+	Header         http.Header
+	Body           []byte
+	class          error
 }
 
 // ErrorDetails accompanies concurrency_limit_exceeded and queue_full (the refusing pool),
@@ -103,8 +106,19 @@ func (e *APIError) Error() string {
 	if e.RequestID != "" {
 		b.WriteString(" (request " + e.RequestID + ")")
 	}
+	if e.Code == codeInProgress {
+		b.WriteString(keySuffix(e.IdempotencyKey))
+	}
 	b.WriteString(taskSuffix(e.TaskID))
 	return b.String()
+}
+
+// keySuffix names the key of a request whose outcome is unknown.
+func keySuffix(key string) string {
+	if key == "" {
+		return ""
+	}
+	return " (Idempotency-Key " + key + ")"
 }
 
 func taskSuffix(id string) string {
@@ -155,7 +169,7 @@ var classByCode = map[string]error{
 	"model_not_found":            ErrNotFound,
 	"model_retired":              ErrModelRetired,
 	"resource_not_found":         ErrNotFound,
-	"request_in_progress":        ErrConflict,
+	codeInProgress:               ErrConflict,
 	"task_not_cancellable":       ErrTaskNotCancellable,
 	"idempotency_key_reused":     ErrIdempotencyKeyReused,
 	"content_rejected":           ErrContentRejected,
@@ -194,13 +208,16 @@ type ConnectionError struct {
 	Err     error
 	// TaskID is the task Tasks.Wait or Tasks.Run was waiting for; "" on every other error.
 	TaskID string
+	// IdempotencyKey the request was sent under, for a POST. It may have run all the same: repeat the
+	// same call WithIdempotencyKey(it) to get its result without running or paying twice.
+	IdempotencyKey string
 }
 
 func (e *ConnectionError) Error() string {
 	if e.Timeout {
-		return "vber: request timed out: " + e.Err.Error() + taskSuffix(e.TaskID)
+		return "vber: request timed out: " + e.Err.Error() + keySuffix(e.IdempotencyKey) + taskSuffix(e.TaskID)
 	}
-	return "vber: connection error: " + e.Err.Error() + taskSuffix(e.TaskID)
+	return "vber: connection error: " + e.Err.Error() + keySuffix(e.IdempotencyKey) + taskSuffix(e.TaskID)
 }
 
 func (e *ConnectionError) Unwrap() error { return e.Err }

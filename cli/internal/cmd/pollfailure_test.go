@@ -205,6 +205,9 @@ func TestOpenOutcomeNamesTheKey(t *testing.T) {
 					}
 					_, _ = io.Copy(io.Discard, r.Body)
 					keys <- r.Header.Get("Idempotency-Key")
+					if c.status == http.StatusConflict {
+						w.Header().Set("Retry-After", "31") // longer than the CLI waits for: reported at once
+					}
 					apiErr(w, c.status, c.typ, c.code, "No.")
 				}))
 				t.Cleanup(srv.Close)

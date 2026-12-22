@@ -49,6 +49,7 @@ Reference: `/llms-full.txt` on the vber.ai site (the whole API in plain text) an
    `422 idempotency_key_reused`; a first request still running is `409 request_in_progress`.
 5. Retry only `429`, `503`, `409 request_in_progress` and network failures (connection error, timeout,
    lost answer), always with the same `Idempotency-Key`, honoring `Retry-After` and backing off.
+   On `request_in_progress` keep retrying for up to 10 minutes: a new key could run and charge twice.
    Never retry `409 task_not_cancellable`, nor a `429 concurrency_limit_exceeded` whose
    `details.limit` is `0` (the model is not available to the account, or the API key's own
    concurrency limit is 0).
