@@ -3,7 +3,7 @@ title: Rust SDK
 description: The official Rust client — async on tokio, typed requests and responses, rustls by default.
 sdk: rust
 package: vber
-version: 0.2.2
+version: 0.2.3
 install: cargo add vber
 order: 6
 ---

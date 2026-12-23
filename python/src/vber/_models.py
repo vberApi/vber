@@ -439,6 +439,17 @@ class ImageData(BaseModel):
     url: Optional[str] = None
     b64_json: Optional[str] = None
     revised_prompt: Optional[str] = None
+    #: What the image is when a request returns more than its result (``base`` and ``layer``
+    #: for an image split into layers); ``None`` for the result itself.
+    role: Optional[str] = None
+    #: Place in the stack, ``0`` at the bottom.
+    index: Optional[int] = None
+    name: Optional[str] = None
+    description: Optional[str] = None
+    #: Where the image sits on the base image, in pixels: ``[left, top, right, bottom]``.
+    box: Optional[List[int]] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
 
 
 @_model

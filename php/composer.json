@@ -2,7 +2,7 @@
     "name": "vber/sdk",
     "description": "Official PHP SDK for the vber.ai API: chat, embeddings, images, audio, video and async tasks behind one key.",
     "type": "library",
-    "version": "0.2.2",
+    "version": "0.2.3",
     "license": "Apache-2.0",
     "keywords": [
         "vber",

@@ -3,7 +3,7 @@ title: PHP SDK
 description: The official PHP client — PSR-18 compatible, PHP 8.1+, Composer.
 sdk: php
 package: vber/sdk
-version: 0.2.2
+version: 0.2.3
 install: composer require vber/sdk
 order: 4
 ---

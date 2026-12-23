@@ -22,9 +22,26 @@ public final class ImagesResponse extends ApiObject {
         private String url;
         private String b64Json;
         private String revisedPrompt;
+        private String role;
+        private Integer index;
+        private String name;
+        private String description;
+        private List<Integer> box;
+        private Integer width;
+        private Integer height;
 
         public String url() { return url; }
         public String b64Json() { return b64Json; }
         public String revisedPrompt() { return revisedPrompt; }
+        /** What the image is when a request returns more than its result ({@code base}, {@code layer}); null for the result itself. */
+        public String role() { return role; }
+        /** Place in the stack, 0 at the bottom; null when the images have no order. */
+        public Integer index() { return index; }
+        public String name() { return name; }
+        public String description() { return description; }
+        /** Where the image sits on the base image, in pixels: left, top, right, bottom. */
+        public List<Integer> box() { return box; }
+        public Integer width() { return width; }
+        public Integer height() { return height; }
     }
 }

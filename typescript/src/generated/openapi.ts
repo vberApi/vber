@@ -1321,7 +1321,7 @@ export type components = {
         } & {
             [key: string]: unknown;
         };
-        /** @description Always the OpenAI image shape; never a task object. */
+        /** @description Always the OpenAI image shape; never a task object. A model that returns several images for one request (the layers of an image) lists them all in `data`, the result itself first, each with its `role`. */
         ImagesResponse: {
             /** @description Final charge for this request. */
             cost: components["schemas"]["Money"];
@@ -1334,12 +1334,29 @@ export type components = {
             currency: components["schemas"]["Currency"];
             data: {
                 b64_json?: string;
+                /** @description Where this image sits on the base image, in pixels, as `[left, top, right, bottom]`. Left out when the image has no place on another. */
+                box?: number[];
+                /** @description What this image shows, where the model describes it. */
+                description?: string;
+                /** @description Height in pixels, where known. */
+                height?: number;
+                /** @description Position of this image among those of its request, where they have an order (a layer's place in the stack, `0` at the bottom). Left out otherwise. */
+                index?: number;
+                /** @description Short name of this image, where the model gives one. */
+                name?: string;
                 revised_prompt?: string;
+                /**
+                 * @description What this image is, when a request returns more than its result (for example `base` and `layer` for an image split into layers). Left out for the result itself.
+                 * @example layer
+                 */
+                role?: string;
                 /**
                  * Format: uri
                  * @description Platform CDN URL.
                  */
                 url?: string;
+                /** @description Width in pixels, where known. */
+                width?: number;
             }[];
             usage?: components["schemas"]["Usage"];
         };
@@ -1756,7 +1773,7 @@ export type components = {
             window_ends_at: number;
         };
         PriceItem: {
-            /** @description What this price applies to, e.g. `{"resolution": "720p"}`: every pair must hold. A value `a|b` lists alternatives. `true` / `false` on a list parameter means the request sends at least one item / none: a Seedance output second costs less with a reference video (`{"reference_videos": "true"}`). Comparisons such as `>30,<=60` (all must hold) are a range of a property the gateway measures on the uploaded media rather than a parameter: `video_fps`, the frame rate of the source video, which doubles a video upscale above 30 fps. Lines come in pricing order: of the lines of one `meter` and `label`, the first whose conditions all hold is the price, so a client that does not know a key gets the line without it. Absent when the price applies to all inputs. */
+            /** @description What this price applies to, e.g. `{"resolution": "720p"}`: every pair must hold. A value `a|b` lists alternatives. `true` / `false` on a list parameter means the request sends at least one item / none: a Seedance output second costs less with a reference video (`{"reference_videos": "true"}`). Comparisons such as `>30,<=60` (all must hold) are a range of a property the gateway measures on the uploaded media rather than a parameter: `video_fps`, the frame rate of the source video, which doubles a video upscale above 30 fps. A key that starts with `output.` describes a file the request produces, for a price charged per file: `{"output.role": "layer"}` is the price of each layer of a layered image, `{"output.pixels": "<=2601124"}` the price of each image up to that many pixels (`output.kind`, `output.role`, and ranges of `output.pixels`, `output.megapixels`, `output.width`, `output.height`, `output.seconds`). Lines come in pricing order: of the lines of one `meter` and `label`, the first whose conditions all hold is the price, so a client that does not know a key gets the line without it. Absent when the price applies to all inputs. */
             conditions?: {
                 [key: string]: unknown;
             };
@@ -2131,7 +2148,7 @@ export type components = {
             /** @enum {string} */
             object: "task";
             /**
-             * @description Result once `status` is `succeeded`, shaped by the model `output_schema`. Typical fields: `video_url`, `thumbnail_url`, `image_urls`, `audio_url`, and `last_frame_url`, `image_url`, `width` and `height` where the schema lists them (one file can then have two names, such as `thumbnail_url` and `last_frame_url`). All URLs point to the platform CDN. Once the result files are gone (`output_expired`), the URL fields are left out (`null` when nothing else remains); text fields stay.
+             * @description Result once `status` is `succeeded`, shaped by the model `output_schema`. Typical fields: `video_url`, `thumbnail_url`, `image_urls`, `audio_url`, and `last_frame_url`, `image_url`, `width` and `height` where the schema lists them (one file can then have two names, such as `thumbnail_url` and `last_frame_url`). A model whose schema lists `outputs` also returns every file it produced there, in order, each as `{type, url}` (`image`, `video` or `audio`) with `role` (what the file is beside the result, such as `layer` or `last_frame`; left out for the result itself) and, where known, `index`, `name`, `description`, `box` (`[left, top, right, bottom]` in pixels), `width`, `height` and `seconds`. All URLs point to the platform CDN. Once the result files are gone (`output_expired`), the URL fields are left out (`null` when nothing else remains); text fields stay.
              * @example {
              *       "video_url": "https://cdn.vber.ai/r/2f6c…/out.mp4",
              *       "thumbnail_url": "https://cdn.vber.ai/r/2f6c…/thumb.jpg"

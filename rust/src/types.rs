@@ -662,6 +662,17 @@ pub struct ImageData {
     pub url: Option<String>,
     pub b64_json: Option<String>,
     pub revised_prompt: Option<String>,
+    /// What the image is when a request returns more than its result (`base` and `layer` for an
+    /// image split into layers); `None` for the result itself.
+    pub role: Option<String>,
+    /// Place in the stack, `0` at the bottom.
+    pub index: Option<i64>,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    /// Where the image sits on the base image, in pixels: `[left, top, right, bottom]`.
+    pub r#box: Option<Vec<i64>>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
 }
 
 /// A JSON transcription.

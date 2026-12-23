@@ -3,7 +3,7 @@ title: PHP SDK
 description: 官方 PHP 用戶端：相容 PSR-18、支援 PHP 8.1+，以 Composer 安裝。
 sdk: php
 package: vber/sdk
-version: 0.2.2
+version: 0.2.3
 install: composer require vber/sdk
 order: 4
 ---

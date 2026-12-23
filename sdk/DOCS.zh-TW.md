@@ -3,7 +3,7 @@ title: Go SDK
 description: 官方 Go 用戶端：只用標準函式庫、支援 context、以迭代器處理分頁。
 sdk: go
 package: go.vber.ai/sdk
-version: 0.2.2
+version: 0.2.3
 install: go get go.vber.ai/sdk
 order: 3
 ---

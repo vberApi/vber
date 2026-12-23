@@ -307,6 +307,13 @@ type ImagesResponse struct {
 		URL           string `json:"url,omitempty"`
 		B64JSON       string `json:"b64_json,omitempty"`
 		RevisedPrompt string `json:"revised_prompt,omitempty"`
+		Role          string `json:"role,omitempty"`
+		Index         *int   `json:"index,omitempty"`
+		Name          string `json:"name,omitempty"`
+		Description   string `json:"description,omitempty"`
+		Box           []int  `json:"box,omitempty"`
+		Width         int    `json:"width,omitempty"`
+		Height        int    `json:"height,omitempty"`
 	} `json:"data"`
 	Cost     string `json:"cost"`
 	Currency string `json:"currency"`

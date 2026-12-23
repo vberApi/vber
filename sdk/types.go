@@ -285,6 +285,17 @@ type ImagesResponse struct {
 		URL           string `json:"url,omitempty"`
 		B64JSON       string `json:"b64_json,omitempty"`
 		RevisedPrompt string `json:"revised_prompt,omitempty"`
+		// Role says what the image is when a request returns more than its result ("base" and
+		// "layer" for an image split into layers); empty for the result itself. Index is its
+		// place in the stack (0 at the bottom), Box where it sits on the base image in pixels
+		// (left, top, right, bottom), Name and Description the model's words about it.
+		Role        string `json:"role,omitempty"`
+		Index       *int   `json:"index,omitempty"`
+		Name        string `json:"name,omitempty"`
+		Description string `json:"description,omitempty"`
+		Box         []int  `json:"box,omitempty"`
+		Width       int    `json:"width,omitempty"`
+		Height      int    `json:"height,omitempty"`
 	} `json:"data"`
 	Usage    map[string]any `json:"usage,omitempty"`
 	Cost     Money          `json:"cost"`
