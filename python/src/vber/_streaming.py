@@ -10,7 +10,7 @@ from typing import Any, AsyncIterator, Dict, Generic, Iterable, Iterator, List, 
 import httpx
 from typing_extensions import Self
 
-from ._errors import APIConnectionError, APIError, APITimeoutError, make_api_error, reason_of
+from ._errors import APIConnectionError, APITimeoutError, make_api_error, reason_of, unreadable
 from ._models import ChatCompletion, ChatCompletionChunk, ChatUsage, ResponseMeta
 
 __all__ = ["ServerSentEvent", "SSEDecoder", "Stream", "AsyncStream", "ChatCompletionStream", "AsyncChatCompletionStream"]
@@ -91,7 +91,7 @@ def _decode_event(sse: ServerSentEvent, cls: Optional[Type[Any]], meta: Response
     try:
         payload = json.loads(sse.data)
     except ValueError:
-        raise APIError(f"malformed stream event: {sse.data[:200]}") from None
+        raise unreadable(f"malformed stream event: {sse.data[:200]}", meta.idempotency_key) from None
     is_error = sse.event == "error" or (
         isinstance(payload, dict)
         and payload.get("error") is not None
@@ -99,17 +99,22 @@ def _decode_event(sse: ServerSentEvent, cls: Optional[Type[Any]], meta: Response
         and "object" not in payload
     )
     if is_error:
-        raise make_api_error(None, payload, meta.headers)
+        err = make_api_error(None, payload, meta.headers)
+        err.idempotency_key = meta.idempotency_key
+        raise err
     if cls is not None and isinstance(payload, dict):
         return cls.from_dict(payload)
     return payload
 
 
-def connection_lost(e: httpx.TransportError) -> APIConnectionError:
+def connection_lost(e: httpx.TransportError, key: Optional[str]) -> APIConnectionError:
     """The SDK error of a body that stopped, or stalled past the timeout, before its end."""
     if isinstance(e, httpx.TimeoutException):
-        return APITimeoutError(f"the response stalled for longer than the timeout ({reason_of(e)})")
-    return APIConnectionError(f"the connection was lost while reading the response: {reason_of(e)}")
+        err: APIConnectionError = APITimeoutError(f"the response stalled for longer than the timeout ({reason_of(e)})")
+    else:
+        err = APIConnectionError(f"the connection was lost while reading the response: {reason_of(e)}")
+    err.idempotency_key = key
+    return err
 
 
 class Stream(Generic[T]):
@@ -135,7 +140,7 @@ class Stream(Generic[T]):
                 if sse.data and sse.data != "[DONE]":
                     yield _decode_event(sse, self._cls, self.meta)
         except httpx.TransportError as e:
-            raise connection_lost(e) from e
+            raise connection_lost(e, self.meta.idempotency_key) from e
         finally:
             self.response.close()
 
@@ -178,7 +183,7 @@ class AsyncStream(Generic[T]):
                 if sse.data and sse.data != "[DONE]":
                     yield _decode_event(sse, self._cls, self.meta)
         except httpx.TransportError as e:
-            raise connection_lost(e) from e
+            raise connection_lost(e, self.meta.idempotency_key) from e
         finally:
             await self.response.aclose()
 
@@ -226,9 +231,9 @@ class _ChatAccumulator:
                     prev["function"]["name"] += t.function.name or ""
                     prev["function"]["arguments"] += t.function.arguments or ""
 
-    def result(self) -> ChatCompletion:
+    def result(self, meta: ResponseMeta) -> ChatCompletion:
         if self.head is None or self.usage is None:
-            raise APIError("the stream ended before its final usage chunk")
+            raise unreadable("the stream ended before its final usage chunk", meta.idempotency_key)
         choices = []
         for index in sorted(self.choices):
             a = self.choices[index]
@@ -268,7 +273,7 @@ class ChatCompletionStream(Stream[ChatCompletionChunk]):
         acc = _ChatAccumulator()
         for chunk in self:
             acc.add(chunk)
-        return acc.result()
+        return acc.result(self.meta)
 
     def text(self) -> Iterable[str]:
         """Yields only the text deltas of the first choice."""
@@ -296,7 +301,7 @@ class AsyncChatCompletionStream(AsyncStream[ChatCompletionChunk]):
         acc = _ChatAccumulator()
         async for chunk in self:
             acc.add(chunk)
-        return acc.result()
+        return acc.result(self.meta)
 
     async def text(self) -> AsyncIterator[str]:
         """Yields only the text deltas of the first choice: ``async for t in stream.text()``."""

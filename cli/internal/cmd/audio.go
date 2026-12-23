@@ -181,6 +181,10 @@ func (a *App) runTranscription(ctx context.Context, client *api.Client, m *api.M
 		_, err := a.Stdout.Write(res.Body)
 		return err
 	}
+	var tr api.Transcription
+	if err := json.Unmarshal(res.Body, &tr); err != nil {
+		return unreadable(client, key, err)
+	}
 	var saveErr error
 	if o.output != "" {
 		saveErr = a.writeText(o.output, res.Body, o.force)
@@ -190,10 +194,6 @@ func (a *App) runTranscription(ctx context.Context, client *api.Client, m *api.M
 			return err
 		}
 		return a.syncSaveError(saveErr, res.RequestID, o)
-	}
-	var tr api.Transcription
-	if err := json.Unmarshal(res.Body, &tr); err != nil {
-		return unreadable(client, o.idemKey, err)
 	}
 	fmt.Fprintln(a.Stdout, a.text(strings.TrimSpace(tr.Text)))
 	if a.Term.StderrTTY && !a.opts.quiet {

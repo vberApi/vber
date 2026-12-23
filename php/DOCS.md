@@ -3,7 +3,7 @@ title: PHP SDK
 description: The official PHP client â€” PSR-18 compatible, PHP 8.1+, Composer.
 sdk: php
 package: vber/sdk
-version: 0.2.1
+version: 0.2.2
 install: composer require vber/sdk
 order: 4
 ---
@@ -24,6 +24,8 @@ With Symfony HttpClient (or Guzzle) installed the client configures it itself â€
 redirects off. Any other PSR-18 client is found through `php-http/discovery`, or passed explicitly.
 With none installed and none passed, `new Vber\Client()` throws a `VberException` that names the
 command above.
+
+The model IDs in the samples are examples; the [models page](https://www.vber.ai/models) lists the ones on sale.
 
 ## Configure
 
@@ -439,6 +441,8 @@ count as a retry: the call is repeated under the same key for up to 10 minutes (
 turns this off), so you get the first result instead of an error. Every error of a POST carries the
 key it was sent under in `$e->idempotencyKey`: to try again, repeat the same call with that key. A
 new key could run and charge it twice.
+That holds after a `200` as well: a stream that fails or breaks off, and an answer that cannot be
+read, carry the key too.
 
 ## Webhooks
 

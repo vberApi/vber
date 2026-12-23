@@ -559,7 +559,7 @@ func doJSON[T any](ctx context.Context, c *Client, cl call, opts []RequestOption
 	out := new(T)
 	if len(body) > 0 {
 		if err := json.Unmarshal(body, out); err != nil {
-			return nil, &APIError{Status: meta.StatusCode, Message: "invalid JSON in the response: " + err.Error(), RequestID: meta.RequestID, Body: body}
+			return nil, &APIError{Status: meta.StatusCode, Message: "invalid JSON in the response: " + err.Error(), RequestID: meta.RequestID, Body: body, IdempotencyKey: meta.IdempotencyKey, unreadable: true}
 		}
 	}
 	if s, ok := any(out).(responseSetter); ok {
@@ -568,26 +568,28 @@ func doJSON[T any](ctx context.Context, c *Client, cl call, opts []RequestOption
 	return out, nil
 }
 
-func dryRun(params any) (map[string]any, error) {
+// dryRun is the body of params with dry_run set. Members keep the bytes they were encoded to: decoded
+// into any, an integer above 2^53 would change.
+func dryRun(params any) (map[string]json.RawMessage, error) {
 	b, err := json.Marshal(params)
 	if err != nil {
 		return nil, err
 	}
-	m := map[string]any{}
+	m := map[string]json.RawMessage{}
 	if err := json.Unmarshal(b, &m); err != nil {
 		return nil, err
 	}
-	m["dry_run"] = true
+	m["dry_run"] = json.RawMessage("true")
 	return m, nil
 }
 
-func withStream(params any) (map[string]any, error) {
+func withStream(params any) (map[string]json.RawMessage, error) {
 	m, err := dryRun(params)
 	if err != nil {
 		return nil, err
 	}
 	delete(m, "dry_run")
-	m["stream"] = true
+	m["stream"] = json.RawMessage("true")
 	return m, nil
 }
 

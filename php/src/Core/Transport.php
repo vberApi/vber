@@ -132,7 +132,7 @@ final class Transport
             }
             try {
                 $response = $this->clientFor($h['Prefer'] ?? '', $until)->sendRequest($request);
-                $response = $response->withBody(new ResponseBody($response->getBody(), $host));
+                $response = $response->withBody(new ResponseBody($response->getBody(), $host, $key));
                 $status = $response->getStatusCode();
                 $ok = ($status >= 200 && $status < 300) || ($redirectOk && $status >= 300 && $status < 400);
                 // A storage error is judged by its status alone; its body is never read.
@@ -216,7 +216,8 @@ final class Transport
         try {
             $data = $text === '' ? [] : json_decode($text, true, 512, JSON_THROW_ON_ERROR);
         } catch (\JsonException $e) {
-            throw new ApiException('invalid JSON in the response: ' . substr($text, 0, 200), $meta->status, requestId: $meta->requestId);
+            $error = new ApiException('invalid JSON in the response: ' . substr($text, 0, 200), $meta->status, requestId: $meta->requestId);
+            throw $error->forKey($meta->idempotencyKey, unreadable: true);
         }
         return $class::from(is_array($data) ? $data : [], $meta);
     }

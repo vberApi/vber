@@ -1,3 +1,4 @@
+import { withIdempotencyKey } from './core/annotate.js';
 import { guardBody } from './core/body.js';
 import { APIError, makeAPIError } from './errors.js';
 import type { ChatCompletion, ChatCompletionChunk, ChatToolCall, ChatUsage, ResponseMeta } from './types.js';
@@ -84,9 +85,10 @@ export class Stream<T> implements AsyncIterable<T> {
     this.consumed = true;
     const body = this.response.body;
     if (!body) return;
+    const key = this._meta.idempotencyKey;
     let finished = false;
     try {
-      for await (const sse of parseSSE(guardBody(body, this.controller.signal))) {
+      for await (const sse of parseSSE(guardBody(body, this.controller.signal, key))) {
         if (sse.data === '[DONE]') {
           finished = true;
           return;
@@ -96,9 +98,9 @@ export class Stream<T> implements AsyncIterable<T> {
         try {
           payload = JSON.parse(sse.data);
         } catch {
-          throw new APIError({ message: `malformed stream event: ${sse.data.slice(0, 200)}` });
+          throw withIdempotencyKey(new APIError({ message: `malformed stream event: ${sse.data.slice(0, 200)}` }), key, true);
         }
-        if (isErrorEvent(sse.event, payload)) throw makeAPIError(undefined, payload, this._meta.headers);
+        if (isErrorEvent(sse.event, payload)) throw withIdempotencyKey(makeAPIError(undefined, payload, this._meta.headers), key);
         yield payload as T;
       }
       finished = true;
@@ -162,7 +164,9 @@ export class ChatCompletionStream extends Stream<ChatCompletionChunk> {
         }
       }
     }
-    if (!head || !this.usage) throw new APIError({ message: 'the stream ended before its final usage chunk' });
+    if (!head || !this.usage) {
+      throw withIdempotencyKey(new APIError({ message: 'the stream ended before its final usage chunk' }), this._meta.idempotencyKey, true);
+    }
     return {
       id: head.id,
       object: 'chat.completion',

@@ -5,6 +5,7 @@ public class VberException extends RuntimeException {
     private static final long serialVersionUID = 1L;
     private String taskId;
     private String idempotencyKey;
+    private boolean unreadable;
 
     public VberException(String message) {
         super(message);
@@ -38,17 +39,23 @@ public class VberException extends RuntimeException {
     /** Called by the SDK. */
     public final void attachIdempotencyKey(String key) { this.idempotencyKey = key; }
 
+    /** Called by the SDK: a successful answer that cannot be read, or that ended early. The request ran. */
+    public final void attachUnreadable(String key) {
+        this.idempotencyKey = key;
+        this.unreadable = true;
+    }
+
     /** Whether the request may have run, or still be running, although it failed. */
     boolean outcomeUnknown() { return false; }
 
     /**
      * The message; it names the task when {@link #taskId()} is set, and the {@link #idempotencyKey()}
-     * when the outcome is unknown (no answer, or still running).
+     * when its result is not known (no answer, one that cannot be read, or still running).
      */
     @Override
     public String getMessage() {
         String message = super.getMessage();
-        if (idempotencyKey != null && outcomeUnknown()) {
+        if (idempotencyKey != null && (unreadable || outcomeUnknown())) {
             message += " (Idempotency-Key " + idempotencyKey + ")";
         }
         return taskId == null || (message != null && message.contains(taskId)) ? message : message + " (task " + taskId + ")";

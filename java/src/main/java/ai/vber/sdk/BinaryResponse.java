@@ -91,7 +91,7 @@ public final class BinaryResponse implements AutoCloseable {
         }
     }
 
-    private static long copy(InputStream in, OutputStream out) throws IOException {
+    private long copy(InputStream in, OutputStream out) throws IOException {
         long n = 0;
         byte[] buf = new byte[65536];
         for (int r = read(in, buf); r >= 0; r = read(in, buf)) {
@@ -110,7 +110,7 @@ public final class BinaryResponse implements AutoCloseable {
         }
     }
 
-    private static int read(InputStream in, byte[] buf) {
+    private int read(InputStream in, byte[] buf) {
         try {
             return in.read(buf);
         } catch (IOException e) {
@@ -118,8 +118,10 @@ public final class BinaryResponse implements AutoCloseable {
         }
     }
 
-    private static ConnectionException lost(IOException e) {
-        return new ConnectionException("the connection was lost while reading the body: " + HttpCore.reason(e), e);
+    private ConnectionException lost(IOException e) {
+        ConnectionException err = new ConnectionException("the connection was lost while reading the body: " + HttpCore.reason(e), e);
+        err.attachIdempotencyKey(meta.idempotencyKey());
+        return err;
     }
 
     @Override

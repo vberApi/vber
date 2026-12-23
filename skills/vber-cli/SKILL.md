@@ -46,7 +46,8 @@ Reference: `vber --help`, `vber <command> --help` and the CLI guide, https://www
    charge. This holds with local files too (an upload is reused while the API still has it). **Never
    rerun with a new key unless the outcome of the first run is known**: it could run and charge it
    again. By exit code:
-   - **`error.task_id` is present** (any code): the task exists. Do not rerun; follow `error.hint` or
+   - **`error.task_id` is present** (any code but `5`): the task exists. (Exit `5` from `tasks wait` or
+     `tasks download`: no task has the ID you gave.) Do not rerun; follow `error.hint` or
      `vber tasks wait <task_id>`. Waiting already retries status checks that fail, so an error there
      says nothing about the task. If the task itself ended `failed` or `canceled` (the task is on stdout), its key
      only returns that task: a new attempt needs a new key.
@@ -66,8 +67,9 @@ Reference: `vber --help`, `vber <command> --help` and the CLI guide, https://www
    (`error.idempotency_key`). A changed request needs a new key (the old one fails with exit `8`, `idempotency_key_reused`).
 6. Exit code `6` is money: report it and point the user to the console's billing page; do not retry.
    For `max_cost_exceeded` make the request smaller or ask the user before raising `--max-cost`.
-7. **`-o` never costs a second run.** An existing `-o` file without `--force` exits `2` before
-   anything is sent. If saving fails after a paid run (exit `1` with `error.task_id` or
+7. **`-o` never costs a second run.** With `vber run`, an existing `-o` file without `--force` exits `2` before
+   anything is sent. `tasks wait`, `tasks download` and `files get` keep an existing file and exit `0`:
+   standard error says `kept`, and `files[].skipped` is `true` in the `--json` of the two downloads. If saving fails after a paid run (exit `1` with `error.task_id` or
    `error.request_id`), the result is on stdout; get the files with `error.hint`
    (`vber tasks download <task_id> -o …`, or a rerun under `error.idempotency_key`).
 

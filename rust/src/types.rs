@@ -602,6 +602,7 @@ impl EmbeddingsResponse {
             request_id: self.meta.request_id.clone(),
             source,
             task_id: None,
+            idempotency_key: None,
         })
     }
 }
@@ -1357,6 +1358,7 @@ impl WebhookEvent {
             request_id: None,
             source,
             task_id: None,
+            idempotency_key: None,
         })
     }
 
@@ -1366,6 +1368,7 @@ impl WebhookEvent {
             request_id: None,
             source,
             task_id: None,
+            idempotency_key: None,
         })
     }
 }

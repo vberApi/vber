@@ -3,7 +3,7 @@ title: TypeScript SDK
 description: The official TypeScript and JavaScript client — Node 18+, Deno, Bun and edge runtimes.
 sdk: typescript
 package: '@vber.ai/sdk'
-version: 0.2.1
+version: 0.2.2
 install: npm install @vber.ai/sdk
 order: 1
 ---
@@ -24,6 +24,8 @@ npm install @vber.ai/sdk      # pnpm add / yarn add / bun add work the same
 import Vber from '@vber.ai/sdk';          // ESM
 const { Vber } = require('@vber.ai/sdk'); // CommonJS
 ```
+
+The model IDs in the samples are examples; the [models page](https://www.vber.ai/models) lists the ones on sale.
 
 ## Configure
 
@@ -446,7 +448,10 @@ try {
   not count as a retry: the call is repeated under the same key for up to 10 minutes (`maxRetries` 0
   turns this off), so you get the first result instead of an error. Every error of a POST carries
   the key it was sent under in `idempotencyKey`: to try again, repeat the same call with that key. A
-  new key could run and charge it twice. The reason of your own `signal` carries no key: pass
+  new key could run and charge it twice.
+  That holds after a `200` as well: a stream that fails or breaks off, and an answer that cannot be
+  read, carry the key too.
+  The reason of your own `signal` carries no key: pass
   `idempotencyKey` when you may repeat a call you abort.
 - `timeout` bounds one attempt, reading the response body included: a connection that is lost or stalls
   in the middle of a response is retried like one that never answered. Streams and downloads are

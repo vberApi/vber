@@ -3,8 +3,8 @@ title: Java SDK
 description: 官方 Java 用戶端：支援 Java 11+，以 java.net.http 實作，透過 Maven 發布。
 sdk: java
 package: ai.vber:vber-sdk
-version: 0.2.1
-install: Maven dependency ai.vber:vber-sdk:0.2.1
+version: 0.2.2
+install: Maven dependency ai.vber:vber-sdk:0.2.2
 order: 5
 ---
 
@@ -20,11 +20,13 @@ English: [`DOCS.md`](DOCS.md)。
 <dependency>
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.2.1</version>
+  <version>0.2.2</version>
 </dependency>
 ```
 
-Gradle：`implementation("ai.vber:vber-sdk:0.2.1")`。
+Gradle：`implementation("ai.vber:vber-sdk:0.2.2")`。
+
+範例中的模型 ID 僅供參考，目前上架的模型請見[模型頁面](https://www.vber.ai/zh-TW/models)。
 
 ## 設定
 
@@ -421,6 +423,7 @@ API 金鑰自身的並行上限為 0）。每個 POST 都帶有 `Idempotency-Key
 出，最長 10 分鐘（`maxRetries` 設為 0 時關閉），讓你取得第一次的結果而不是錯誤。每個 POST 的錯誤都會
 在 `idempotencyKey()` 中帶有送出時使用的鍵：要再試一次，請以該鍵重複相同的呼叫，換用新的鍵可能會執行
 並扣費兩次。
+收到 `200` 之後的錯誤也一樣：失敗或中斷的串流，以及無法讀取的回應，都會帶有這個鍵。
 
 ## Webhook
 

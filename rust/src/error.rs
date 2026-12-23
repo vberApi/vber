@@ -207,6 +207,8 @@ pub struct ApiError {
     pub headers: HeaderMap,
     /// The raw response body.
     pub body: Bytes,
+    /// A successful answer that ended early: the request ran.
+    pub(crate) unreadable: bool,
     kind: ErrorKind,
 }
 
@@ -278,6 +280,7 @@ impl ApiError {
             idempotency_key: None,
             headers,
             body,
+            unreadable: false,
             kind,
         }
     }
@@ -296,6 +299,7 @@ impl ApiError {
             idempotency_key: None,
             headers: HeaderMap::new(),
             body: Bytes::new(),
+            unreadable: false,
             kind,
         }
     }
@@ -330,7 +334,7 @@ impl fmt::Display for ApiError {
         if let Some(id) = &self.request_id {
             write!(f, " (request {id})")?;
         }
-        if self.code == IN_PROGRESS {
+        if self.unreadable || self.code == IN_PROGRESS {
             write_key(f, &self.idempotency_key)?;
         }
         write_task(f, &self.task_id)
@@ -340,7 +344,7 @@ impl fmt::Display for ApiError {
 /// The code of a request whose first attempt, under the same `Idempotency-Key`, is still running.
 pub(crate) const IN_PROGRESS: &str = "request_in_progress";
 
-/// Names the key of a request whose outcome is unknown.
+/// Names the key of a request whose result is not known.
 fn write_key(f: &mut fmt::Formatter<'_>, key: &Option<String>) -> fmt::Result {
     match key {
         Some(key) => write!(f, " (Idempotency-Key {key})"),
@@ -396,6 +400,9 @@ pub enum Error {
         source: serde_json::Error,
         /// The task `Tasks::wait` or `Tasks::run` was waiting for; `None` on every other error.
         task_id: Option<String>,
+        /// The `Idempotency-Key` a POST was sent under. The request ran: repeat the same call with
+        /// it to get its result without running or paying twice.
+        idempotency_key: Option<String>,
     },
     /// Reading or writing a local file.
     Io(std::io::Error),
@@ -452,6 +459,9 @@ impl Error {
         match self {
             Error::Api(e) => e.idempotency_key.as_deref(),
             Error::Connection {
+                idempotency_key, ..
+            }
+            | Error::Decode {
                 idempotency_key, ..
             } => idempotency_key.as_deref(),
             _ => None,
@@ -546,12 +556,14 @@ impl fmt::Display for Error {
                 source,
                 request_id,
                 task_id,
+                idempotency_key,
             } => {
                 f.write_str("vber: invalid JSON in the response")?;
                 if let Some(id) = request_id {
                     write!(f, " (request {id})")?;
                 }
                 write!(f, ": {source}")?;
+                write_key(f, idempotency_key)?;
                 write_task(f, task_id)
             }
             Error::Io(e) => write!(f, "vber: {e}"),

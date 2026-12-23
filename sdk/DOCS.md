@@ -3,7 +3,7 @@ title: Go SDK
 description: The official Go client — standard library only, context-aware, iterators for pagination.
 sdk: go
 package: go.vber.ai/sdk
-version: 0.2.1
+version: 0.2.2
 install: go get go.vber.ai/sdk
 order: 3
 ---
@@ -22,6 +22,8 @@ go get go.vber.ai/sdk
 ```go
 import vber "go.vber.ai/sdk"
 ```
+
+The model IDs in the samples are examples; the [models page](https://www.vber.ai/models) lists the ones on sale.
 
 ## Configure
 
@@ -461,7 +463,10 @@ if errors.Is(err, vber.ErrModelRetired) && errors.As(err, &apiErr) && apiErr.Det
   not count as a retry: the call is repeated under the same key for up to 10 minutes
   (`WithMaxRetries` 0 turns this off), so you get the first result instead of an error. Every error
   of a POST carries the key it was sent under in `IdempotencyKey`: to try again, repeat the same
-  call with that key. A new key could run and charge it twice. The context's own error carries no
+  call with that key. A new key could run and charge it twice.
+  That holds after a `200` as well: a stream that fails or breaks off, and an answer that cannot be
+  read, carry the key too.
+  The context's own error carries no
   key: set `WithIdempotencyKey` when you may repeat a call you cancel.
 - `WithWait` and `Tasks.Run` raise the timeout of that attempt to the wait plus 15 s when it is
   shorter, that of your own `http.Client` included. A `ResponseHeaderTimeout` of your own transport

@@ -3,7 +3,7 @@ title: Go SDK
 description: 官方 Go 用戶端：只用標準函式庫、支援 context、以迭代器處理分頁。
 sdk: go
 package: go.vber.ai/sdk
-version: 0.2.1
+version: 0.2.2
 install: go get go.vber.ai/sdk
 order: 3
 ---
@@ -22,6 +22,8 @@ go get go.vber.ai/sdk
 ```go
 import vber "go.vber.ai/sdk"
 ```
+
+範例中的模型 ID 僅供參考，目前上架的模型請見[模型頁面](https://www.vber.ai/zh-TW/models)。
 
 ## 設定
 
@@ -437,7 +439,9 @@ if errors.Is(err, vber.ErrModelRetired) && errors.As(err, &apiErr) && apiErr.Det
 - `409 request_in_progress` 表示同一次呼叫先前的嘗試仍在執行。它不計入重試次數：呼叫會以相同的鍵重複
   送出，最長 10 分鐘（`WithMaxRetries` 設為 0 時關閉），讓你取得第一次的結果而不是錯誤。每個 POST 的
   錯誤都會在 `IdempotencyKey` 中帶有送出時使用的鍵：要再試一次，請以該鍵重複相同的呼叫，換用新的鍵可
-  能會執行並扣費兩次。context 本身的錯誤不帶鍵：若可能重複已取消的呼叫，請自行設定
+  能會執行並扣費兩次。
+  收到 `200` 之後的錯誤也一樣：失敗或中斷的串流，以及無法讀取的回應，都會帶有這個鍵。
+  context 本身的錯誤不帶鍵：若可能重複已取消的呼叫，請自行設定
   `WithIdempotencyKey`。
 - `WithWait` 與 `Tasks.Run` 會在逾時較短時，把該次嘗試的逾時提高到等待時間加 15 秒，你自己的
   `http.Client` 所設的逾時也一樣。你的 transport 所設的 `ResponseHeaderTimeout` 無法提高：等待時間會改為比它

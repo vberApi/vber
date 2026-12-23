@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -124,7 +125,18 @@ func (c *Client) Generate(ctx context.Context, path string, body any, idempotenc
 		idempotencyKey = NewIdempotencyKey()
 	}
 	h.Set("Idempotency-Key", idempotencyKey)
-	return c.Do(ctx, Request{Method: http.MethodPost, Path: path, Body: body, Header: h, Idempotent: true, DryRun: isDryRun(body)}, nil)
+	r := Request{Method: http.MethodPost, Path: path, Body: body, Header: h, Idempotent: true, DryRun: isDryRun(body)}
+	res, err := c.Do(ctx, r, nil)
+	if err != nil {
+		return res, err
+	}
+	// A success that is not JSON (a proxy's page, say) is not the result, but the request may have
+	// run: its key gets the result.
+	var doc json.RawMessage
+	if err := json.Unmarshal(res.Body, &doc); err != nil {
+		return res, unanswered(r, true, c.base.Host, fmt.Errorf("unexpected answer: %w", err))
+	}
+	return res, nil
 }
 
 func isDryRun(body any) bool {

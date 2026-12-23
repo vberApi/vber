@@ -372,6 +372,7 @@ type BinaryResponse struct {
 type transferBody struct {
 	io.ReadCloser
 	ctx context.Context
+	key string // the Idempotency-Key of a POST
 }
 
 func (b *transferBody) Read(p []byte) (int, error) {
@@ -382,11 +383,11 @@ func (b *transferBody) Read(p []byte) (int, error) {
 	case b.ctx.Err() != nil:
 		return n, b.ctx.Err()
 	}
-	return n, &ConnectionError{Timeout: isTimeout(err), Err: err}
+	return n, &ConnectionError{Timeout: isTimeout(err), Err: err, IdempotencyKey: b.key}
 }
 
 func newBinary(ctx context.Context, resp *http.Response, meta ResponseMeta, cancel context.CancelFunc) *BinaryResponse {
-	return &BinaryResponse{Body: &transferBody{ReadCloser: resp.Body, ctx: ctx}, ContentType: resp.Header.Get("Content-Type"), URL: resp.Request.URL.String(), meta: meta, cancel: cancel}
+	return &BinaryResponse{Body: &transferBody{ReadCloser: resp.Body, ctx: ctx, key: meta.IdempotencyKey}, ContentType: resp.Header.Get("Content-Type"), URL: resp.Request.URL.String(), meta: meta, cancel: cancel}
 }
 
 // Meta returns the transport facts (Cost for speech).

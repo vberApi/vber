@@ -409,6 +409,7 @@ pub(crate) fn decode<T: DeserializeOwned + SetResponse>(
         request_id: meta.request_id.clone(),
         source,
         task_id: None,
+        idempotency_key: meta.idempotency_key.clone(),
     })?;
     out.set_response(meta, body);
     Ok(out)

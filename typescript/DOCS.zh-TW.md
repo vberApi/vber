@@ -3,7 +3,7 @@ title: TypeScript SDK
 description: 官方 TypeScript 與 JavaScript 用戶端：支援 Node 18+、Deno、Bun 與 Edge 執行環境。
 sdk: typescript
 package: '@vber.ai/sdk'
-version: 0.2.1
+version: 0.2.2
 install: npm install @vber.ai/sdk
 order: 1
 ---
@@ -24,6 +24,8 @@ npm install @vber.ai/sdk      # pnpm add / yarn add / bun add work the same
 import Vber from '@vber.ai/sdk';          // ESM
 const { Vber } = require('@vber.ai/sdk'); // CommonJS
 ```
+
+範例中的模型 ID 僅供參考，目前上架的模型請見[模型頁面](https://www.vber.ai/zh-TW/models)。
 
 ## 設定
 
@@ -418,7 +420,9 @@ try {
 - `409 request_in_progress` 表示同一次呼叫先前的嘗試仍在執行。它不計入重試次數：呼叫會以相同的鍵重複
   送出，最長 10 分鐘（`maxRetries` 設為 0 時關閉），讓你取得第一次的結果而不是錯誤。每個 POST 的錯誤
   都會在 `idempotencyKey` 中帶有送出時使用的鍵：要再試一次，請以該鍵重複相同的呼叫，換用新的鍵可能會
-  執行並扣費兩次。你自己的 `signal` 中止時的原因不帶鍵：若可能重複已中止的呼叫，請傳入
+  執行並扣費兩次。
+  收到 `200` 之後的錯誤也一樣：失敗或中斷的串流，以及無法讀取的回應，都會帶有這個鍵。
+  你自己的 `signal` 中止時的原因不帶鍵：若可能重複已中止的呼叫，請傳入
   `idempotencyKey`。
 - `timeout` 限制單次嘗試，包含讀取回應主體：回應途中斷線或停滯時，會與完全沒有回應時一樣重試。串流與
   下載在收到標頭之前受它限制，之後則由你的 `signal` 控制，而且一旦開始就不會重試。

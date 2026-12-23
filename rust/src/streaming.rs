@@ -204,12 +204,9 @@ impl<T: StreamItem> Stream<T> {
                 }
                 if is_error_event(&ev) {
                     self.end();
-                    return Some(Err(ApiError::from_response(
-                        0,
-                        ev.data,
-                        self.meta.headers.clone(),
-                    )
-                    .into()));
+                    let mut err = ApiError::from_response(0, ev.data, self.meta.headers.clone());
+                    err.idempotency_key.clone_from(&self.meta.idempotency_key);
+                    return Some(Err(err.into()));
                 }
                 return Some(match T::from_event(&ev.data) {
                     Ok(item) => Ok(item),
@@ -219,6 +216,7 @@ impl<T: StreamItem> Stream<T> {
                             request_id: self.meta.request_id.clone(),
                             source,
                             task_id: None,
+                            idempotency_key: self.meta.idempotency_key.clone(),
                         })
                     }
                 });
@@ -235,7 +233,8 @@ impl<T: StreamItem> Stream<T> {
                 }
                 Err(e) => {
                     self.end();
-                    return Some(Err(connection(false, Some(e), None)));
+                    let key = self.meta.idempotency_key.clone();
+                    return Some(Err(connection(false, Some(e), key)));
                 }
             }
         }
@@ -346,12 +345,14 @@ impl Accumulator {
 
     fn result(self, usage: Option<ChatUsage>, meta: ResponseMeta) -> Result<ChatCompletion> {
         let (Some((id, created, model)), Some(usage)) = (self.head, usage) else {
-            return Err(ApiError::local(
+            let mut err = ApiError::local(
                 0,
                 "the stream ended before its final usage chunk",
                 crate::ErrorKind::Other,
-            )
-            .into());
+            );
+            err.idempotency_key = meta.idempotency_key;
+            err.unreadable = true;
+            return Err(err.into());
         };
         let choices = self
             .choices

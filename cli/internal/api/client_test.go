@@ -564,6 +564,50 @@ func TestInProgressIsRetriedUnderTheSameKey(t *testing.T) {
 	}
 }
 
+// Regression: Ctrl-C while the CLI waited for a request that was still running hid its key, although
+// the API had just said that it has the request.
+func TestInterruptedWhileInProgressNamesTheKey(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, `{"error":{"type":"conflict_error","code":"request_in_progress","message":"No."}}`)
+	}))
+	defer srv.Close()
+	c := newTestClient(t, srv.URL)
+	var waits []time.Duration
+	c.sleep = func(_ context.Context, d time.Duration) error {
+		if waits = append(waits, d); len(waits) == 4 {
+			return context.Canceled
+		}
+		return nil
+	}
+	_, err := c.Generate(context.Background(), "/v1/images/generations", map[string]any{"model": "m"}, "k")
+	var ua *UnansweredError
+	if !errors.As(err, &ua) || !ua.Sent || ua.IdempotencyKey != "k" || !errors.Is(err, context.Canceled) {
+		t.Fatalf("%#v", err)
+	}
+	for _, d := range waits { // every wait is the Retry-After the API sent
+		if d != time.Second {
+			t.Fatalf("waits %v", waits)
+		}
+	}
+}
+
+// A 200 that is not JSON is no result, and it names the key that gets the result.
+func TestGenerateRefusesAnAnswerThatIsNotJSON(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "<html>") }))
+	defer srv.Close()
+	_, err := newTestClient(t, srv.URL).Generate(context.Background(), "/v1/tasks", map[string]any{"model": "m"}, "k")
+	var ua *UnansweredError
+	if !errors.As(err, &ua) || !ua.Sent || ua.IdempotencyKey != "k" {
+		t.Fatalf("%#v", err)
+	}
+	_, err = newTestClient(t, srv.URL).Generate(context.Background(), "/v1/tasks", map[string]any{"model": "m", "dry_run": true}, "k")
+	if err == nil || errors.As(err, &ua) && ua.IdempotencyKey == "" {
+		t.Fatalf("dry run: %#v", err)
+	}
+}
+
 // A connection lost or stalled while the body is read is the same failure as before the headers.
 func TestBrokenBodyIsRetried(t *testing.T) {
 	for _, status := range []int{200, 500} {

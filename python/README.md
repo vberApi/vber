@@ -38,7 +38,7 @@ print(task.id, task.cost)
 
 `<chat-model-id>` and `<video-model-id>` stand for IDs from the model catalogue: `client.models.list()` lists them, with their prices.
 
-Streaming, async, quotes, files, webhooks, errors and every option are in [DOCS.md](./DOCS.md).
+Streaming, async, quotes, files, webhooks, errors and every option are in [DOCS.md](https://github.com/vberApi/vber/blob/main/python/DOCS.md).
 
 Requires Python 3.10 or newer.
 

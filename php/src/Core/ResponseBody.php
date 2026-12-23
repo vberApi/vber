@@ -19,7 +19,7 @@ final class ResponseBody implements StreamInterface
 {
     private bool $closed = false;
 
-    public function __construct(private readonly StreamInterface $inner, private readonly string $host)
+    public function __construct(private readonly StreamInterface $inner, private readonly string $host, private readonly ?string $key = null)
     {
     }
 
@@ -30,9 +30,10 @@ final class ResponseBody implements StreamInterface
             return $this->inner->read($length);
         } catch (\RuntimeException $e) {
             // The client's own message can name the whole (pre-signed) URL: it stays on the previous exception.
-            throw Transport::isTimeout($e)
+            $lost = Transport::isTimeout($e)
                 ? new TimeoutException("no data from {$this->host} within the timeout while reading the response", 0, $e)
                 : new ConnectionException("the connection to {$this->host} was lost while reading the response", 0, $e);
+            throw $lost->forKey($this->key);
         }
     }
 

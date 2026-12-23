@@ -204,7 +204,8 @@ export class HttpCore {
     try {
       data = text ? JSON.parse(text) : {};
     } catch {
-      throw new APIError({ status: response.status, message: `invalid JSON in the response: ${text.slice(0, 200)}`, requestId: meta.requestId });
+      const error = new APIError({ status: response.status, message: `invalid JSON in the response: ${text.slice(0, 200)}`, requestId: meta.requestId });
+      throw withIdempotencyKey(error, meta.idempotencyKey, true);
     }
     return attachMeta(data as T, meta);
   }

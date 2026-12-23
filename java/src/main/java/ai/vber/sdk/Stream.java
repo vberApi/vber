@@ -74,7 +74,9 @@ public class Stream<T> implements Iterable<T>, AutoCloseable {
                                 && (!node.has("type") || "error".equals(node.path("type").asText())));
                         if (error) {
                             finish();
-                            throw Errors.make(null, ev.data, meta.headers());
+                            ApiException err = Errors.make(null, ev.data, meta.headers());
+                            err.attachIdempotencyKey(meta.idempotencyKey());
+                            throw err;
                         }
                         next = Json.MAPPER.treeToValue(node, type);
                         onItem(next);
@@ -84,7 +86,9 @@ public class Stream<T> implements Iterable<T>, AutoCloseable {
                     throw e;
                 } catch (IOException e) {
                     finish();
-                    throw new ConnectionException("reading the stream failed: " + HttpCore.reason(e), e);
+                    ConnectionException lost = new ConnectionException("reading the stream failed: " + HttpCore.reason(e), e);
+                    lost.attachIdempotencyKey(meta.idempotencyKey());
+                    throw lost;
                 }
             }
 

@@ -2,6 +2,7 @@ package vber
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -484,5 +486,83 @@ func TestLostPostNamesItsKey(t *testing.T) {
 	}
 	if _, err := c.Tasks.Get(context.Background(), "task_1"); !errors.As(err, &e) || e.IdempotencyKey != "" {
 		t.Fatalf("a GET has no key: %v", err)
+	}
+}
+
+func TestUnreadableAnswersCarryTheirKey(t *testing.T) {
+	const chunk = `data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}]}` + "\n\n"
+	const failed = `data: {"error":{"type":"api_error","code":"generation_failed","message":"m"}}` + "\n\n"
+	chat := func(c *Client) error {
+		s, err := c.Chat.Completions.NewStreaming(context.Background(), ChatCompletionParams{Model: "m"})
+		if err != nil {
+			return err
+		}
+		defer func() { _ = s.Close() }()
+		_, err = s.FinalCompletion()
+		return err
+	}
+	create := func(c *Client) error {
+		_, err := c.Tasks.New(context.Background(), TaskCreateParams{Model: "m"})
+		return err
+	}
+	speech := func(c *Client) error {
+		b, err := c.Audio.Speech.New(context.Background(), SpeechParams{Model: "m"})
+		if err == nil {
+			_, err = b.Bytes()
+		}
+		return err
+	}
+	// Named in the message where the result is not known; an error event says how the request ended.
+	for name, tc := range map[string]struct {
+		body  string
+		cut   bool
+		call  func(*Client) error
+		named bool
+	}{
+		"error event":  {chunk + failed, false, chat, false},
+		"malformed":    {chunk + "data: oops\n\n", false, chat, true},
+		"ended early":  {chunk, false, chat, true},
+		"cut stream":   {chunk, true, chat, true},
+		"cut audio":    {"abc", true, speech, true},
+		"invalid JSON": {"<html>", false, create, true},
+	} {
+		s := newStub(t, func(w http.ResponseWriter, _ *http.Request, _ int) {
+			_, _ = io.WriteString(w, tc.body)
+			if tc.cut {
+				w.(http.Flusher).Flush()
+				panic(http.ErrAbortHandler)
+			}
+		})
+		err := tc.call(s.client(t))
+		got := ""
+		var api *APIError
+		var conn *ConnectionError
+		if errors.As(err, &api) {
+			got = api.IdempotencyKey
+		} else if errors.As(err, &conn) {
+			got = conn.IdempotencyKey
+		}
+		if key := s.header(0, "Idempotency-Key"); key == "" || got != key || strings.Contains(err.Error(), key) != tc.named {
+			t.Errorf("%s: sent under %q: %v", name, key, err)
+		}
+	}
+}
+
+func TestLargeIntegersAreSentExactly(t *testing.T) {
+	const seed = "9007199254740993" // 2^53 + 1
+	n, _ := strconv.ParseInt(seed, 10, 64)
+	p := ChatCompletionParams{Model: "m", Seed: Ptr(n)}
+	extra := p
+	extra.Extra = Extra{"x": n}
+	withExtra, err := json.Marshal(extra)
+	if err != nil || !strings.Contains(string(withExtra), `"seed":`+seed) || !strings.Contains(string(withExtra), `"x":`+seed) {
+		t.Errorf("Extra: %s %v", withExtra, err)
+	}
+	for name, f := range map[string]func(any) (map[string]json.RawMessage, error){"stream": withStream, "dry_run": dryRun} {
+		m, err := f(p)
+		b, _ := json.Marshal(m)
+		if err != nil || !strings.Contains(string(b), `"seed":`+seed) || !strings.Contains(string(b), `"`+name+`":true`) {
+			t.Errorf("%s: %s %v", name, b, err)
+		}
 	}
 }

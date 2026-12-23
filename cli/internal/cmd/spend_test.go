@@ -163,7 +163,7 @@ func TestQuoteShowsChargeBasisAndCap(t *testing.T) {
 		t.Fatalf("%d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 	// Regression: an uncapped quote said "Up to $X", but the charge follows actual usage and can be
-	// higher (an upstream reporting more output than requested); only max_cost bounds it.
+	// higher (a model that produced more output than requested); only max_cost bounds it.
 	r = h.run("quote", "clip-1", "-p", "prompt=fox")
 	if r.code != 0 || strings.Contains(r.stdout, "Up to") || !strings.Contains(r.stdout, "Estimate  $0.6000") ||
 		!strings.Contains(r.stdout, "  clip-1  ·  charged on actual usage  ·  set --max-cost to cap it  ·  nothing was run or charged") {
@@ -211,7 +211,7 @@ func TestInteractiveRunsConfirmTheEstimate(t *testing.T) {
 	if last := keys[len(keys)-1]; last != "my-key-1" || keys[len(keys)-2] == "my-key-1" || keys[len(keys)-2] == "" {
 		t.Fatalf("keys %v", keys)
 	}
-	// Regression: "Up to $0.6000" was confirmed but the run went out uncapped, so an upstream that
+	// Regression: "Up to $0.6000" was confirmed but the run went out uncapped, so a model that
 	// reported more usage than requested was charged above the amount agreed to. A yes binds it.
 	if got := bodyOf(t, h.api.last("POST", "/v1/tasks"))["max_cost"]; got != "0.6000" {
 		t.Fatalf("the confirmed amount is the run's max_cost, sent %v", got)

@@ -27,7 +27,7 @@ export class BinaryResponse {
   /** The body as a web stream, for piping large files without buffering them. */
   get body(): ReadableStream<Uint8Array> | null {
     if (!this.response.body) return null;
-    return (this.guarded ??= guardBody(this.response.body, this.signal));
+    return (this.guarded ??= guardBody(this.response.body, this.signal, this._meta.idempotencyKey));
   }
 
   arrayBuffer(): Promise<ArrayBuffer> {
@@ -52,7 +52,7 @@ export class BinaryResponse {
     try {
       return await body();
     } catch (err) {
-      throw bodyError(err, this.signal);
+      throw bodyError(err, this.signal, this._meta.idempotencyKey);
     }
   }
 }

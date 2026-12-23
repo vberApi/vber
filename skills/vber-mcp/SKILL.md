@@ -24,7 +24,8 @@ floats. Treat each paid call as a purchase you make on the user's behalf.
    what the user agreed to for that call. A call whose estimate is above it is refused with
    `max_cost_exceeded` before anything runs; a chat stops where the next output would pass it; the
    charge never exceeds it. Never raise it on your own: ask the user.
-4. **Stop at an approval.** A spending tool may return `"status": "approval_required"`. Nothing ran
+4. **Stop at an approval.** When `estimate_cost` answers `would_be_refused`, an approval would not help:
+   tell the user what blocks the call (its `code`) and offer the link of rule 7. A spending tool may return `"status": "approval_required"`. Nothing ran
    and nothing was charged. Give the user `approve_url`, explain `reason` and `cost_estimate`, and
    wait. When they say it is approved (or `get_approval` says `approved`), repeat **exactly** the same
    call with `"approval_id"` added. The approval covers that request — the tool and every argument it
@@ -47,9 +48,10 @@ floats. Treat each paid call as a purchase you make on the user's behalf.
 ## Choosing a model
 
 - `list_models` (filter `modality`: `video`, `image`, `audio`, `text`, `embedding`) gives IDs,
-  endpoints and the account's prices. `get_model` gives the input JSON Schema: use only parameters
+  endpoints, the `tool` that runs each model (`null`: none here, only the API does) and the account's prices. `get_model` gives the input JSON Schema: use only parameters
   it lists, with values from its enums and ranges. Never put `dry_run`, `stream`, `stream_options`,
-  `model` or `max_cost` inside `parameters` or `input`: they are refused. `estimate_cost` is the dry run.
+  `model` or `max_cost` inside `parameters` or `input`: they are refused, as is an argument of the tool
+  repeated in `parameters` with another value. `estimate_cost` is the dry run.
 - `generate_image` answers at once for fast models; slower ones start a task — continue with
   `wait_task`. A result that carries a `task` says `status: task_created` while the task waits or
   runs; with `wait_seconds` it may already say `succeeded` (or `failed`, `canceled`), with its
@@ -69,7 +71,8 @@ floats. Treat each paid call as a purchase you make on the user's behalf.
 ## Reading results
 
 - Files the user will reuse: keep them in the asset library (`upload_file` with `library: true`, or
-  `create_file_upload` for a local file) and pass the file id (`file_…`) wherever a URL input is
+  `create_file_upload` for a local file, then `list_files` with its `file_id` until it is `ready`;
+  `rejected` means upload it again) and pass the file id (`file_…`) wherever a URL input is
   taken. `get_file_usage` says whether the library is open and takes new files; opening it is the
   user's own step in the console, under Library. `list_files`, `update_file` and `delete_file`
   manage what it holds. `list_files` with `folder: ""` lists only the files in no folder; add
@@ -91,7 +94,11 @@ floats. Treat each paid call as a purchase you make on the user's behalf.
   `rate_limit_exceeded` / `concurrency_limit_exceeded` / `queue_full` / `service_unavailable` /
   `request_in_progress` → wait (`retry_after` when given), then retry with the same idempotency key
   (`concurrency_limit_exceeded` with `details.limit` `0`: the model is not available to this
-  account, or the key's own concurrency limit is 0 — tell the user, do not retry); `task_not_cancellable` → do not retry; `get_task` tells
+  account, or the key's own concurrency limit is 0 — tell the user, do not retry); `timeout` / `internal_error` /
+  `generation_failed` → call again with the same idempotency key: it runs again only if the first call did
+  not go through; if it keeps failing, tell the user. A task that ended `failed` with one of these is
+  refunded and its key only returns that task: a new attempt needs a new key and the agreement of the user; `idempotency_key_reused` → that key belongs to another request: send a new key for a new call, or
+  the original arguments to get the first result; `task_not_cancellable` → do not retry; `get_task` tells
   which: `processing` is running and is charged only for what it produces; `queued` is back in the
   queue and can be canceled now; `succeeded` or `failed` has already finished and its `cost` is
   final; a task failed with `queue_timeout` never started and cost nothing; `content_rejected` →

@@ -3,7 +3,7 @@ title: Python SDK
 description: 官方 Python 用戶端：同步與 asyncio 兩種介面、完整型別標註，以 httpx 為基礎。
 sdk: python
 package: vber
-version: 0.2.1
+version: 0.2.2
 install: pip install vber
 order: 2
 ---
@@ -19,6 +19,8 @@ English: [`DOCS.md`](DOCS.md)。
 ```sh
 pip install vber        # or: uv add vber / poetry add vber
 ```
+
+範例中的模型 ID 僅供參考，目前上架的模型請見[模型頁面](https://www.vber.ai/zh-TW/models)。
 
 ## 設定
 
@@ -405,6 +407,7 @@ except vber.ModelRetiredError as e:
   送出，最長 10 分鐘（`max_retries` 設為 0 時關閉），讓你取得第一次的結果而不是錯誤。每個 POST 的錯
   誤都會在 `e.idempotency_key` 中帶有送出時使用的鍵：要再試一次，請以該鍵重複相同的呼叫，換用新的鍵
   可能會執行並扣費兩次。
+  收到 `200` 之後的錯誤也一樣：失敗或中斷的串流，以及無法讀取的回應，都會帶有這個鍵。
 - `timeout` 也涵蓋讀取回應主體：回應途中斷線或停滯時，會與完全沒有回應時一樣重試。串流與結果下載一旦
   開始就不會重試。
 - 建立時的 `wait` 若比逾時時間更長，SDK 會自動延長該次呼叫的逾時時間，也會蓋過你自己的 `http_client` 所設的

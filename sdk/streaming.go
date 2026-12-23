@@ -139,7 +139,7 @@ func (s *Stream[T]) Next() bool {
 				return false
 			}
 			if !errors.Is(err, io.EOF) {
-				s.err = &ConnectionError{Err: err}
+				s.err = &ConnectionError{Err: err, IdempotencyKey: s.meta.IdempotencyKey}
 			}
 			_ = s.release()
 			return false
@@ -154,14 +154,16 @@ func (s *Stream[T]) Next() bool {
 		}
 		if isErrorEvent(ev) {
 			s.done = true
-			s.err = makeAPIError(0, []byte(ev.Data), s.meta.Header)
+			e := makeAPIError(0, []byte(ev.Data), s.meta.Header)
+			e.IdempotencyKey = s.meta.IdempotencyKey
+			s.err = e
 			_ = s.release()
 			return false
 		}
 		var v T
 		if err := json.Unmarshal([]byte(ev.Data), &v); err != nil {
 			s.done = true
-			s.err = &APIError{Message: "malformed stream event: " + err.Error(), Body: []byte(ev.Data)}
+			s.err = &APIError{Message: "malformed stream event: " + err.Error(), Body: []byte(ev.Data), IdempotencyKey: s.meta.IdempotencyKey, unreadable: true}
 			_ = s.release()
 			return false
 		}
@@ -309,7 +311,7 @@ func (a *chatAccumulator) add(ch *ChatCompletionChunk) {
 
 func (a *chatAccumulator) result(usage *ChatUsage, meta ResponseMeta) (*ChatCompletion, error) {
 	if a.head == nil || usage == nil {
-		return nil, &APIError{Message: "the stream ended before its final usage chunk"}
+		return nil, &APIError{Message: "the stream ended before its final usage chunk", IdempotencyKey: meta.IdempotencyKey, unreadable: true}
 	}
 	out := &ChatCompletion{ID: a.head.ID, Object: "chat.completion", Created: a.head.Created, Model: a.head.Model, Usage: *usage}
 	idx := make([]int, 0, len(a.choices))

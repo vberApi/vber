@@ -54,11 +54,13 @@ class VberError(Exception):
 
     idempotency_key: Optional[str] = None
     """The Idempotency-Key the failed request was sent under, on every error of a POST (also in
-    ``str(e)`` when the outcome is unknown: no answer, or still running). Repeat the same call with this
-    ``idempotency_key`` and nothing runs or is charged twice."""
+    ``str(e)`` when its result is not known: no answer, one that cannot be read, or still running).
+    Repeat the same call with this ``idempotency_key`` and nothing runs or is charged twice."""
+
+    _unreadable = False
 
     def _outcome_unknown(self) -> bool:
-        return False
+        return self._unreadable
 
     def __str__(self) -> str:
         text = super().__str__()
@@ -105,7 +107,15 @@ class APIError(VberError):
         self.body = body
 
     def _outcome_unknown(self) -> bool:
-        return self.code == "request_in_progress"
+        return self._unreadable or self.code == "request_in_progress"
+
+
+def unreadable(message: str, key: Optional[str], **facts: Any) -> APIError:
+    """The error of a successful answer that cannot be read, or that ended early: the request ran."""
+    err = APIError(message, **facts)
+    err.idempotency_key = key
+    err._unreadable = True
+    return err
 
 
 class BadRequestError(APIError):

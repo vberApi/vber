@@ -17,6 +17,9 @@ final class Money
             throw new \InvalidArgumentException("not a USD amount: $amount");
         }
         $value = (int) $m[2] * self::NANO + (int) str_pad($m[3] ?? '', 9, '0');
+        if (!is_int($value)) { // past the range of an integer PHP turns it into a float
+            throw new \InvalidArgumentException("USD amount out of range: $amount");
+        }
         return ($m[1] ?? '') === '-' ? -$value : $value;
     }
 

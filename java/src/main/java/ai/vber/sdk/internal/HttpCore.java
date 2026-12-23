@@ -331,8 +331,10 @@ public final class HttpCore {
             out.attachMeta(r.meta);
             return out;
         } catch (IOException e) {
-            throw new ApiException("invalid JSON in the response: " + text.substring(0, Math.min(200, text.length())), r.meta.status(),
-                    null, null, null, r.meta.requestId(), null, null, r.meta.headers(), text);
+            ApiException err = new ApiException("invalid JSON in the response: " + text.substring(0, Math.min(200, text.length())),
+                    r.meta.status(), null, null, null, r.meta.requestId(), null, null, r.meta.headers(), text);
+            err.attachUnreadable(r.meta.idempotencyKey());
+            throw err;
         }
     }
 

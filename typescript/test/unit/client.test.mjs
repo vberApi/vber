@@ -54,7 +54,7 @@ test('sends the key, a user agent and default headers; exposes response meta', a
   const acct = await client(f, { defaultHeaders: { 'X-Trace': 'abc' } }).account.retrieve();
   const h = f.calls[0].headers;
   assert.equal(h.authorization, `Bearer ${KEY}`);
-  assert.match(h['user-agent'], /^vber-sdk-js\/0\.2\.1 \(node\//);
+  assert.match(h['user-agent'], /^vber-sdk-js\/0\.2\.2 \(node\//);
   assert.equal(h['x-trace'], 'abc');
   assert.equal(h['idempotency-key'], undefined, 'GET carries no Idempotency-Key');
   assert.equal(acct.object, 'account');
@@ -244,4 +244,36 @@ test('a POST that got no answer names its key; a GET has none', async () => {
     return e instanceof APIConnectionError && e.idempotencyKey === key && e.message.includes(key);
   });
   await assert.rejects(c.account.retrieve(), (e) => e instanceof APIConnectionError && e.idempotencyKey === undefined);
+});
+
+test('a stream that fails, and an answer that cannot be read, carry their key', async () => {
+  const chunk = 'data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n';
+  const failed = 'data: {"error":{"type":"api_error","code":"generation_failed","message":"m"}}\n\n';
+  const cut = () => {
+    let sent = false;
+    return new ReadableStream({
+      pull(c) {
+        if (sent) return c.error(new TypeError('terminated'));
+        sent = true;
+        c.enqueue(new TextEncoder().encode(chunk));
+      },
+    });
+  };
+  const chat = async (c) => (await c.chat.completions.stream({ model: 'm', messages: [] })).finalCompletion();
+  const speech = async (c) => (await c.audio.speech.create({ model: 'm', input: 'x', voice: 'v' })).bytes();
+  // Named in the message where the result is not known; an error event says how the request ended.
+  for (const [body, call, named] of [
+    [() => chunk + failed, chat, false],
+    [() => chunk + 'data: oops\n\n', chat, true],
+    [() => chunk, chat, true],
+    [cut, chat, true],
+    [cut, speech, true],
+    [() => '<html>', (c) => c.tasks.create({ model: 'm', input: {} }), true],
+  ]) {
+    const f = mockFetch(() => new Response(body(), { status: 200 }));
+    await assert.rejects(call(client(f)), (e) => {
+      const key = f.calls[0].headers['idempotency-key'];
+      return key !== undefined && e.idempotencyKey === key && e.message.includes(key) === named;
+    });
+  }
 });

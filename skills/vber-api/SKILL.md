@@ -16,7 +16,7 @@ Reference: `/llms-full.txt` on the vber.ai site (the whole API in plain text) an
   https://www.vber.ai/docs/sandbox).
 - **Money** is a decimal string in USD. Parse every one as a decimal, never a float. Amounts
   (`cost`, `cost_estimate`, `balance`, `available`, `min_charge`, spending limits) have exactly 4
-  places (`"1.3955"`); catalogue unit prices (`pricing.items[].price`, `starting_price.price`) have
+  places (`"1.3955"`); catalogue unit prices (`pricing.items[].price`, `pricing.starting_price.price`) have
   4 to 9 places (`"0.2790924"`) and are never rounded per line — a charge sums quantity × unit price
   and is rounded up once to $0.0001. Do not validate or quantize prices to 4 places.
   The charge of a call is `usage.cost` (chat, embeddings), top-level `cost` (images, audio), or

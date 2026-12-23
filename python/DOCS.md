@@ -3,7 +3,7 @@ title: Python SDK
 description: The official Python client — sync and asyncio, fully typed, built on httpx.
 sdk: python
 package: vber
-version: 0.2.1
+version: 0.2.2
 install: pip install vber
 order: 2
 ---
@@ -19,6 +19,8 @@ order: 2
 ```sh
 pip install vber        # or: uv add vber / poetry add vber
 ```
+
+The model IDs in the samples are examples; the [models page](https://www.vber.ai/models) lists the ones on sale.
 
 ## Configure
 
@@ -430,6 +432,8 @@ except vber.ModelRetiredError as e:
   0 turns this off), so you get the first result instead of an error. Every error of a POST carries
   the key it was sent under in `e.idempotency_key`: to try again, repeat the same call with that
   key. A new key could run and charge it twice.
+  That holds after a `200` as well: a stream that fails or breaks off, and an answer that cannot be
+  read, carry the key too.
 - `timeout` also covers reading the response body: a connection that is lost or stalls in the middle of a
   response is retried like one that never answered. Streams and result downloads are not retried once
   they have begun.

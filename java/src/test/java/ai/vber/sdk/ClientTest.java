@@ -81,7 +81,7 @@ class ClientTest {
             Account a = Support.client(s, new ArrayList<>(), b -> b.header("X-Trace", "abc")).account().retrieve();
             Support.Req r = s.call(0);
             assertEquals("Bearer " + Support.KEY, r.header("Authorization"));
-            assertTrue(r.header("User-Agent").startsWith("vber-sdk-java/0.2.1"));
+            assertTrue(r.header("User-Agent").startsWith("vber-sdk-java/0.2.2"));
             assertEquals("abc", r.header("X-Trace"));
             assertNull(r.header("Idempotency-Key"));
             assertEquals("account", a.object());
@@ -200,6 +200,44 @@ class ClientTest {
         assertEquals("order-42", e.idempotencyKey());
         assertTrue(e.getMessage().contains("order-42"), e.getMessage());
         assertNull(assertThrows(ConnectionException.class, () -> c.account().retrieve()).idempotencyKey());
+    }
+
+    @Test
+    void unreadableAnswersCarryTheirKey() {
+        String chunk = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n";
+        String failed = "data: {\"error\":{\"type\":\"api_error\",\"code\":\"generation_failed\",\"message\":\"m\"}}\n\n";
+        java.util.function.Consumer<VberClient> chat = c -> c.chat().completions().stream(chat()).finalCompletion();
+        java.util.function.Consumer<VberClient> create = c -> c.tasks().create(TaskCreateParams.of("m", Map.of()));
+        // Named in the message where the result is not known; an error event says how the request ended.
+        unreadable(chunk + failed, chat, false);
+        unreadable(chunk + "data: oops\n\n", chat, true);
+        unreadable(chunk, chat, true);
+        unreadable("<html>", create, true);
+
+        java.io.InputStream cut = new java.io.InputStream() {
+            @Override
+            public int read() throws java.io.IOException { throw new java.io.IOException("reset"); }
+        };
+        ResponseMeta meta = new ResponseMeta(200, null, null, null, null, null, "order-42", Map.of());
+        for (org.junit.jupiter.api.function.Executable read : List.<org.junit.jupiter.api.function.Executable>of(
+                () -> new ChatCompletionStream(cut, meta).finalCompletion(), () -> new BinaryResponse(cut, null, meta).bytes())) {
+            ConnectionException e = assertThrows(ConnectionException.class, read);
+            assertEquals("order-42", e.idempotencyKey());
+            assertTrue(e.getMessage().contains("order-42"), e.getMessage());
+        }
+    }
+
+    private static void unreadable(String body, java.util.function.Consumer<VberClient> call, boolean named) {
+        Reply answer = new Reply();
+        answer.body = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        try (Server s = new Server((r, i) -> answer)) {
+            VberClient c = Support.client(s, new ArrayList<>(), b -> b);
+            VberException e = assertThrows(VberException.class, () -> call.accept(c));
+            String key = s.call(0).header("Idempotency-Key");
+            assertNotNull(key);
+            assertEquals(key, e.idempotencyKey(), e.getMessage());
+            assertEquals(named, e.getMessage().contains(key), e.getMessage());
+        }
     }
 
     @Test

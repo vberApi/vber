@@ -679,7 +679,7 @@ func TestCancelReportsTheRealCharge(t *testing.T) {
 	if g.code != 0 || !strings.Contains(g.stdout, "$0.0467") || !strings.Contains(g.stdout, "stopped by support after it started") {
 		t.Fatalf("get of a force-canceled, charged task: %d %s", g.code, g.stdout)
 	}
-	// Stopped after it started but released in full (the upstream confirmed nothing was billed).
+	// Stopped after it started but released in full (nothing was billed for it).
 	free := "task_01JF8ZQ3K6T9W2X4Y5Q7R8S0VN"
 	fb := h.api.task(free, "canceled", 0)
 	fb["started_at"] = 1797000003

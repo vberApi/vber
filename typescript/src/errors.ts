@@ -10,8 +10,8 @@ export class VberError extends Error {
   declare readonly taskId?: string;
   /**
    * The Idempotency-Key the failed request was sent under, on every error of a POST (also in
-   * `message` when the outcome is unknown: no answer, or still running). Repeat the same call with
-   * this `idempotencyKey` and nothing runs or is charged twice.
+   * `message` when its result is not known: no answer, one that cannot be read, or still running).
+   * Repeat the same call with this `idempotencyKey` and nothing runs or is charged twice.
    */
   declare readonly idempotencyKey?: string;
 

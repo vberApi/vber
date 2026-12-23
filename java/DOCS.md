@@ -3,8 +3,8 @@ title: Java SDK
 description: The official Java client — Java 11+, java.net.http, Maven.
 sdk: java
 package: ai.vber:vber-sdk
-version: 0.2.1
-install: Maven dependency ai.vber:vber-sdk:0.2.1
+version: 0.2.2
+install: Maven dependency ai.vber:vber-sdk:0.2.2
 order: 5
 ---
 
@@ -20,11 +20,13 @@ unchecked `VberException`. 繁體中文版：[`DOCS.zh-TW.md`](DOCS.zh-TW.md).
 <dependency>
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.2.1</version>
+  <version>0.2.2</version>
 </dependency>
 ```
 
-Gradle: `implementation("ai.vber:vber-sdk:0.2.1")`.
+Gradle: `implementation("ai.vber:vber-sdk:0.2.2")`.
+
+The model IDs in the samples are examples; the [models page](https://www.vber.ai/models) lists the ones on sale.
 
 ## Configure
 
@@ -450,6 +452,8 @@ count as a retry: the call is repeated under the same key for up to 10 minutes (
 this off), so you get the first result instead of an error. Every error of a POST carries the key it
 was sent under in `idempotencyKey()`: to try again, repeat the same call with that key. A new key
 could run and charge it twice.
+That holds after a `200` as well: a stream that fails or breaks off, and an answer that cannot be
+read, carry the key too.
 
 ## Webhooks
 

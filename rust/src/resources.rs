@@ -442,7 +442,7 @@ impl BinaryResponse {
         self.response
             .chunk()
             .await
-            .map_err(|e| connection(false, Some(e), None))
+            .map_err(|e| connection(false, Some(e), self.meta.idempotency_key.clone()))
     }
 
     /// Reads the whole body.
@@ -450,7 +450,7 @@ impl BinaryResponse {
         self.response
             .bytes()
             .await
-            .map_err(|e| connection(false, Some(e), None))
+            .map_err(|e| connection(false, Some(e), self.meta.idempotency_key))
     }
 
     /// Streams the body into the file at `path`, replacing one already there; returns the bytes

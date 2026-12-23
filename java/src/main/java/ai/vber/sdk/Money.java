@@ -19,8 +19,12 @@ public final class Money {
             throw new IllegalArgumentException("not a USD amount: " + amount);
         }
         String frac = m.group(3) == null ? "" : m.group(3);
-        long v = Math.addExact(Math.multiplyExact(Long.parseLong(m.group(2)), NANO), Long.parseLong((frac + "000000000").substring(0, 9)));
-        return m.group(1) != null ? -v : v;
+        try {
+            long v = Math.addExact(Math.multiplyExact(Long.parseLong(m.group(2)), NANO), Long.parseLong((frac + "000000000").substring(0, 9)));
+            return m.group(1) != null ? -v : v;
+        } catch (ArithmeticException | NumberFormatException e) {
+            throw new IllegalArgumentException("USD amount out of range: " + amount, e);
+        }
     }
 
     /** Formats like the platform: 4 decimals, rounded up to the next $0.0001 (towards +inf). */

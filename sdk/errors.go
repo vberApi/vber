@@ -66,6 +66,8 @@ type APIError struct {
 	Header         http.Header
 	Body           []byte
 	class          error
+	// unreadable: a successful answer that cannot be read, or that ended early. The request ran.
+	unreadable bool
 }
 
 // ErrorDetails accompanies concurrency_limit_exceeded and queue_full (the refusing pool),
@@ -106,14 +108,14 @@ func (e *APIError) Error() string {
 	if e.RequestID != "" {
 		b.WriteString(" (request " + e.RequestID + ")")
 	}
-	if e.Code == codeInProgress {
+	if e.unreadable || e.Code == codeInProgress {
 		b.WriteString(keySuffix(e.IdempotencyKey))
 	}
 	b.WriteString(taskSuffix(e.TaskID))
 	return b.String()
 }
 
-// keySuffix names the key of a request whose outcome is unknown.
+// keySuffix names the key of a request whose result is not known.
 func keySuffix(key string) string {
 	if key == "" {
 		return ""

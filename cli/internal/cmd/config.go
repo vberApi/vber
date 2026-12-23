@@ -196,6 +196,9 @@ func newConfigProfilesCmd(a *App) *cobra.Command {
 				Current bool   `json:"current"`
 				BaseURL string `json:"base_url"`
 				Key     bool   `json:"has_key"`
+				// KeyFor is the API the stored key belongs to, when that is not BaseURL: the key is
+				// not sent there.
+				KeyFor string `json:"key_for,omitempty"`
 			}
 			var rows []row
 			for _, n := range a.cfg.Names() {
@@ -203,8 +206,14 @@ func newConfigProfilesCmd(a *App) *cobra.Command {
 				if base == "" {
 					base = build.DefaultBaseURL
 				}
-				_, _, err := a.creds.Get(n)
-				rows = append(rows, row{Name: n, Current: n == current, BaseURL: base, Key: err == nil})
+				r := row{Name: n, Current: n == current, BaseURL: base}
+				if e, _, err := a.creds.Get(n); err == nil {
+					r.Key = true
+					if target, err := api.Origin(base); e.Origin != "" && (err != nil || target != e.Origin) {
+						r.KeyFor = e.Origin
+					}
+				}
+				rows = append(rows, r)
 			}
 			if a.jsonOut() {
 				return a.printJSON(rows)
@@ -217,7 +226,10 @@ func newConfigProfilesCmd(a *App) *cobra.Command {
 					mark, name = st.Accent("●"), st.Bold(r.Name)
 				}
 				key := st.Dim("—")
-				if r.Key {
+				switch {
+				case r.KeyFor != "":
+					key = "for " + r.KeyFor
+				case r.Key:
 					key = st.Success(ui.GlyphOK)
 				}
 				t.Add(mark, name, r.BaseURL, key)

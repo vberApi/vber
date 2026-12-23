@@ -58,7 +58,7 @@ final class ChatCompletionStream extends Stream
         foreach ($this as $_) {
         }
         if ($this->head === null || $this->usage === null) {
-            throw new ApiException('the stream ended before its final usage chunk');
+            throw (new ApiException('the stream ended before its final usage chunk'))->forKey($this->meta->idempotencyKey, unreadable: true);
         }
         ksort($this->choices);
         $choices = [];

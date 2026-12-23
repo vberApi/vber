@@ -58,6 +58,12 @@ final class WebhooksMoneyTest extends TestCase
         }
     }
 
+    public function testMoneyOutOfRangeIsAnInvalidArgument(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        Money::toNanoUsd('9999999999');
+    }
+
     public function testMoney(): void
     {
         $this->assertSame(1_395_500_000, Money::toNanoUsd('1.3955'));
@@ -84,8 +90,8 @@ final class WebhooksMoneyTest extends TestCase
 
     public function testVersion(): void
     {
-        $this->assertSame('0.2.1', \Vber\Version::VERSION);
-        $this->assertSame('0.2.1', json_decode((string) file_get_contents(__DIR__ . '/../../composer.json'), true)['version']);
+        $this->assertSame('0.2.2', \Vber\Version::VERSION);
+        $this->assertSame('0.2.2', json_decode((string) file_get_contents(__DIR__ . '/../../composer.json'), true)['version']);
         $this->assertNotEmpty(Support::KEY);
     }
 }

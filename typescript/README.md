@@ -40,7 +40,7 @@ console.log(`${task.id} cost $${task.cost}`);
 
 `<chat-model-id>` and `<video-model-id>` stand for IDs from the model catalogue: `await client.models.list()` lists them, with their prices.
 
-Streaming, quotes, files, webhooks, errors and every option are in [DOCS.md](./DOCS.md).
+Streaming, quotes, files, webhooks, errors and every option are in [DOCS.md](https://github.com/vberApi/vber/blob/main/typescript/DOCS.md).
 
 ## Requirements
 

@@ -3,7 +3,7 @@ title: Rust SDK
 description: 官方 Rust 用戶端：以 tokio 非同步執行、有型別的請求與回應，預設使用 rustls。
 sdk: rust
 package: vber
-version: 0.2.1
+version: 0.2.2
 install: cargo add vber
 order: 6
 ---
@@ -21,8 +21,13 @@ cargo add tokio --features macros,rt-multi-thread
 cargo add serde_json  # the json! macro for model inputs
 ```
 
-預設使用 rustls 處理 TLS；`vber = { version = "0.1", default-features = false, features = ["native-tls"] }`
+預設使用 rustls 處理 TLS；`vber = { version = "0.2", default-features = false, features = ["native-tls"] }`
 則改用作業系統的 TLS。
+
+使用 Rust 1.85 至 1.87 且專案為 edition 2021 時，請先在 `Cargo.toml` 的 `[package]`（或 `[workspace]`）加上
+`resolver = "3"`，再執行 `cargo add`：Cargo 會改選你的編譯器能建置的相依套件版本。edition 2024 預設即如此。
+
+範例中的模型 ID 僅供參考，目前上架的模型請見[模型頁面](https://www.vber.ai/zh-TW/models)。
 
 ## 設定
 
@@ -594,6 +599,7 @@ if let Err(err) = client.tasks().create(params).await {
   送出，最長 10 分鐘（`max_retries` 設為 0 時關閉），讓你取得第一次的結果而不是錯誤。每個 POST 的錯
   誤都會在 `idempotency_key()` 中帶有送出時使用的鍵：要再試一次，請以該鍵重複相同的呼叫，換用新的鍵
   可能會執行並扣費兩次。
+  收到 `200` 之後的錯誤也一樣：失敗或中斷的串流，以及無法讀取的回應，都會帶有這個鍵。
 - `RequestOptions::wait` 與 `tasks().run` 會在逾時較短時，把該次嘗試的逾時提高到等待時間加 15 秒，
   你自己的 `http_client` 設定中的 `timeout` 也一樣。其中的 `read_timeout` 無法提高：請設為 75 秒以上，這是帶 `Prefer: wait` 的呼叫最長所需的時間。
 - drop 一個呼叫的 future 會立即取消它，連同重試、等待與輪詢；以 `tokio::time::timeout` 限制整個呼叫的

@@ -506,3 +506,40 @@ async fn a_lost_post_names_its_key() {
     let err = c.tasks().get("task_1").await.unwrap_err();
     assert_eq!(err.idempotency_key(), None);
 }
+
+#[tokio::test]
+async fn an_unreadable_answer_carries_its_key() {
+    let chunk = concat!(
+        r#"data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}]}"#,
+        "\n\n"
+    );
+    let failed = concat!(
+        r#"data: {"error":{"type":"api_error","code":"generation_failed","message":"m"}}"#,
+        "\n\n"
+    );
+    // Named in the message where the result is not known; an error event says how the request ended.
+    for (step, named) in [
+        (Answer(200, format!("{chunk}{failed}")), false),
+        (Answer(200, format!("{chunk}data: oops\n\n")), true),
+        (Answer(200, chunk.into()), true),
+        (Cut(200, format!("{chunk}{chunk}")), true),
+    ] {
+        let s = Stub::start(vec![step]).await;
+        let c = s.client(|b| b);
+        let chat = ChatCompletionParams {
+            model: "m".into(),
+            ..Default::default()
+        };
+        let stream = c.chat().completions().create_stream(chat).await.unwrap();
+        let err = stream.final_completion().await.unwrap_err();
+        let key = s.header(0, "idempotency-key");
+        assert_eq!(err.idempotency_key(), Some(key.as_str()), "{err}");
+        assert_eq!(err.to_string().contains(&key), named, "{err}");
+    }
+    let s = Stub::start(vec![Answer(200, "<html>".into())]).await;
+    let c = s.client(|b| b);
+    let err = c.tasks().create(params()).await.unwrap_err();
+    let key = s.header(0, "idempotency-key");
+    assert_eq!(err.idempotency_key(), Some(key.as_str()));
+    assert!(err.to_string().contains(&key), "{err}");
+}

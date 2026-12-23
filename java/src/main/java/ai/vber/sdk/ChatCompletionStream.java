@@ -95,7 +95,9 @@ public final class ChatCompletionStream extends Stream<ChatCompletionChunk> {
             // drain
         }
         if (head == null || usage == null) {
-            throw new ApiException("the stream ended before its final usage chunk", null, null, null, null, null, null, null, null, null);
+            ApiException err = new ApiException("the stream ended before its final usage chunk", null, null, null, null, null, null, null, null, null);
+            err.attachUnreadable(meta().idempotencyKey());
+            throw err;
         }
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map.Entry<Integer, Acc> e : choices.entrySet()) {

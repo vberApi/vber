@@ -241,7 +241,7 @@ func success(resp *http.Response) bool { return resp.StatusCode >= 200 && resp.S
 
 // send runs the request with its retries. The body of the response has been read in full, except
 // that of a success when stream is set. lost reports that an earlier attempt was written in full
-// and never answered: it may have run, whatever this answer says.
+// and never answered, or is still running: it may have run, whatever this answer says.
 func (c *Client) send(ctx context.Context, r Request, stream bool) (resp *http.Response, lost bool, err error) {
 	var payload []byte
 	var raw io.Reader
@@ -294,10 +294,15 @@ func (c *Client) send(ctx context.Context, r Request, stream bool) (resp *http.R
 			var again bool
 			var running bool
 			wait, again, running = retryAnswer(resp)
+			// The API has this request and is running it: an interruption from here on must name the key.
+			lost = lost || running
 			if running && retryable && c.MaxRetries > 0 {
 				// Giving up here loses the result of the first attempt; a rerun under a new key would
 				// pay for it twice.
-				pause := backoff(min(busy, 4), wait)
+				pause := wait // the API says when to ask again
+				if pause <= 0 {
+					pause = backoff(min(busy, 4), 0)
+				}
 				if wait > maxRetryWait || waited+pause > inProgressWait {
 					return resp, lost, nil
 				}

@@ -132,6 +132,19 @@ func TestLegacyStoredKeyBindsToProfileBaseURL(t *testing.T) {
 	}
 }
 
+// Regression: profiles ticked a key that the profile's base_url never gets.
+func TestProfilesShowAKeyOfAnotherAPI(t *testing.T) {
+	h := newHarness(t)
+	writeFile(t, h.cfgDir, "config.json", []byte(`{"profiles":{"default":{"base_url":"https://api.vber.ai"}}}`))
+	writeFile(t, h.cfgDir, "credentials.json", []byte(`{"default":{"key":"`+testKey+`","origin":"https://other.example"}}`))
+	if r := h.run("config", "profiles"); r.code != 0 || !strings.Contains(r.stdout, "for https://other.example") || strings.Contains(r.stdout, "✓") {
+		t.Fatalf("%d %s %s", r.code, r.stdout, r.stderr)
+	}
+	if r := h.run("config", "profiles", "--json"); !strings.Contains(r.stdout, `"key_for": "https://other.example"`) {
+		t.Fatal(r.stdout)
+	}
+}
+
 // Logging in through VBER_BASE_URL binds the key to that API and says the profile points
 // elsewhere; --base-url stores the URL in the profile, so no note is needed.
 func TestLoginBindsToTheAPIItChecked(t *testing.T) {

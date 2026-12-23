@@ -54,12 +54,12 @@ class Stream implements \IteratorAggregate
                 }
                 $payload = json_decode($sse['data'], true);
                 if (!is_array($payload)) {
-                    throw new ApiException('malformed stream event: ' . substr($sse['data'], 0, 200));
+                    throw (new ApiException('malformed stream event: ' . substr($sse['data'], 0, 200)))->forKey($this->meta->idempotencyKey, unreadable: true);
                 }
                 $isError = $sse['event'] === 'error'
                     || (isset($payload['error']) && !isset($payload['object']) && (($payload['type'] ?? 'error') === 'error'));
                 if ($isError) {
-                    throw Errors::make(null, $payload, $this->meta->headers);
+                    throw Errors::make(null, $payload, $this->meta->headers)->forKey($this->meta->idempotencyKey);
                 }
                 $item = ($this->class)::from($payload);
                 $this->onItem($item);

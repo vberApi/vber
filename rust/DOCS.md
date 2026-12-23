@@ -3,7 +3,7 @@ title: Rust SDK
 description: The official Rust client — async on tokio, typed requests and responses, rustls by default.
 sdk: rust
 package: vber
-version: 0.2.1
+version: 0.2.2
 install: cargo add vber
 order: 6
 ---
@@ -21,8 +21,14 @@ cargo add tokio --features macros,rt-multi-thread
 cargo add serde_json  # the json! macro for model inputs
 ```
 
-TLS is rustls by default; `vber = { version = "0.1", default-features = false, features = ["native-tls"] }`
+TLS is rustls by default; `vber = { version = "0.2", default-features = false, features = ["native-tls"] }`
 uses the platform's TLS instead.
+
+With Rust 1.85 to 1.87 in a project of edition 2021, put `resolver = "3"` under `[package]` (or
+`[workspace]`) in `Cargo.toml` before `cargo add`: Cargo then picks dependency versions your compiler
+can build. Edition 2024 does so by default.
+
+The model IDs in the samples are examples; the [models page](https://www.vber.ai/models) lists the ones on sale.
 
 ## Configure
 
@@ -623,6 +629,8 @@ if let Err(err) = client.tasks().create(params).await {
   0 turns this off), so you get the first result instead of an error. Every error of a POST carries
   the key it was sent under in `idempotency_key()`: to try again, repeat the same call with that
   key. A new key could run and charge it twice.
+  That holds after a `200` as well: a stream that fails or breaks off, and an answer that cannot be
+  read, carry the key too.
 - `RequestOptions::wait` and `tasks().run` raise the timeout of that attempt to the wait plus 15 s when
   it is shorter, the `timeout` of your own `http_client` settings included. A `read_timeout` set there
   cannot be raised: keep it at 75 s or more, the longest a `Prefer: wait` call takes.

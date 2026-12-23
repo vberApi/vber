@@ -20,7 +20,7 @@ from typing import Any, BinaryIO, Dict, Generator, Iterator, List, Mapping, Opti
 
 import httpx
 
-from ._errors import _BY_STATUS, APIConnectionError, APIError, APITimeoutError, VberError, make_api_error, parse_retry_after, reason_of
+from ._errors import _BY_STATUS, APIConnectionError, APIError, APITimeoutError, VberError, make_api_error, parse_retry_after, reason_of, unreadable
 from ._models import BaseModel, ConcurrencySlots, RateLimit, ResponseMeta
 from ._streaming import AsyncStream, Stream, connection_lost
 from ._version import __version__
@@ -331,7 +331,9 @@ def decode(req: Request, resp: httpx.Response, meta: ResponseMeta) -> Any:
         try:
             data = resp.json() if resp.content else {}
         except ValueError:
-            raise APIError(f"invalid JSON in the response: {resp.text[:200]}", status=resp.status_code, request_id=meta.request_id) from None
+            raise unreadable(
+                f"invalid JSON in the response: {resp.text[:200]}", meta.idempotency_key, status=resp.status_code, request_id=meta.request_id
+            ) from None
         return attach(req.cast.from_dict(data), meta) if req.cast is not None else data
     if req.kind == "text":
         return resp.text
@@ -468,7 +470,7 @@ class SyncTransport:
                                 written += len(chunk)
                         return written
                 except httpx.TransportError as e:
-                    raise connection_lost(e) from e
+                    raise connection_lost(e, key) from e
                 finally:
                     resp.close()
             return decode(req, resp, meta)
@@ -543,7 +545,7 @@ class AsyncTransport:
                                 written += len(chunk)
                         return written
                 except httpx.TransportError as e:
-                    raise connection_lost(e) from e
+                    raise connection_lost(e, key) from e
                 finally:
                     await resp.aclose()
             return decode(req, resp, meta)

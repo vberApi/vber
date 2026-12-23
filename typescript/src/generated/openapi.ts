@@ -69,7 +69,7 @@ export type paths = {
         put?: never;
         /**
          * Create a chat completion
-         * @description Synchronous by default; set `stream: true` for server-sent events. Retries on other capacity happen only before the first byte. If the client disconnects, the request is canceled and the tokens produced so far are charged.
+         * @description Synchronous by default; set `stream: true` for server-sent events. Retries on other capacity happen only before the first byte. If the client disconnects, the request is canceled and the tokens produced so far are charged; an answer that is complete within a few seconds of the disconnect is charged in full.
          */
         post: operations["createChatCompletion"];
         delete?: never;

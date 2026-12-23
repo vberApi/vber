@@ -50,7 +50,7 @@ def test_headers_and_meta(make_client) -> None:
     acct = c.account.retrieve()
     h = rec.calls[0].headers
     assert h["authorization"] == f"Bearer {KEY}"
-    assert h["user-agent"].startswith("vber-sdk-python/0.2.1")
+    assert h["user-agent"].startswith("vber-sdk-python/0.2.2")
     assert h["x-trace"] == "abc"
     assert "idempotency-key" not in h
     assert acct.meta is not None and acct.meta.request_id == fixture("account")["response"]["headers"]["X-Request-Id"]
@@ -257,3 +257,56 @@ def test_lost_post_names_its_key(make_client) -> None:
     with pytest.raises(vber.APIConnectionError) as ei:
         c.account.retrieve()
     assert ei.value.idempotency_key is None
+
+
+_CHUNK = b'data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n'
+_FAILED = b'data: {"error":{"type":"api_error","code":"generation_failed","message":"m"}}\n\n'
+
+
+class _Cut(httpx.SyncByteStream, httpx.AsyncByteStream):
+    """One event, then the connection is lost."""
+
+    def __iter__(self):  # type: ignore[no-untyped-def]
+        yield _CHUNK
+        raise httpx.ReadError("reset")
+
+    async def __aiter__(self):  # type: ignore[no-untyped-def]
+        yield _CHUNK
+        raise httpx.ReadError("reset")
+
+
+# Named in the message where the result is not known; an error event says how the request ended.
+UNREAD = [
+    (lambda: httpx.Response(200, content=_CHUNK + _FAILED), vber.GenerationFailedError, False),
+    (lambda: httpx.Response(200, content=_CHUNK + b"data: oops\n\n"), vber.APIError, True),
+    (lambda: httpx.Response(200, content=_CHUNK), vber.APIError, True),
+    (lambda: httpx.Response(200, stream=_Cut()), vber.APIConnectionError, True),
+]
+
+
+@pytest.mark.parametrize("answer, cls, named", UNREAD)
+def test_a_stream_that_fails_carries_its_key(make_client, answer, cls, named) -> None:
+    c, rec = make_client(lambda r, i: answer())
+    with pytest.raises(cls) as ei:
+        c.chat.completions.stream(model="m", messages=[]).final_completion()
+    key = rec.calls[0].headers["idempotency-key"]
+    assert ei.value.idempotency_key == key and (key in str(ei.value)) is named
+
+    async def run() -> None:
+        http = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: answer()))
+        ac = vber.AsyncVber(api_key=KEY, base_url="http://api.test", http_client=http)
+        stream = await ac.chat.completions.stream(model="m", messages=[], idempotency_key="order-42")
+        with pytest.raises(cls) as ei:
+            await stream.final_completion()
+        assert ei.value.idempotency_key == "order-42" and ("order-42" in str(ei.value)) is named
+        await http.aclose()
+
+    asyncio.run(run())
+
+
+def test_an_unreadable_answer_names_its_key(make_client) -> None:
+    c, rec = make_client(lambda r, i: httpx.Response(200, text="<html>"))
+    with pytest.raises(vber.APIError) as ei:
+        c.tasks.create(model="m", input={})
+    key = rec.calls[0].headers["idempotency-key"]
+    assert ei.value.idempotency_key == key and key in str(ei.value)

@@ -95,4 +95,12 @@ class WebhooksMoneyTest {
         org.junit.jupiter.api.Assertions.assertTrue(m.find());
         assertEquals(m.group(1), VberClient.VERSION);
     }
+
+    /** Regression: an amount past the range of a long threw ArithmeticException. */
+    @Test
+    void anAmountOutOfRangeIsAnIllegalArgument() {
+        for (String amount : new String[] {"9999999999", "99999999999999999999"}) {
+            assertThrows(IllegalArgumentException.class, () -> Money.toNanoUsd(amount));
+        }
+    }
 }

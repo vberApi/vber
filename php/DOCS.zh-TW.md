@@ -3,7 +3,7 @@ title: PHP SDK
 description: 官方 PHP 用戶端：相容 PSR-18、支援 PHP 8.1+，以 Composer 安裝。
 sdk: php
 package: vber/sdk
-version: 0.2.1
+version: 0.2.2
 install: composer require vber/sdk
 order: 4
 ---
@@ -23,6 +23,8 @@ composer require vber/sdk symfony/http-client nyholm/psr7
 已安裝 Symfony HttpClient（或 Guzzle）時，用戶端會自行完成設定：啟用逾時、關閉自動重新導向。其他
 PSR-18 用戶端會透過 `php-http/discovery` 找到，或由你明確傳入。既未安裝也未傳入任何用戶端時，
 `new Vber\Client()` 會拋出 `VberException`，訊息中列出上面的安裝指令。
+
+範例中的模型 ID 僅供參考，目前上架的模型請見[模型頁面](https://www.vber.ai/zh-TW/models)。
 
 ## 設定
 
@@ -407,6 +409,7 @@ try {
 出，最長 10 分鐘（`max_retries` 設為 0 時關閉），讓你取得第一次的結果而不是錯誤。每個 POST 的錯誤都
 會在 `$e->idempotencyKey` 中帶有送出時使用的鍵：要再試一次，請以該鍵重複相同的呼叫，換用新的鍵可能會
 執行並扣費兩次。
+收到 `200` 之後的錯誤也一樣：失敗或中斷的串流，以及無法讀取的回應，都會帶有這個鍵。
 
 ## Webhook
 

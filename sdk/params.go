@@ -15,13 +15,16 @@ func marshalWithExtra(v any, extra Extra) ([]byte, error) {
 	if err != nil || len(extra) == 0 {
 		return b, err
 	}
-	var m map[string]any
+	var m map[string]json.RawMessage // the members as encoded: an integer above 2^53 stays exact
 	if err := json.Unmarshal(b, &m); err != nil {
 		return nil, err
 	}
 	for k, x := range extra {
-		if _, taken := m[k]; !taken {
-			m[k] = x
+		if _, taken := m[k]; taken {
+			continue
+		}
+		if m[k], err = json.Marshal(x); err != nil {
+			return nil, err
 		}
 	}
 	return json.Marshal(m)

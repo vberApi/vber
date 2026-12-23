@@ -15,11 +15,14 @@ export function withTaskId<E extends VberError>(err: E, taskId: string): E {
   return err;
 }
 
-/** Records the key a failed POST was sent under; the message names it when the outcome is unknown. */
-export function withIdempotencyKey<E extends VberError>(err: E, key: string | undefined): E {
+/**
+ * Records the key a failed POST was sent under; the message names it when the result is not known: no
+ * answer, still running, or (`unreadable`) a successful answer that cannot be read or ended early.
+ */
+export function withIdempotencyKey<E extends VberError>(err: E, key: string | undefined, unreadable = false): E {
   if (key === undefined) return err;
   Object.assign(err, { idempotencyKey: key });
-  const open = err instanceof APIConnectionError || (err instanceof APIError && err.code === 'request_in_progress');
+  const open = unreadable || err instanceof APIConnectionError || (err instanceof APIError && err.code === 'request_in_progress');
   if (open && !err.message.includes(key)) setMessage(err, `${err.message} (Idempotency-Key ${key})`);
   return err;
 }

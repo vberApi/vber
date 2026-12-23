@@ -8,6 +8,7 @@ use Nyholm\Psr7\Response;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Client\NetworkExceptionInterface;
 use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\StreamInterface;
 use Vber\Client;
 use Vber\Exception;
 use Vber\Tests\Support;
@@ -89,7 +90,7 @@ final class ClientTest extends TestCase
         $acct = $c->account->retrieve();
         $r = $m->calls[0];
         $this->assertSame('Bearer ' . Support::KEY, $r->getHeaderLine('Authorization'));
-        $this->assertStringStartsWith('vber-sdk-php/0.2.1', $r->getHeaderLine('User-Agent'));
+        $this->assertStringStartsWith('vber-sdk-php/0.2.2', $r->getHeaderLine('User-Agent'));
         $this->assertSame('abc', $r->getHeaderLine('X-Trace'));
         $this->assertFalse($r->hasHeader('Idempotency-Key'));
         $this->assertSame(Support::fixture('account')['response']['headers']['X-Request-Id'], $acct->meta()->requestId);
@@ -299,5 +300,45 @@ final class ClientTest extends TestCase
         $this->assertSame('/v1/tasks/a%2Fb%3Fc', $m->calls[0]->getUri()->getPath());
         $this->expectException(\InvalidArgumentException::class);
         $c->tasks->retrieve('');
+    }
+
+    public function testUnreadableAnswersCarryTheirKey(): void
+    {
+        $chunk = 'data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}]}' . "\n\n";
+        $failed = 'data: {"error":{"type":"api_error","code":"generation_failed","message":"m"}}' . "\n\n";
+        $chat = static fn (Client $c) => $c->chat->completions->stream(['model' => 'm', 'messages' => []])->finalCompletion();
+        $cut = function () use ($chunk): StreamInterface {
+            $sent = false;
+            $body = $this->createStub(StreamInterface::class);
+            $body->method('read')->willReturnCallback(static function () use (&$sent, $chunk): string {
+                if ($sent) {
+                    throw new \RuntimeException('reset');
+                }
+                $sent = true;
+                return $chunk;
+            });
+            return $body;
+        };
+        // Named in the message where the result is not known; an error event says how the request ended.
+        $cases = [
+            'error event' => [static fn () => $chunk . $failed, $chat, false],
+            'malformed' => [static fn () => $chunk . "data: oops\n\n", $chat, true],
+            'ended early' => [static fn () => $chunk, $chat, true],
+            'cut stream' => [$cut, $chat, true],
+            'cut audio' => [$cut, static fn (Client $c) => $c->audio->speech->create(['model' => 'm', 'input' => 'x', 'voice' => 'v'])->contents(), true],
+            'invalid JSON' => [static fn () => '<html>', static fn (Client $c) => $c->tasks->create(['model' => 'm', 'input' => []]), true],
+        ];
+        foreach ($cases as $name => [$body, $call, $named]) {
+            [$c, $m] = Support::client(static fn () => new Response(200, [], $body()));
+            try {
+                $call($c);
+                $this->fail("$name: no exception");
+            } catch (Exception\VberException $e) {
+                $key = $m->calls[0]->getHeaderLine('Idempotency-Key');
+                $this->assertNotSame('', $key);
+                $this->assertSame($key, $e->idempotencyKey, $name);
+                $this->assertSame($named, str_contains($e->getMessage(), $key), $name . ': ' . $e->getMessage());
+            }
+        }
     }
 }
