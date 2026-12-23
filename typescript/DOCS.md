@@ -3,7 +3,7 @@ title: TypeScript SDK
 description: The official TypeScript and JavaScript client — Node 18+, Deno, Bun and edge runtimes.
 sdk: typescript
 package: '@vber.ai/sdk'
-version: 0.2.3
+version: 0.2.4
 install: npm install @vber.ai/sdk
 order: 1
 ---
@@ -270,6 +270,13 @@ const text = await client.audio.transcriptions.create({ model, file: audioBytes,
 On Node 18 the first multipart upload (bytes sent to `images.edit`, `audio.transcriptions` or
 `videos.create`) prints a one-time `ExperimentalWarning` about `buffer.File`. It comes from Node's own
 `FormData`, not from the SDK; Node 20 and newer print nothing.
+
+A model that returns more than its result says what each file is: the base and the layers of a
+layered image carry `role` (`base`, `layer`), `index` (a layer's place in the stack, `0` at the
+bottom), `name`, `description` and `box` (`[left, top, right, bottom]` in pixels on the base) on each
+image, and a task lists every file it produced in `output.outputs` with the same fields. Pick files
+by `role`, not by position; the fields are optional. The Images guide in the
+[documentation](https://www.vber.ai/docs) has an example.
 
 ## Files
 

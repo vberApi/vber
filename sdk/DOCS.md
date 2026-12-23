@@ -3,7 +3,7 @@ title: Go SDK
 description: The official Go client — standard library only, context-aware, iterators for pagination.
 sdk: go
 package: go.vber.ai/sdk
-version: 0.2.3
+version: 0.2.4
 install: go get go.vber.ai/sdk
 order: 3
 ---
@@ -282,6 +282,13 @@ _, err = speech.WriteTo(out)
 
 text, err := client.Audio.Transcriptions.New(ctx, vber.TranscriptionParams{Model: model, File: vber.FileData{Filename: "clip.mp3", Reader: clip}})
 ```
+
+A model that returns more than its result says what each file is: the base and the layers of a
+layered image carry `role` (`base`, `layer`), `index` (a layer's place in the stack, `0` at the
+bottom), `name`, `description` and `box` (`[left, top, right, bottom]` in pixels on the base) on each
+image, and a task lists every file it produced in `output.outputs` with the same fields. Pick files
+by `role`, not by position; the fields are optional. The Images guide in the
+[documentation](https://www.vber.ai/docs) has an example.
 
 ## Files
 

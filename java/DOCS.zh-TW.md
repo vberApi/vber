@@ -3,8 +3,8 @@ title: Java SDK
 description: 官方 Java 用戶端：支援 Java 11+，以 java.net.http 實作，透過 Maven 發布。
 sdk: java
 package: ai.vber:vber-sdk
-version: 0.2.3
-install: Maven dependency ai.vber:vber-sdk:0.2.3
+version: 0.2.4
+install: Maven dependency ai.vber:vber-sdk:0.2.4
 order: 5
 ---
 
@@ -20,11 +20,11 @@ English: [`DOCS.md`](DOCS.md)。
 <dependency>
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.2.3</version>
+  <version>0.2.4</version>
 </dependency>
 ```
 
-Gradle：`implementation("ai.vber:vber-sdk:0.2.3")`。
+Gradle：`implementation("ai.vber:vber-sdk:0.2.4")`。
 
 範例中的模型 ID 僅供參考，目前上架的模型請見[模型頁面](https://www.vber.ai/zh-TW/models)。
 
@@ -266,6 +266,8 @@ TranscriptionResponse text = client.audio().transcriptions().create(Transcriptio
 
 `FileInput.of(path)` 讀取本機檔案，並依副檔名推測內容類型。`FileInput.of(bytes, filename, contentType)`
 接受已在記憶體中的位元組，例如你自己的伺服器收到的上傳檔案；內容類型為 `null` 時依檔名推測。
+
+回傳不只一個結果的模型會說明每個檔案的身分：分層圖片的底圖與圖層，每張圖都帶有 `role`（`base`、`layer`）、`index`（圖層在堆疊中的層次，`0` 為最底層）、`name`、`description` 與 `box`（在底圖上的位置，像素，`[left, top, right, bottom]`）；任務則在 `output.outputs` 以同樣的欄位列出它產生的每個檔案。請依 `role` 挑選檔案，不要依位置；這些欄位都是選填。[文件](https://www.vber.ai/zh-TW/docs)的「圖片」一章有範例。
 
 ## 檔案
 

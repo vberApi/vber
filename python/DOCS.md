@@ -3,7 +3,7 @@ title: Python SDK
 description: The official Python client — sync and asyncio, fully typed, built on httpx.
 sdk: python
 package: vber
-version: 0.2.3
+version: 0.2.4
 install: pip install vber
 order: 2
 ---
@@ -264,6 +264,13 @@ speech.write_to("fox.mp3")
 
 text = client.audio.transcriptions.create(model=model, file=Path("clip.mp3"))
 ```
+
+A model that returns more than its result says what each file is: the base and the layers of a
+layered image carry `role` (`base`, `layer`), `index` (a layer's place in the stack, `0` at the
+bottom), `name`, `description` and `box` (`[left, top, right, bottom]` in pixels on the base) on each
+image, and a task lists every file it produced in `output.outputs` with the same fields. Pick files
+by `role`, not by position; the fields are optional. The Images guide in the
+[documentation](https://www.vber.ai/docs) has an example.
 
 ## Files
 

@@ -3,7 +3,7 @@ title: TypeScript SDK
 description: 官方 TypeScript 與 JavaScript 用戶端：支援 Node 18+、Deno、Bun 與 Edge 執行環境。
 sdk: typescript
 package: '@vber.ai/sdk'
-version: 0.2.3
+version: 0.2.4
 install: npm install @vber.ai/sdk
 order: 1
 ---
@@ -255,6 +255,8 @@ const text = await client.audio.transcriptions.create({ model, file: audioBytes,
 在 Node 18 上，第一次 multipart 上傳（以位元組傳給 `images.edit`、`audio.transcriptions` 或
 `videos.create`）會印出一次關於 `buffer.File` 的 `ExperimentalWarning`。它來自 Node 本身的 `FormData`，
 而不是 SDK；Node 20 以上不會印出。
+
+回傳不只一個結果的模型會說明每個檔案的身分：分層圖片的底圖與圖層，每張圖都帶有 `role`（`base`、`layer`）、`index`（圖層在堆疊中的層次，`0` 為最底層）、`name`、`description` 與 `box`（在底圖上的位置，像素，`[left, top, right, bottom]`）；任務則在 `output.outputs` 以同樣的欄位列出它產生的每個檔案。請依 `role` 挑選檔案，不要依位置；這些欄位都是選填。[文件](https://www.vber.ai/zh-TW/docs)的「圖片」一章有範例。
 
 ## 檔案
 

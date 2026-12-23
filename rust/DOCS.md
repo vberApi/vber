@@ -3,7 +3,7 @@ title: Rust SDK
 description: The official Rust client — async on tokio, typed requests and responses, rustls by default.
 sdk: rust
 package: vber
-version: 0.2.3
+version: 0.2.4
 install: cargo add vber
 order: 6
 ---
@@ -405,6 +405,13 @@ let text = client
     .create(TranscriptionParams { model: model.into(), file: FileData::from_path("clip.mp3").await?, ..Default::default() })
     .await?;
 ```
+
+A model that returns more than its result says what each file is: the base and the layers of a
+layered image carry `role` (`base`, `layer`), `index` (a layer's place in the stack, `0` at the
+bottom), `name`, `description` and `box` (`[left, top, right, bottom]` in pixels on the base) on each
+image, and a task lists every file it produced in `output.outputs` with the same fields. Pick files
+by `role`, not by position; the fields are optional. The Images guide in the
+[documentation](https://www.vber.ai/docs) has an example.
 
 ## Files
 

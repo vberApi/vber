@@ -793,15 +793,21 @@ func (a *App) runSyncImage(ctx context.Context, client *api.Client, m *api.Model
 	// first, then the error names the request and how to get them again without paying.
 	var saveErr error
 	dir, single := destination(o.output, len(out.Data))
+	stems := map[string]bool{}
 	for i, d := range out.Data {
 		field := fmt.Sprintf("data[%d]", i)
+		// An image that says what it is (the base and the layers of a layered image) is named so.
+		stem := roleStem(d.Role, d.Index, stems)
 		switch {
 		case d.URL != "":
-			refs = append(refs, outputRef{Field: field, URL: d.URL})
+			refs = append(refs, outputRef{Field: field, URL: d.URL, Stem: stem})
 		case d.B64JSON != "" && saveErr == nil:
 			name := single
 			if name == "" {
-				name = api.SafeFilename(fmt.Sprintf("%s-%d%s", prefix, i+1, ext))
+				if stem == "" {
+					stem = fmt.Sprint(i + 1)
+				}
+				name = api.SafeFilename(fmt.Sprintf("%s-%s%s", prefix, stem, ext))
 			}
 			f, err := saveBase64(d.B64JSON, dir, name, o.force, single == "")
 			if err != nil {

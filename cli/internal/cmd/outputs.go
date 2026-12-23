@@ -13,7 +13,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -28,6 +27,30 @@ import (
 type outputRef struct {
 	Field string `json:"field"`
 	URL   string `json:"url"`
+	// Stem names the file after what it is ("base", "layer-2") when the result says so; else the
+	// name comes from Field.
+	Stem string `json:"-"`
+}
+
+// roleStem is the file-name part of a result that carries a role: the role, with its place when it
+// has one ("layer-1" for index 0), and a number of its own if that name is taken. "" without a role.
+func roleStem(role string, index *int, used map[string]bool) string {
+	role = strings.ReplaceAll(strings.TrimSpace(role), "_", "-")
+	if role == "" {
+		return ""
+	}
+	stem := role
+	if index != nil {
+		stem = fmt.Sprintf("%s-%d", role, *index+1)
+	}
+	for n := 2; used[stem]; n++ {
+		stem = fmt.Sprintf("%s-%d", role, n)
+		if index != nil {
+			stem = fmt.Sprintf("%s-%d-%d", role, *index+1, n)
+		}
+	}
+	used[stem] = true
+	return stem
 }
 
 // savedFile is a result written to disk.
@@ -46,6 +69,7 @@ var primaryFields = map[string]int{"video_url": 0, "image_url": 0, "image_urls":
 // "data": [{url}] (the image shape), primary results first.
 func collectOutputs(output map[string]any) []outputRef {
 	var refs []outputRef
+	stems := map[string]bool{}
 	keys := make([]string, 0, len(output))
 	for k := range output {
 		keys = append(keys, k)
@@ -76,19 +100,33 @@ func collectOutputs(output map[string]any) []outputRef {
 					}
 				case map[string]any:
 					if u, ok := e["url"].(string); ok && isHTTP(u) {
-						refs = append(refs, outputRef{Field: fmt.Sprintf("%s[%d]", k, i), URL: u})
+						role, _ := e["role"].(string)
+						var index *int
+						if f, ok := e["index"].(float64); ok && f >= 0 {
+							n := int(f)
+							index = &n
+						}
+						refs = append(refs, outputRef{Field: fmt.Sprintf("%s[%d]", k, i), URL: u, Stem: roleStem(role, index, stems)})
 					}
 				}
 			}
 		}
 	}
 	// One file can have two names (thumbnail_url and last_frame_url): the first in this order counts.
-	seen := map[string]bool{}
-	return slices.DeleteFunc(refs, func(r outputRef) bool {
-		dup := seen[r.URL]
-		seen[r.URL] = true
-		return dup
-	})
+	// What a file is comes from `outputs`, which lists it again: the name it has there is kept.
+	first := map[string]int{}
+	kept := refs[:0]
+	for _, r := range refs {
+		if i, dup := first[r.URL]; dup {
+			if kept[i].Stem == "" {
+				kept[i].Stem = r.Stem
+			}
+			continue
+		}
+		first[r.URL] = len(kept)
+		kept = append(kept, r)
+	}
+	return kept
 }
 
 func isHTTP(s string) bool {
@@ -180,7 +218,11 @@ func (a *App) saveOutputs(ctx context.Context, refs []outputRef, out, prefix str
 		ext := extFromURL(r.URL)
 		name := single
 		if name == "" {
-			name = api.SafeFilename(prefix + "-" + fileStem(r.Field) + ext)
+			stem := r.Stem
+			if stem == "" {
+				stem = fileStem(r.Field)
+			}
+			name = api.SafeFilename(prefix + "-" + stem + ext)
 		}
 		dest := filepath.Join(dir, name)
 		live := a.live("Downloading " + name)

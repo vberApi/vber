@@ -3,8 +3,8 @@ title: Java SDK
 description: The official Java client — Java 11+, java.net.http, Maven.
 sdk: java
 package: ai.vber:vber-sdk
-version: 0.2.3
-install: Maven dependency ai.vber:vber-sdk:0.2.3
+version: 0.2.4
+install: Maven dependency ai.vber:vber-sdk:0.2.4
 order: 5
 ---
 
@@ -20,11 +20,11 @@ unchecked `VberException`. 繁體中文版：[`DOCS.zh-TW.md`](DOCS.zh-TW.md).
 <dependency>
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.2.3</version>
+  <version>0.2.4</version>
 </dependency>
 ```
 
-Gradle: `implementation("ai.vber:vber-sdk:0.2.3")`.
+Gradle: `implementation("ai.vber:vber-sdk:0.2.4")`.
 
 The model IDs in the samples are examples; the [models page](https://www.vber.ai/models) lists the ones on sale.
 
@@ -284,6 +284,13 @@ TranscriptionResponse text = client.audio().transcriptions().create(Transcriptio
 `FileInput.of(path)` reads a local file and guesses its content type from the extension.
 `FileInput.of(bytes, filename, contentType)` takes bytes already in memory, such as an upload your own
 server received; a `null` content type is guessed from the filename.
+
+A model that returns more than its result says what each file is: the base and the layers of a
+layered image carry `role` (`base`, `layer`), `index` (a layer's place in the stack, `0` at the
+bottom), `name`, `description` and `box` (`[left, top, right, bottom]` in pixels on the base) on each
+image, and a task lists every file it produced in `output.outputs` with the same fields. Pick files
+by `role`, not by position; the fields are optional. The Images guide in the
+[documentation](https://www.vber.ai/docs) has an example.
 
 ## Files
 

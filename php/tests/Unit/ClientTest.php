@@ -90,7 +90,7 @@ final class ClientTest extends TestCase
         $acct = $c->account->retrieve();
         $r = $m->calls[0];
         $this->assertSame('Bearer ' . Support::KEY, $r->getHeaderLine('Authorization'));
-        $this->assertStringStartsWith('vber-sdk-php/0.2.3', $r->getHeaderLine('User-Agent'));
+        $this->assertStringStartsWith('vber-sdk-php/0.2.4', $r->getHeaderLine('User-Agent'));
         $this->assertSame('abc', $r->getHeaderLine('X-Trace'));
         $this->assertFalse($r->hasHeader('Idempotency-Key'));
         $this->assertSame(Support::fixture('account')['response']['headers']['X-Request-Id'], $acct->meta()->requestId);
