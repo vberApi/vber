@@ -265,7 +265,7 @@ def test_download_never_sends_the_key(make_client, tmp_path: Path) -> None:
 
 def test_output_urls_order_each_once() -> None:
     t = vber.Task.from_dict({**fixture("task_succeeded")["response"]["body"], "output": {"thumbnail_url": "https://c/t.jpg", "last_frame_url": "https://c/t.jpg", "video_url": "https://c/v.mp4", "image_url": "https://c/1.png", "image_urls": ["https://c/1.png"], "seed": 7}})
-    assert t.output_urls() == ["https://c/1.png", "https://c/v.mp4", "https://c/t.jpg"]
+    assert t.output_urls() == ["https://c/v.mp4", "https://c/1.png", "https://c/t.jpg"]
 
 
 def test_video_download_follows_redirect_without_key(make_client) -> None:

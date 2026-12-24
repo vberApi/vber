@@ -32,6 +32,7 @@ from ._models import (
     VideoDeleted,
     VideoList,
 )
+from ._outputs import SavedFile
 from ._pagination import AsyncPage, SyncPage
 from ._streaming import AsyncChatCompletionStream, AsyncStream, ChatCompletionStream, Stream
 from ._types import (
@@ -294,12 +295,19 @@ class Tasks(_Sync):
         )
 
     def download(self, task: Union[str, Task], *, index: int = 0, **opts: Unpack[RequestOptions]) -> BinaryResponse:
-        """A result file of a succeeded task (``index`` into ``task.output_urls()``); the key never reaches the CDN."""
+        """A result file of a succeeded task (``index`` into ``task.output_files()``); the key never reaches the CDN."""
         return self._drive(_ops.download_task(task, index=index, save_to=None, opts=dict(opts)))
 
     def download_to(self, task: Union[str, Task], path: Any, *, index: int = 0, **opts: Unpack[RequestOptions]) -> int:
         """Streams a result file to ``path`` without buffering it; returns the bytes written."""
         return self._drive(_ops.download_task(task, index=index, save_to=path, opts=dict(opts)))
+
+    def download_all(self, task: Union[str, Task], directory: Any, **opts: Unpack[RequestOptions]) -> List[SavedFile]:
+        """Streams every result file of a succeeded task into ``directory/<task id>/``, under the
+        names of ``task.output_files()``. A file already there is kept, so a second call fetches only
+        what is missing; a link that has expired is renewed. ``DownloadError`` when a file could not
+        be saved: the others are kept."""
+        return self._drive(_ops.download_all(task, directory, opts=dict(opts)))
 
 
 class Videos(_Sync):
@@ -579,6 +587,10 @@ class AsyncTasks(_Async):
 
     async def download_to(self, task: Union[str, Task], path: Any, *, index: int = 0, **opts: Unpack[RequestOptions]) -> int:
         return await self._drive(_ops.download_task(task, index=index, save_to=path, opts=dict(opts)))
+
+    async def download_all(self, task: Union[str, Task], directory: Any, **opts: Unpack[RequestOptions]) -> List[SavedFile]:
+        """See ``Tasks.download_all``."""
+        return await self._drive(_ops.download_all(task, directory, opts=dict(opts)))
 
 
 class AsyncVideos(_Async):

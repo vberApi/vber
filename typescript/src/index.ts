@@ -7,7 +7,8 @@ export { Page } from './pagination.js';
 export { Stream, ChatCompletionStream, parseSSE, type ServerSentEvent } from './streaming.js';
 export { verifyWebhook, signWebhook, Webhooks, SIGNATURE_HEADER, type VerifyOptions, type HeaderSource } from './webhooks.js';
 export { toNanoUSD, formatUSD } from './money.js';
-export { isTerminal, isCancellable, outputUrls, type TaskCreateParams, type TaskListParams, type WaitOptions } from './resources/tasks.js';
+export { outputFiles, outputUrls, type OutputFile, type SavedFile } from './outputs.js';
+export { isTerminal, isCancellable, type TaskCreateParams, type TaskListParams, type WaitOptions } from './resources/tasks.js';
 export type {
   ChatCompletionCreateParams,
   ChatCompletionStreamParams,

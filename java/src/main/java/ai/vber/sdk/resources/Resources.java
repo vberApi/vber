@@ -8,6 +8,7 @@ import ai.vber.sdk.RequestOptions;
 import ai.vber.sdk.ResponseMeta;
 import ai.vber.sdk.Stream;
 import ai.vber.sdk.errors.ApiException;
+import ai.vber.sdk.errors.DownloadException;
 import ai.vber.sdk.errors.FileRejectedException;
 import ai.vber.sdk.errors.NotFoundException;
 import ai.vber.sdk.errors.TaskFailedException;
@@ -29,8 +30,10 @@ import ai.vber.sdk.models.ImagesResponse;
 import ai.vber.sdk.models.Message;
 import ai.vber.sdk.models.ModelDetail;
 import ai.vber.sdk.models.ModelList;
+import ai.vber.sdk.models.OutputFile;
 import ai.vber.sdk.models.Quote;
 import ai.vber.sdk.models.Response;
+import ai.vber.sdk.models.SavedFile;
 import ai.vber.sdk.models.StreamEvent;
 import ai.vber.sdk.models.Task;
 import ai.vber.sdk.models.TaskList;
@@ -56,6 +59,7 @@ import ai.vber.sdk.params.TaskListParams;
 import ai.vber.sdk.params.TranscriptionParams;
 import ai.vber.sdk.params.VideoCreateParams;
 import ai.vber.sdk.params.VideoListParams;
+import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -535,7 +539,7 @@ public final class Resources {
 
         private static Duration min(Duration a, Duration b) { return a.compareTo(b) <= 0 ? a : b; }
 
-        /** A result file of a succeeded task (index into outputUrls()); the key never reaches the CDN. */
+        /** A result file of a succeeded task (index into outputFiles()); the key never reaches the CDN. */
         public BinaryResponse download(Task task, int index) { return download(task, index, RequestOptions.NONE); }
 
         /** Same; only the timeout and maxRetries of the options apply (nothing else reaches the CDN). */
@@ -555,6 +559,86 @@ public final class Resources {
 
         public long downloadTo(Task task, Path path, RequestOptions o) {
             return download(task, 0, o).saveTo(path);
+        }
+
+        /**
+         * Streams every result file of a succeeded task into {@code directory/<task id>/}, under the
+         * names of {@link Task#outputFiles()}. A file already there is kept, so a second call fetches
+         * only what is missing; a link that has expired is renewed. Throws {@link DownloadException}
+         * when a file could not be saved: the others are kept.
+         */
+        public List<SavedFile> downloadAll(Task task, Path directory) { return downloadAll(task, directory, RequestOptions.NONE); }
+
+        public List<SavedFile> downloadAll(Task task, Path directory, RequestOptions o) {
+            if (!"succeeded".equals(task.status())) {
+                throw new VberException("task " + task.id() + " is " + task.status() + "; only succeeded tasks have results");
+            }
+            List<OutputFile> files = new ArrayList<>(task.outputFiles());
+            if (files.isEmpty()) {
+                throw new VberException("task " + task.id() + " has no result files" + (task.outputExpired() ? ": they have expired" : ""));
+            }
+            if (task.id() == null || !task.id().matches("[A-Za-z0-9_-]+")) {
+                throw new VberException("not a task id: " + task.id());
+            }
+            Path folder = directory.resolve(task.id());
+            try {
+                java.nio.file.Files.createDirectories(folder);
+            } catch (IOException e) {
+                throw new VberException("cannot create " + folder, e);
+            }
+            List<SavedFile> saved = new ArrayList<>();
+            Map<OutputFile, VberException> failed = new LinkedHashMap<>();
+            boolean renewable = true;
+            for (int i = 0; i < files.size(); i++) {
+                try {
+                    try {
+                        saved.add(save(files.get(i), folder, o));
+                    } catch (ApiException e) {
+                        if (!renewable || e.status() == null || !List.of(403, 404, 410).contains(e.status())) {
+                            throw e;
+                        }
+                        // A signed link lives shorter than its file: reading the task again gives a new one.
+                        String old = files.get(i).url();
+                        List<OutputFile> fresh = renewed(task.id(), o);
+                        files.replaceAll(f -> fresh.stream().filter(n -> n.filename().equals(f.filename())).findFirst().orElse(f));
+                        renewable = !files.get(i).url().equals(old);
+                        if (!renewable) {
+                            throw e;
+                        }
+                        saved.add(save(files.get(i), folder, o));
+                    }
+                } catch (VberException e) {
+                    failed.put(files.get(i), e);
+                }
+            }
+            if (!failed.isEmpty()) {
+                throw new DownloadException(task.id(), saved, failed);
+            }
+            return saved;
+        }
+
+        private List<OutputFile> renewed(String id, RequestOptions o) {
+            try {
+                return retrieve(id, o).outputFiles();
+            } catch (VberException e) {
+                return List.of();
+            }
+        }
+
+        private SavedFile save(OutputFile file, Path folder, RequestOptions o) {
+            Path path = folder.resolve(file.filename());
+            if (java.nio.file.Files.isRegularFile(path)) {
+                return new SavedFile(file, path, path.toFile().length(), true);
+            }
+            BinaryResponse r = download(file.url(), o);
+            if (file.format() == null) {
+                path = folder.resolve(file.filename() + FileInput.extension(r.contentType()));
+                if (java.nio.file.Files.isRegularFile(path)) {
+                    r.close();
+                    return new SavedFile(file, path, path.toFile().length(), true);
+                }
+            }
+            return new SavedFile(file, path, r.saveTo(path), false);
         }
     }
 

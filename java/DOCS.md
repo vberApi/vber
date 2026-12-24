@@ -3,8 +3,8 @@ title: Java SDK
 description: The official Java client — Java 11+, java.net.http, Maven.
 sdk: java
 package: ai.vber:vber-sdk
-version: 0.2.4
-install: Maven dependency ai.vber:vber-sdk:0.2.4
+version: 0.3.0
+install: Maven dependency ai.vber:vber-sdk:0.3.0
 order: 5
 ---
 
@@ -20,11 +20,11 @@ unchecked `VberException`. 繁體中文版：[`DOCS.zh-TW.md`](DOCS.zh-TW.md).
 <dependency>
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.2.4</version>
+  <version>0.3.0</version>
 </dependency>
 ```
 
-Gradle: `implementation("ai.vber:vber-sdk:0.2.4")`.
+Gradle: `implementation("ai.vber:vber-sdk:0.3.0")`.
 
 The model IDs in the samples are examples; the [models page](https://www.vber.ai/models) lists the ones on sale.
 
@@ -102,6 +102,27 @@ try (ChatCompletionStream stream = client.chat().completions().stream(params)) {
 Closing the stream cancels the request; the tokens produced so far are charged. A stream closed
 before its end never reads the final chunk, so its `usage()` stays `null` and does not show that charge.
 An error after output started is thrown from the loop as a typed exception.
+
+### Files in messages
+
+`chatInputs()` of the model detail lists the kinds of file a model reads in its messages: `image`, `audio`,
+`video`, `document`. Without it the model reads text only.
+
+```java
+ChatCompletion review = client.chat().completions().create(ChatCompletionParams.of(model)
+        .messages(List.of(Map.of("role", "user", "content", List.of(
+                Map.of("type", "file", "file", Map.of("file_id", file.id()), "cache_control", Map.of("type", "ephemeral")),
+                Map.of("type", "video_url", "video_url", Map.of("url", "https://example.com/demo.mp4")),
+                Map.of("type", "text", "text", "Does the video follow the brief?"))))));
+```
+
+A `file` part takes the `file_id` of an [upload](#files), or `file_data` with a `data:` URI or an HTTPS
+URL. `messages` carries documents as `document` blocks and `responses` as `input_file` parts. How many
+files a request holds and how large they may be is in `x-chat-files` of `messages` in the model's
+`input_schema`; a file outside those limits fails with `input_unprocessable`. `cache_control` caches
+the prompt up to and including that part, on models that support it; other models ignore it.
+`usage().promptTokensDetails()` has the tokens billed apart: `cached_tokens`, `cache_write_tokens`,
+`audio_tokens` and `cached_audio_tokens`.
 
 ## Quotes
 
@@ -201,6 +222,36 @@ write a temporary file beside the target and rename it once complete, so a faile
 partial file and an existing file untouched (through a link, the file it points to; its permissions
 stay). A device or a pipe (`/dev/stdout`) is written directly. A target in a directory where no file can be created, but
 that can itself be written, is written in place, and a cut download then leaves it partial.
+
+### Results with several files
+
+A 3D model, a layered image or a video with its last frame comes as several files: the result, other
+formats, textures, a material, previews. `outputFiles()` lists each of them once, the result first, with what
+it is; `downloadAll` saves them all.
+
+```java
+for (OutputFile f : task.outputFiles()) {
+    System.out.println(f.filename() + " " + f.type() + " " + f.role() + " " + f.format()); // role null: the result itself
+}
+try {
+    List<SavedFile> saved = client.tasks().downloadAll(task, Path.of("out")); // out/<task id>/<filename>
+} catch (DownloadException e) {
+    System.out.println(e.saved().size() + " saved, " + e.failed().size() + " missing: call it again");
+}
+```
+
+- Choose by `role`, `format` and `name`, not by position. A role this version does not know is passed on
+  as it is.
+- Files that refer to each other by name (an OBJ, its MTL and textures; a glTF and its `.bin`) keep the names the
+  API gives them, spaces and other letters included, in one directory, so they still find each other. Other files are named after their role, name and
+  place: `texture-base-color-1.png`. No two share a name.
+- `size()` is in bytes and `contentType()` says what the bytes are: a texture keeps its name, such as `wood.png`, also
+  when it holds a JPEG.
+- A file already in the directory is kept. When some files fail, the others are still saved and `downloadAll`
+  throws `DownloadException` with both lists; the next call fetches only the missing ones.
+- An expired link is renewed by reading the task again. Once `outputExpired()` is true the files are gone.
+- A video result lists the video first, stills such as the last frame last; `outputUrls()` has the same
+  order.
 
 ## Queue and cancellation
 
@@ -302,6 +353,15 @@ client.tasks().run(TaskCreateParams.of("seedance-2-5", Map.of("prompt", prompt, 
 The SDK registers the file with its SHA-256, uploads the bytes to the pre-signed URL (without your
 key) and waits until the file is `ready`. Bytes in memory upload the same way, with
 `FileInput.of(bytes, filename, contentType)`; an upload needs a content type.
+
+A URL parameter also takes the address of a file you host. It is read when the request runs, so it must
+stay publicly reachable, without a sign-in, until the request has finished; a task can wait in the
+queue first. A file that cannot be read, or that the model does not take, fails with
+`InputUnprocessableException` and the reason in its message; a task that was already created fails with the code
+`input_unprocessable`. An uploaded file avoids both: it stays readable until it expires, and its type and
+size are checked before you use it. The types and size a parameter takes are in its `x-file` in the
+model's `input_schema`. The Files guide in the
+[documentation](https://www.vber.ai/docs) has the size limits.
 
 ## Asset library
 
@@ -504,6 +564,10 @@ for (Task t : page.data()) {
 Money.formatUsd(total); // "12.4310"
 Money.formatUsd(30 * Money.toNanoUsd("0.2790924")); // "8.3728": 30 s, rounded up once
 ```
+
+A price line with `increment()` is charged by the started unit: the quantity is rounded up to a multiple of it before the
+price applies (`"1"` on `output_second`: every started second). A line with an `output.` condition is charged
+per returned file, each rounded by itself. `quote()` does this arithmetic for you.
 
 ## Response metadata and unknown fields
 

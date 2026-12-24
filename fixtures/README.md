@@ -1,6 +1,6 @@
 # SDK fixtures
 
-HTTP exchanges replayed by the unit suites of all five SDKs. Each `<name>.json` holds the `request`
+HTTP exchanges replayed by the unit suites of all six SDKs. Each `<name>.json` holds the `request`
 that was sent and the `response` (status, the platform headers an SDK reads, and the body as JSON,
 `body_text` for event streams or `body_base64` for binary).
 
@@ -26,3 +26,9 @@ of a download), `file_usage`, `file_enable` (the account opens its library), `er
 
 `webhook.json` is a signature vector: a real `task.succeeded` body signed with a published test
 secret, plus a rotation header (two `v1` entries) and a tampered one.
+
+`output_files.json` is no exchange: it lists task outputs (one file, a 3D result with textures, two
+files of one role, a file named twice, unknown roles and formats, hostile file names, no `outputs`)
+with the files each SDK must read from them, in order, and the names it must save them under. The two
+complete sets (an OBJ, a glTF with its `.bin`) also have the `bodies` of their files and the
+`references` that must hold in the folder they are saved to.

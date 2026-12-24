@@ -3,7 +3,7 @@ title: Rust SDK
 description: The official Rust client — async on tokio, typed requests and responses, rustls by default.
 sdk: rust
 package: vber
-version: 0.2.4
+version: 0.3.0
 install: cargo add vber
 order: 6
 ---
@@ -168,6 +168,35 @@ loop {
 `tool_choice` and `parallel_tool_calls` steer the calls. In a stream, tool calls arrive in pieces in
 `delta.tool_calls`; `final_completion()` joins them into `message.tool_calls`.
 
+### Files in messages
+
+`chat_inputs` of the model detail lists the kinds of file a model reads in its messages: `image`, `audio`,
+`video`, `document`. Without it the model reads text only.
+
+```rust
+let review = client
+    .chat()
+    .completions()
+    .create(ChatCompletionParams {
+        model: model.into(),
+        messages: vec![ChatMessage::user(json!([
+            {"type": "file", "file": {"file_id": file.id}, "cache_control": {"type": "ephemeral"}},
+            {"type": "video_url", "video_url": {"url": "https://example.com/demo.mp4"}},
+            {"type": "text", "text": "Does the video follow the brief?"},
+        ]))],
+        ..Default::default()
+    })
+    .await?;
+```
+
+A `file` part takes the `file_id` of an [upload](#files), or `file_data` with a `data:` URI or an HTTPS
+URL. `messages` carries documents as `document` blocks and `responses` as `input_file` parts. How many
+files a request holds and how large they may be is in `x-chat-files` of `messages` in the model's
+`input_schema`; a file outside those limits fails with `input_unprocessable`. `cache_control` caches
+the prompt up to and including that part, on models that support it; other models ignore it.
+`usage.prompt_tokens_details` has the tokens billed apart: `cached_tokens`, `cache_write_tokens`,
+`audio_tokens` and `cached_audio_tokens`.
+
 ## Quotes
 
 Every generating resource has `quote`: the request is validated and priced (`dry_run`), nothing runs
@@ -290,6 +319,36 @@ A failed download is an `Error::Api` classified by its HTTP status (`ErrorKind::
 `Error::Connection` and is not retried. `download_to` and `save` write a temporary file beside the target
 and rename it once complete, so a cut download leaves no partial file and an existing file as it was. A target in a directory where no file can be created, but
 that can itself be written, is written in place, and a cut download then leaves it partial.
+
+### Results with several files
+
+A 3D model, a layered image or a video with its last frame comes as several files: the result, other
+formats, textures, a material, previews. `output_files()` lists each of them once, the result first, with what
+it is; `download_all` saves them all.
+
+```rust
+for f in task.output_files() {
+    println!("{} {:?} {:?} {:?}", f.filename, f.r#type, f.role, f.format); // role None: the result itself
+}
+match client.tasks().download_all(&task, "out").await {
+    Ok(saved) => println!("{} files in out/{}", saved.len(), task.id),
+    Err(vber::Error::Download(e)) => println!("{} saved, {} missing: call it again", e.saved.len(), e.failed.len()),
+    Err(e) => return Err(e.into()),
+}
+```
+
+- Choose by `role`, `format` and `name`, not by position. A role this version does not know is passed on
+  as it is.
+- Files that refer to each other by name (an OBJ, its MTL and textures; a glTF and its `.bin`) keep the names the
+  API gives them, spaces and other letters included, in one directory, so they still find each other. Other files are named after their role, name and
+  place: `texture-base-color-1.png`. No two share a name.
+- `size` is in bytes and `content_type` says what the bytes are: a texture keeps its name, such as `wood.png`, also
+  when it holds a JPEG.
+- A file already in the directory is kept. When some files fail, the others are still saved and `download_all`
+  returns `Error::Download` with both lists; the next call fetches only the missing ones.
+- An expired link is renewed by reading the task again. Once `output_expired` is true the files are gone.
+- A video result lists the video first, stills such as the last frame last; `output_urls()` has the same
+  order.
 
 ## Queue and cancellation
 
@@ -415,7 +474,7 @@ by `role`, not by position; the fields are optional. The Images guide in the
 
 ## Files
 
-Upload reference images, audio or video once and pass the returned URL to any URL parameter. The SDK
+Upload an image, audio, video, 3D or document file once and pass the returned URL to any URL parameter. The SDK
 registers the file with its SHA-256, uploads the bytes to the pre-signed URL (without your key) and
 waits until the file is `ready`:
 
@@ -437,6 +496,15 @@ let task = client
 
 A failed upload to storage is likewise classified by its HTTP status, with the host alone in its
 message: `could not upload the file: HTTP 403 to <host>`.
+
+A URL parameter also takes the address of a file you host. It is read when the request runs, so it must
+stay publicly reachable, without a sign-in, until the request has finished; a task can wait in the
+queue first. A file that cannot be read, or that the model does not take, fails with
+`InputUnprocessable` and the reason in its message; a task that was already created fails with the code
+`input_unprocessable`. An uploaded file avoids both: it stays readable until it expires, and its type and
+size are checked before you use it. The types and size a parameter takes are in its `x-file` in the
+model's `input_schema`. The Files guide in the
+[documentation](https://www.vber.ai/docs) has the size limits.
 
 ## Asset library
 
@@ -692,6 +760,10 @@ format_usd(total); // "12.4310"
 let per_second = to_nano_usd("0.2790924")?;
 format_usd(30 * per_second); // "8.3728": 30 s, rounded up once
 ```
+
+A price line with `increment` is charged by the started unit: the quantity is rounded up to a multiple of it before the
+price applies (`"1"` on `output_second`: every started second). A line with an `output.` condition is charged
+per returned file, each rounded by itself. `quote()` does this arithmetic for you.
 
 ## Response metadata and raw JSON
 

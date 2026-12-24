@@ -1,6 +1,6 @@
 ---
 name: vber-cli
-description: Drive the vber command-line client (vber models, quote, run chat|image|video|audio|upscale, tasks, account, usage) from a terminal or script with JSON output, stable exit codes and cost confirmation. Use when the vber binary is installed or the user asks to generate media from the command line.
+description: Drive the vber command-line client (vber models, quote, run chat|image|video|3d|audio|upscale, tasks, account, usage) from a terminal or script with JSON output, stable exit codes and cost confirmation. Use when the vber binary is installed or the user asks to generate media from the command line.
 ---
 
 # The vber CLI
@@ -81,6 +81,9 @@ vber models get <model> --json                      # input schema → flags; re
 vber quote <model> --input @input.json --max-cost 1.00 --json
 vber run video <model> "prompt" --duration 5 --max-cost 1.00 --no-wait --json   # the queued task
 vber tasks wait <task_id> --timeout 10m -o ./out/ --json         # exit 14 = still queued or running
+vber run 3d <model> --image-url chair.png --max-cost 1.00 -o ./out/ --json   # several files: see below
+vber tasks download <task_id> -o ./out/ --json   # every file; again: only what is missing
+vber run chat <model> "Summarise this" --file brief.pdf --max-cost 0.05 --json   # also --image, --video
 vber tasks cancel <task_id> --json      # only while queued (free); exit 10 while it runs or once finished
 vber run chat <model> "question" --max-cost 0.05 --no-stream --json
 git diff | vber run chat <model> "Review this change:" --max-cost 0.05 --json -   # without the final "-" the pipe is ignored
@@ -106,7 +109,16 @@ and a new quote, because its inputs and price can differ. With `null`, ask which
 (`vber models list --json`).
 
 Model parameters become flags (`image_url` → `--image-url`); local files given to media flags are
-uploaded for you as one-off inputs (kept a day).
+uploaded for you as one-off inputs (kept a day). A URL is not copied: it is read when the request runs and
+must stay public until then. A file that cannot be read fails with `input_unprocessable` (exit `8`):
+give a local file instead. `chat_inputs` in `vber models get <model> --json` lists the kinds of file a chat model reads.
+
+**Results with several files** (a 3D model with textures and other formats, a layered image): `-o ./out/`
+saves them all. `files[]` of `vber tasks download --json` has each `path`, `url`, `role`, `name`,
+`format`, `content_type`, `size` and `skipped`; no `role` means the result itself. Files that refer to each other by name (an OBJ, its MTL and
+textures; a glTF and its `.bin`) are in `./out/<task_id>/`: do not rename or move them apart. When some files fail the command
+exits `1` with them in `failed[]`, and the others are saved: run the same `vber tasks download` again, never
+the paid run. Expired links are renewed; `output_expired` on the task means the files are gone.
 
 **Asset library** (`vber files`): files kept until deleted, for references used again and again.
 `files upload <path>... [--folder] [--tag]` is deduplicated by SHA-256 (`files[].existing` is true

@@ -4,6 +4,7 @@
 mod error;
 mod money;
 mod multipart;
+mod outputs;
 mod params;
 mod request;
 mod resources;
@@ -20,6 +21,7 @@ use std::time::Duration;
 
 pub use error::{ApiError, Error, ErrorDetails, ErrorKind, Result};
 pub use money::{format_usd, to_nano_usd};
+pub use outputs::{DownloadError, OutputFile, SavedFile};
 pub use params::*;
 pub use resources::*;
 pub use streaming::{ChatCompletionStream, ServerSentEvent, SseParser, Stream, StreamItem};

@@ -21,7 +21,7 @@ import java.util.Map;
  * }</pre>
  */
 public final class VberClient {
-    public static final String VERSION = "0.2.4";
+    public static final String VERSION = "0.3.0";
     public static final String DEFAULT_BASE_URL = "https://api.vber.ai";
 
     private final String baseUrl;

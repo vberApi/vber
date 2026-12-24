@@ -25,7 +25,7 @@ func newModelsCmd(a *App) *cobra.Command {
 	return c
 }
 
-var modalityOrder = map[string]int{"video": 0, "image": 1, "audio": 2, "text": 3, "embedding": 4}
+var modalityOrder = map[string]int{"video": 0, "image": 1, "audio": 2, "3d": 3, "text": 4, "embedding": 5}
 
 func newModelsListCmd(a *App) *cobra.Command {
 	var modality, taskType string
@@ -88,9 +88,9 @@ vber models list --task-type image-to-video --json`,
 			return nil
 		},
 	}
-	c.Flags().StringVar(&modality, "modality", "", "filter: video, image, audio, text or embedding")
+	c.Flags().StringVar(&modality, "modality", "", "filter: video, image, audio, 3d, text or embedding")
 	c.Flags().StringVar(&taskType, "task-type", "", "filter by task type, e.g. image-to-video")
-	_ = c.RegisterFlagCompletionFunc("modality", cobra.FixedCompletions([]string{"video", "image", "audio", "text", "embedding"}, cobra.ShellCompDirectiveNoFileComp))
+	_ = c.RegisterFlagCompletionFunc("modality", cobra.FixedCompletions([]string{"video", "image", "audio", "3d", "text", "embedding"}, cobra.ShellCompDirectiveNoFileComp))
 	return c
 }
 
@@ -162,6 +162,9 @@ func (a *App) renderModel(m *api.ModelDetail) error {
 	var kv ui.KV
 	kv.Add("Type", m.Modality+st.Dim("  "+ui.GlyphDot+"  "+m.Mode+"  "+ui.GlyphDot+"  "+m.Endpoint))
 	kv.Add("Tasks", strings.Join(m.TaskTypes, ", "))
+	if m.Modality == "text" {
+		kv.Add("Reads", strings.Join(append([]string{"text"}, m.ChatInputs...), ", "))
+	}
 	kv.Add("Developer", a.text(m.Vendor))
 	kv.Add("Tags", strings.Join(m.Tags, ", "))
 	if m.RetiresAt > 0 {
@@ -190,7 +193,7 @@ func (a *App) renderModel(m *api.ModelDetail) error {
 		}
 		aligned := ui.AlignDecimals(prices)
 		for i, it := range m.Pricing.Items {
-			unit := ui.MeterUnit(it.Meter, it.Per)
+			unit := ui.StartedUnit(ui.MeterUnit(it.Meter, it.Per), it.Per, it.Increment)
 			if it.Label != "" {
 				unit += st.Dim(" (" + labelText(it.Label) + ")")
 			}
@@ -307,7 +310,7 @@ func kindOf(m *api.Model) string {
 	switch m.Modality {
 	case "text":
 		return "chat"
-	case "image", "video", "audio":
+	case "image", "video", "audio", "3d":
 		return m.Modality
 	}
 	return ""

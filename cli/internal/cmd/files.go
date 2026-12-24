@@ -19,8 +19,8 @@ func newFilesCmd(a *App) *cobra.Command {
 		Use:     "files",
 		Aliases: []string{"file"},
 		Short:   "Keep reference files in the asset library",
-		Long: `The asset library keeps files until you delete them: reference images, audio and video you use
-again and again. It is deduplicated by SHA-256 (the same bytes are stored once), and a file is used
+		Long: `The asset library keeps files until you delete them: reference images, audio, video, 3D
+models and documents you use again and again. It is deduplicated by SHA-256 (the same bytes are stored once), and a file is used
 as an input by its ID wherever a model takes a URL or a local path:
 
   ` + brand.Binary + ` run video <model> "…" --image-url file_…
@@ -35,7 +35,7 @@ console under Library). ` + brand.Binary + ` files usage shows whether it is ope
 	return c
 }
 
-var fileTypes = []string{"image", "video", "audio"}
+var fileTypes = []string{"image", "video", "audio", "3d", "document"}
 
 func newFilesListCmd(a *App) *cobra.Command {
 	var p api.ListFilesParams
@@ -237,7 +237,7 @@ func libraryUploadError(err error) error {
 		return &hintError{err: err, hint: "see what the library holds: " + brand.Binary + " files usage; free space: " + brand.Binary + " files rm <file>"}
 	}
 	if errors.Is(err, api.ErrFileRejected) {
-		return fmt.Errorf("%w (it is not a supported image, video or audio file)", err)
+		return fmt.Errorf("%w (it is not a supported image, video, audio, 3D or document file)", err)
 	}
 	return err
 }
@@ -417,7 +417,7 @@ vber files get file_01JF8ZQ4W7X9Z1B3D5F7H9K1MN -o ./refs/`,
 			if err != nil {
 				return err
 			}
-			dir, name := destination(output, 1)
+			dir, name := destination(output)
 			if name == "" {
 				name = api.SafeFilename(f.Filename)
 			}
@@ -432,10 +432,13 @@ vber files get file_01JF8ZQ4W7X9Z1B3D5F7H9K1MN -o ./refs/`,
 			})
 			live.Stop()
 			if err != nil {
+				if errors.Is(err, api.ErrGone) {
+					api.DiscardPartial(dest)
+				}
 				return &hintError{err: err, hint: "run it again to resume: " + brand.Binary + " files get " + f.ID + outputFlag(output)}
 			}
 			// The link is a short-lived capability: it is not part of the output.
-			saved := savedFile{Field: "content", Path: res.Path, Bytes: res.Bytes, Skipped: res.Skipped, Resumed: res.Resumed}
+			saved := savedFile{outputRef: outputRef{Field: "content"}, Path: res.Path, Bytes: res.Bytes, Skipped: res.Skipped, Resumed: res.Resumed}
 			if a.jsonOut() {
 				return a.printJSON(map[string]any{"file": f.ID, "files": []savedFile{saved}})
 			}

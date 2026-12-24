@@ -820,7 +820,7 @@ impl<'a> Tasks<'a> {
         Ok(task)
     }
 
-    /// Streams a result file of a succeeded task (`index` into [`Task::output_urls`]). The API key
+    /// Streams a result file of a succeeded task (`index` into [`Task::output_files`]). The API key
     /// never reaches the CDN.
     pub async fn download(&self, task: &Task, index: usize) -> Result<BinaryResponse> {
         if task.status != TaskStatus::Succeeded {
@@ -836,6 +836,11 @@ impl<'a> Tasks<'a> {
                 task.id
             ))
         })?;
+        self.fetch(url).await
+    }
+
+    /// Fetches a result file of a task: from the CDN, so without the API key.
+    pub(crate) async fn fetch(&self, url: &str) -> Result<BinaryResponse> {
         self.c.download(url, &self.o).await
     }
 

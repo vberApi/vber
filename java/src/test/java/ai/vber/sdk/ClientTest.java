@@ -81,7 +81,7 @@ class ClientTest {
             Account a = Support.client(s, new ArrayList<>(), b -> b.header("X-Trace", "abc")).account().retrieve();
             Support.Req r = s.call(0);
             assertEquals("Bearer " + Support.KEY, r.header("Authorization"));
-            assertTrue(r.header("User-Agent").startsWith("vber-sdk-java/0.2.4"));
+            assertTrue(r.header("User-Agent").startsWith("vber-sdk-java/0.3.0"));
             assertEquals("abc", r.header("X-Trace"));
             assertNull(r.header("Idempotency-Key"));
             assertEquals("account", a.object());

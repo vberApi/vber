@@ -175,7 +175,7 @@ queue). A poll that fails for a passing reason does not end the wait. The exit c
 			if err != nil {
 				return err
 			}
-			return a.finishTask(ctx, t, raw, output, force, "")
+			return a.finishTask(ctx, client, t, raw, output, force, "")
 		},
 	}
 	c.Flags().DurationVar(&timeout, "timeout", 30*time.Minute, "give up waiting after this long (exit code 14)")
@@ -284,7 +284,10 @@ func newTasksDownloadCmd(a *App) *cobra.Command {
 		Use:   "download <task>",
 		Short: "Download a task's result files (resumable)",
 		Long: `Download every result file of a succeeded task. Interrupted downloads resume where they
-stopped; existing files are kept unless --force is given.`,
+stopped; existing files are kept unless --force is given, so running it again after a failure fetches
+only what is missing. When -o names a file and the task has several, the first (the video, the model)
+goes there and the others beside it. Files that refer to each other by name (an OBJ, its materials and
+textures) keep their names, in a directory named after the task.`,
 		Example: `
 vber tasks download task_01JF8ZQ3K6T9W2X4Y5Q7R8S0VA
 vber tasks download task_01JF8ZQ3K6T9W2X4Y5Q7R8S0VA -o clip.mp4
@@ -314,10 +317,15 @@ vber tasks download task_01JF8ZQ3K6T9W2X4Y5Q7R8S0VA -o ./renders/ --json`,
 			if len(refs) == 0 {
 				return usageErrf("%s has no result files", t.ID)
 			}
-			saved, err := a.saveOutputs(ctx, refs, output, t.ID, force)
+			saved, err := a.saveOutputs(ctx, refs, output, t.ID, force, a.taskRenewer(ctx, client, t.ID))
 			if err != nil {
 				if a.jsonOut() {
-					_ = a.printJSON(map[string]any{"task": t.ID, "files": saved}) // what was saved, on stdout
+					out := map[string]any{"task": t.ID, "files": saved} // what was saved, on stdout
+					var fe *saveFilesError
+					if errors.As(err, &fe) {
+						out["failed"] = fe.failed
+					}
+					_ = a.printJSON(out)
 				} else {
 					a.reportSaved(saved)
 				}
@@ -325,7 +333,7 @@ vber tasks download task_01JF8ZQ3K6T9W2X4Y5Q7R8S0VA -o ./renders/ --json`,
 				if output != "" {
 					resume += " -o " + shellQuote(output)
 				}
-				return &resultSaveError{err: err, taskID: t.ID, hint: "run it again to resume: " + resume}
+				return &resultSaveError{err: err, taskID: t.ID, hint: "run it again for what is missing: " + resume}
 			}
 			if a.jsonOut() {
 				return a.printJSON(map[string]any{"task": t.ID, "files": saved})
@@ -334,7 +342,7 @@ vber tasks download task_01JF8ZQ3K6T9W2X4Y5Q7R8S0VA -o ./renders/ --json`,
 			return nil
 		},
 	}
-	c.Flags().StringVarP(&output, "output", "o", "", "file (single result) or directory (default: current directory)")
+	c.Flags().StringVarP(&output, "output", "o", "", "file or directory (default: current directory)")
 	c.Flags().BoolVar(&force, "force", false, "overwrite existing files")
 	return c
 }

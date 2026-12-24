@@ -3,7 +3,7 @@ title: Go SDK
 description: The official Go client — standard library only, context-aware, iterators for pagination.
 sdk: go
 package: go.vber.ai/sdk
-version: 0.2.4
+version: 0.3.0
 install: go get go.vber.ai/sdk
 order: 3
 ---
@@ -90,6 +90,30 @@ fmt.Println(stream.Usage.Cost)
 `Close` also ends a stream early, from any goroutine: `Next` then returns `false` and `Err` stays `nil`.
 Canceling the context cancels the request too, and `Err` returns a `*ConnectionError` that wraps the
 context's error. Either way the tokens produced so far are charged.
+
+### Files in messages
+
+`ChatInputs` of the model detail lists the kinds of file a model reads in its messages: `image`, `audio`,
+`video`, `document`. Without it the model reads text only.
+
+```go
+review, err := client.Chat.Completions.New(ctx, vber.ChatCompletionParams{
+	Model: model,
+	Messages: []vber.ChatMessage{{Role: "user", Content: []map[string]any{
+		{"type": "file", "file": map[string]any{"file_id": file.ID}, "cache_control": map[string]any{"type": "ephemeral"}},
+		{"type": "video_url", "video_url": map[string]any{"url": "https://example.com/demo.mp4"}},
+		{"type": "text", "text": "Does the video follow the brief?"},
+	}}},
+})
+```
+
+A `file` part takes the `file_id` of an [upload](#files), or `file_data` with a `data:` URI or an HTTPS
+URL. `messages` carries documents as `document` blocks and `responses` as `input_file` parts. How many
+files a request holds and how large they may be is in `x-chat-files` of `messages` in the model's
+`input_schema`; a file outside those limits fails with `input_unprocessable`. `cache_control` caches
+the prompt up to and including that part, on models that support it; other models ignore it.
+`Usage.PromptTokensDetails` has the tokens billed apart: `cached_tokens`, `cache_write_tokens`,
+`audio_tokens` and `cached_audio_tokens`.
 
 ## Quotes
 
@@ -193,6 +217,36 @@ that can itself be written, is written in place, and a cut download then leaves 
 
 Result files expire at `task.ExpiresAt` (7 days by default).
 
+### Results with several files
+
+A 3D model, a layered image or a video with its last frame comes as several files: the result, other
+formats, textures, a material, previews. `OutputFiles` lists each of them once, the result first, with what
+it is; `DownloadAll` saves them all.
+
+```go
+for _, f := range task.OutputFiles() {
+	fmt.Println(f.Filename, f.Type, f.Role, f.Format, f.Name) // no Role: the result itself
+}
+saved, err := client.Tasks.DownloadAll(ctx, task, "out") // out/<task id>/<filename>
+var missing *vber.DownloadError
+if errors.As(err, &missing) {
+	fmt.Println(len(missing.Saved), "saved,", len(missing.Failed), "missing: call it again")
+}
+```
+
+- Choose by `role`, `format` and `name`, not by position. A role this version does not know is passed on
+  as it is.
+- Files that refer to each other by name (an OBJ, its MTL and textures; a glTF and its `.bin`) keep the names the
+  API gives them, spaces and other letters included, in one directory, so they still find each other. Other files are named after their role, name and
+  place: `texture-base-color-1.png`. No two share a name.
+- `Size` is in bytes and `ContentType` says what the bytes are: a texture keeps its name, such as `wood.png`, also
+  when it holds a JPEG.
+- A file already in the directory is kept. When some files fail, the others are still saved and `DownloadAll`
+  returns `*DownloadError` with both lists; the next call fetches only the missing ones.
+- An expired link is renewed by reading the task again. Once `OutputExpired` is true the files are gone.
+- A video result lists the video first, stills such as the last frame last; `OutputURLs` has the same
+  order.
+
 ## Queue and cancellation
 
 Your account has a concurrency limit per model category (`text`, `image`, `video`, `audio`,
@@ -292,7 +346,7 @@ by `role`, not by position; the fields are optional. The Images guide in the
 
 ## Files
 
-Upload reference images, audio or video once and pass the returned URL to any URL parameter. The SDK
+Upload an image, audio, video, 3D or document file once and pass the returned URL to any URL parameter. The SDK
 registers the file with its SHA-256, uploads the bytes to the pre-signed URL (without your key) and
 waits until the file is `ready`:
 
@@ -301,6 +355,15 @@ data, _ := os.ReadFile("first-frame.png")
 file, err := client.Files.Upload(ctx, "first-frame.png", "image/png", data)
 task, err := client.Tasks.Run(ctx, vber.TaskCreateParams{Model: "seedance-2-5", Input: map[string]any{"prompt": prompt, "image_url": *file.URL}}, vber.WaitOptions{})
 ```
+
+A URL parameter also takes the address of a file you host. It is read when the request runs, so it must
+stay publicly reachable, without a sign-in, until the request has finished; a task can wait in the
+queue first. A file that cannot be read, or that the model does not take, fails with
+`ErrInputUnprocessable` and the reason in its message; a task that was already created fails with the code
+`input_unprocessable`. An uploaded file avoids both: it stays readable until it expires, and its type and
+size are checked before you use it. The types and size a parameter takes are in its `x-file` in the
+model's `input_schema`. The Files guide in the
+[documentation](https://www.vber.ai/docs) has the size limits.
 
 ## Asset library
 
@@ -534,6 +597,10 @@ fmt.Println(vber.FormatUSD(total)) // "12.4310"
 perSecond, _ := vber.ToNanoUSD("0.2790924")
 fmt.Println(vber.FormatUSD(30 * perSecond)) // "8.3728": 30 s, rounded up once
 ```
+
+A price line with `Increment` is charged by the started unit: the quantity is rounded up to a multiple of it before the
+price applies (`"1"` on `output_second`: every started second). A line with an `output.` condition is charged
+per returned file, each rounded by itself. `Quote` does this arithmetic for you.
 
 ## Response metadata and raw JSON
 

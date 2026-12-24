@@ -13,6 +13,8 @@ type PriceItem struct {
 	Price      string         `json:"price"`
 	Conditions map[string]any `json:"conditions,omitempty"`
 	Label      string         `json:"label,omitempty"`
+	// Increment is the size of the started unit the line is charged in; "" = the exact quantity.
+	Increment string `json:"increment,omitempty"`
 }
 
 // Pricing is ModelPricing.
@@ -53,6 +55,7 @@ type ModelDetail struct {
 	Model
 	InputSchema  map[string]any `json:"input_schema"`
 	OutputSchema map[string]any `json:"output_schema"`
+	ChatInputs   []string       `json:"chat_inputs"` // kinds of file a chat model reads beside text
 	Examples     []ModelExample `json:"examples"`
 }
 
@@ -254,10 +257,14 @@ type Account struct {
 
 // ChatUsage is the usage of a chat completion.
 type ChatUsage struct {
-	PromptTokens            int    `json:"prompt_tokens"`
-	CompletionTokens        int    `json:"completion_tokens"`
-	TotalTokens             int    `json:"total_tokens"`
-	Cost                    string `json:"cost"`
+	PromptTokens        int    `json:"prompt_tokens"`
+	CompletionTokens    int    `json:"completion_tokens"`
+	TotalTokens         int    `json:"total_tokens"`
+	Cost                string `json:"cost"`
+	PromptTokensDetails *struct {
+		CachedTokens      int `json:"cached_tokens"`
+		CachedAudioTokens int `json:"cached_audio_tokens"`
+	} `json:"prompt_tokens_details,omitempty"`
 	CompletionTokensDetails *struct {
 		ReasoningTokens int `json:"reasoning_tokens"`
 	} `json:"completion_tokens_details,omitempty"`

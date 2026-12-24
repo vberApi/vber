@@ -16,7 +16,7 @@ import time
 import uuid
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
-from typing import Any, BinaryIO, Dict, Generator, Iterator, List, Mapping, Optional, Tuple, Type, Union
+from typing import Any, BinaryIO, Callable, Dict, Generator, Iterator, List, Mapping, Optional, Tuple, Type, Union
 
 import httpx
 
@@ -64,7 +64,8 @@ class Request:
     external: bool = False
     """A CDN or pre-signed storage URL: no API key, no default headers, no Idempotency-Key."""
     anonymous: bool = False
-    save_to: Optional[Union[str, "os.PathLike[str]"]] = None
+    save_to: Union[None, str, "os.PathLike[str]", Callable[[Optional[str]], str]] = None
+    """Where the body goes; a function is asked once the content type is known."""
     options: Dict[str, Any] = field(default_factory=dict)
     deadline: Optional[float] = None
     """Poll of a wait: no attempt starts, or waits longer than ``MIN_ATTEMPT``, past this ``time.monotonic()``."""
@@ -133,6 +134,11 @@ class BinaryResponse:
 
     def __len__(self) -> int:
         return len(self.content)
+
+
+def target_of(req: Request, resp: httpx.Response) -> Union[str, "os.PathLike[str]"]:
+    assert req.save_to is not None
+    return req.save_to(resp.headers.get("content-type")) if callable(req.save_to) else req.save_to
 
 
 def user_agent() -> str:
@@ -464,7 +470,7 @@ class SyncTransport:
                         resp.read()
                     else:
                         written = 0
-                        with replacing(req.save_to) as fh:
+                        with replacing(target_of(req, resp)) as fh:
                             for chunk in resp.iter_bytes():
                                 fh.write(chunk)
                                 written += len(chunk)
@@ -539,7 +545,7 @@ class AsyncTransport:
                         await resp.aread()
                     else:
                         written = 0
-                        with replacing(req.save_to) as fh:
+                        with replacing(target_of(req, resp)) as fh:
                             async for chunk in resp.aiter_bytes():
                                 fh.write(chunk)
                                 written += len(chunk)

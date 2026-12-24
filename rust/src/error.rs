@@ -8,6 +8,7 @@ use bytes::Bytes;
 use reqwest::header::HeaderMap;
 use serde::{Deserialize, Serialize};
 
+use crate::outputs::DownloadError;
 use crate::types::{File, Money, Task, TaskStatus};
 
 /// Result of every SDK call.
@@ -387,6 +388,9 @@ pub enum Error {
     /// `Tasks::run` ended failed or canceled; any charge is on the task's `cost`. Its error code
     /// is `queue_timeout` for a task that never started (not charged).
     TaskFailed(Box<Task>),
+    /// `Tasks::download_all` could not save every file of a task; the others are on disk. Call it again
+    /// to fetch only what is missing.
+    Download(Box<DownloadError>),
     /// An uploaded file failed validation.
     FileRejected(Box<File>),
     /// A webhook signature is missing, malformed, stale or wrong.
@@ -449,6 +453,7 @@ impl Error {
             Error::Api(e) => e.task_id.as_deref(),
             Error::Connection { task_id, .. } | Error::Decode { task_id, .. } => task_id.as_deref(),
             Error::WaitTimeout(t) | Error::TaskFailed(t) => Some(&t.id),
+            Error::Download(e) => Some(&e.task_id),
             _ => None,
         }
     }
@@ -548,6 +553,7 @@ impl fmt::Display for Error {
                 ),
                 None => write!(f, "vber: task {} {}", t.id, t.status.as_str()),
             },
+            Error::Download(e) => e.fmt(f),
             Error::FileRejected(file) => {
                 write!(f, "vber: file rejected: file {} failed validation", file.id)
             }
@@ -581,6 +587,10 @@ impl std::error::Error for Error {
             } => Some(s),
             Error::Decode { source, .. } => Some(source),
             Error::Io(e) => Some(e),
+            Error::Download(e) => e
+                .failed
+                .first()
+                .map(|(_, e)| e as &(dyn std::error::Error + 'static)),
             _ => None,
         }
     }

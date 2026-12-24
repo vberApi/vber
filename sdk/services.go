@@ -17,8 +17,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -700,45 +698,7 @@ func (s *TasksService) Run(ctx context.Context, p TaskCreateParams, w WaitOption
 	return t, nil
 }
 
-var thumbRe = regexp.MustCompile(`thumbnail|last_frame|preview|cover`)
-
-// OutputURLs lists every result URL of the task output once: the main artefact first, previews last.
-func (t *Task) OutputURLs() []string {
-	var out []string
-	var walk func(any)
-	walk = func(v any) {
-		switch x := v.(type) {
-		case string:
-			l := strings.ToLower(x)
-			if (strings.HasPrefix(l, "https://") || strings.HasPrefix(l, "http://")) && !slices.Contains(out, x) {
-				out = append(out, x)
-			}
-		case []any:
-			for _, e := range x {
-				walk(e)
-			}
-		case map[string]any:
-			keys := make([]string, 0, len(x))
-			for k := range x {
-				keys = append(keys, k)
-			}
-			sort.Slice(keys, func(i, j int) bool {
-				ri, rj := thumbRe.MatchString(keys[i]), thumbRe.MatchString(keys[j])
-				if ri != rj {
-					return !ri
-				}
-				return keys[i] < keys[j]
-			})
-			for _, k := range keys {
-				walk(x[k])
-			}
-		}
-	}
-	walk(t.Output)
-	return out
-}
-
-// Download streams a result file of a succeeded task (index into OutputURLs). The API key never
+// Download streams a result file of a succeeded task (index into OutputFiles). The API key never
 // reaches the CDN. Close the result.
 func (s *TasksService) Download(ctx context.Context, t *Task, index int, opts ...RequestOption) (*BinaryResponse, error) {
 	if t.Status != TaskSucceeded {
@@ -752,7 +712,8 @@ func (s *TasksService) Download(ctx context.Context, t *Task, index int, opts ..
 }
 
 // DownloadTo writes the main result file of a succeeded task to path; returns the bytes written.
-// The file appears only once it is complete: a download cut off leaves path as it was.
+// The file appears only once it is complete: a download cut off leaves path as it was. DownloadAll
+// saves every file.
 func (s *TasksService) DownloadTo(ctx context.Context, t *Task, path string, opts ...RequestOption) (int64, error) {
 	b, err := s.Download(ctx, t, 0, opts...)
 	if err != nil {

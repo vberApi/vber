@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::error::{Error, Result};
+use crate::outputs::OutputFile;
 
 /// A USD amount as a decimal string with exactly 4 places (`"0.2351"`). Never a float: sum
 /// amounts with [`crate::to_nano_usd`].
@@ -274,36 +275,19 @@ impl Task {
         }
     }
 
-    /// Every result URL of the task output, each once: the main artefact first, previews (thumbnail, last
-    /// frame, cover) last.
+    /// Every result file of the task output, each once, with what it is and the `filename` to save it
+    /// under: the main artefact first. The links stop working at `expires_at` at the latest; for an
+    /// account whose links are signed, reading the task again gives fresh ones.
+    pub fn output_files(&self) -> Vec<OutputFile> {
+        self.output
+            .as_ref()
+            .map(crate::outputs::output_files)
+            .unwrap_or_default()
+    }
+
+    /// The URL of every file of [`output_files`](Self::output_files), in the same order.
     pub fn output_urls(&self) -> Vec<String> {
-        fn preview(k: &str) -> bool {
-            ["thumbnail", "last_frame", "preview", "cover"]
-                .iter()
-                .any(|p| k.contains(p))
-        }
-        fn walk(v: &Value, out: &mut Vec<String>) {
-            match v {
-                Value::String(s) => {
-                    let l = s.to_ascii_lowercase();
-                    if (l.starts_with("https://") || l.starts_with("http://")) && !out.contains(s) {
-                        out.push(s.clone());
-                    }
-                }
-                Value::Array(a) => a.iter().for_each(|e| walk(e, out)),
-                Value::Object(m) => {
-                    let mut keys: Vec<&String> = m.keys().collect();
-                    keys.sort_by(|a, b| preview(a).cmp(&preview(b)).then_with(|| a.cmp(b)));
-                    keys.into_iter().for_each(|k| walk(&m[k], out));
-                }
-                _ => {}
-            }
-        }
-        let mut out = Vec::new();
-        if let Some(o) = &self.output {
-            walk(&Value::Object(o.clone()), &mut out);
-        }
-        out
+        self.output_files().into_iter().map(|f| f.url).collect()
     }
 }
 
@@ -434,21 +418,25 @@ pub struct ChatUsage {
     pub completion_tokens_details: Option<CompletionTokensDetails>,
 }
 
-/// Cached prompt tokens.
+/// Cached and audio prompt tokens.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct PromptTokensDetails {
     pub cached_tokens: Option<i64>,
     pub cache_write_tokens: Option<i64>,
+    pub audio_tokens: Option<i64>,
+    /// In neither `cached_tokens` nor `audio_tokens`.
+    pub cached_audio_tokens: Option<i64>,
 }
 
-/// Reasoning tokens.
+/// Reasoning and audio tokens.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct CompletionTokensDetails {
     pub reasoning_tokens: Option<i64>,
+    pub audio_tokens: Option<i64>,
 }
 
 /// The assistant message of a choice.
@@ -731,6 +719,12 @@ pub struct PriceItem {
     /// the price of one second). The charge is always the meter quantity × `price`. `None` on most
     /// lines.
     pub reference: Option<PriceReference>,
+    /// The started unit the line is charged in: the quantity is rounded up to a multiple of it
+    /// before `price` applies (`"1"`: every started second). `None`: the exact quantity.
+    pub increment: Option<String>,
+    /// How many units of the line every request gets without charge (`1`: the first input image is
+    /// free). `None`: every unit is charged.
+    pub included: Option<i64>,
 }
 
 /// A price restated per one unit of another meter; `price` is an exact decimal string and
@@ -820,6 +814,10 @@ pub struct ModelExample {
 pub struct ModelDetail {
     #[serde(flatten)]
     pub model: Model,
+    /// The kinds of file a chat model reads in its messages beside text: `image`, `audio`, `video`,
+    /// `document`. Empty: text only, or not a chat model.
+    #[serde(deserialize_with = "nd")]
+    pub chat_inputs: Vec<String>,
     #[serde(deserialize_with = "nd")]
     pub input_schema: Object,
     #[serde(deserialize_with = "nd")]

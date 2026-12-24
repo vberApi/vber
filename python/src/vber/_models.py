@@ -14,6 +14,8 @@ import typing
 from dataclasses import dataclass
 from typing import Any, ClassVar, Dict, List, Literal, Optional, Type, TypeVar, Union
 
+from ._outputs import OutputFile, output_files
+
 __all__ = [
     "BaseModel",
     "ResponseMeta",
@@ -274,26 +276,14 @@ class Task(BaseModel):
         a read and a cancel, so the cancel's answer is the authority."""
         return self.status == "queued"
 
+    def output_files(self) -> List[OutputFile]:
+        """Every result file in ``output``, each once, with what it is (``type``, ``role``, ``format``)
+        and the ``filename`` to save it under: the main artefact first."""
+        return output_files(self.output)
+
     def output_urls(self) -> List[str]:
-        """Every result URL in ``output``, each once: the main artefact first, previews last."""
-        out: List[str] = []
-
-        def rank(k: str) -> "tuple[int, str]":
-            return (1 if any(s in k for s in ("thumbnail", "last_frame", "preview", "cover")) else 0, k)
-
-        def walk(v: Any) -> None:
-            if isinstance(v, str):
-                if v.lower().startswith(("https://", "http://")) and v not in out:
-                    out.append(v)
-            elif isinstance(v, list):
-                for x in v:
-                    walk(x)
-            elif isinstance(v, dict):
-                for k in sorted(v, key=rank):
-                    walk(v[k])
-
-        walk(self.output)
-        return out
+        """The URL of every file of ``output_files()``, in the same order."""
+        return [f.url for f in self.output_files()]
 
 
 @_model
@@ -339,11 +329,14 @@ class ChatCompletionChoice(BaseModel):
 class PromptTokensDetails(BaseModel):
     cached_tokens: Optional[int] = None
     cache_write_tokens: Optional[int] = None
+    audio_tokens: Optional[int] = None
+    cached_audio_tokens: Optional[int] = None
 
 
 @_model
 class CompletionTokensDetails(BaseModel):
     reasoning_tokens: Optional[int] = None
+    audio_tokens: Optional[int] = None
 
 
 @_model
@@ -502,6 +495,12 @@ class PriceItem(BaseModel):
     reference: Optional[PriceReference] = None
     """The same price in a unit people know, for display only (a token-billed video model: the
     price of one second). The charge is always the ``meter`` quantity × ``price``."""
+    increment: Optional[str] = None
+    """The started unit the line is charged in: the quantity is rounded up to a multiple of it before
+    ``price`` applies (``"1"``: every started second). ``None``: the exact quantity."""
+    included: Optional[int] = None
+    """How many units of the line every request gets without charge (``1``: the first input image is
+    free). ``None``: every unit is charged."""
 
 
 @_model
@@ -545,6 +544,9 @@ class ModelExample(BaseModel):
 
 @_model
 class ModelDetail(Model):
+    chat_inputs: Optional[List[str]] = None
+    """Kinds of file a chat model reads in its messages beside text: ``image``, ``audio``, ``video``,
+    ``document``. ``None``: text only, or not a chat model."""
     input_schema: Dict[str, Any] = dataclasses.field(default_factory=dict)
     output_schema: Dict[str, Any] = dataclasses.field(default_factory=dict)
     examples: List[ModelExample] = dataclasses.field(default_factory=list)

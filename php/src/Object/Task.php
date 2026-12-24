@@ -50,32 +50,21 @@ final class Task extends ApiObject
         return $this->status === 'queued';
     }
 
-    /** @return list<string> every result URL of output, each once: the main artefact first, previews last */
+    /**
+     * Every result file of output, each once, with what it is and the filename to save it under: the
+     * main artefact first. The links stop working at expires_at at the latest; for an account whose
+     * links are signed, retrieving the task again gives fresh ones.
+     *
+     * @return list<OutputFile>
+     */
+    public function outputFiles(): array
+    {
+        return OutputFile::of($this->toArray()['output'] ?? null);
+    }
+
+    /** @return list<string> the URL of every file of outputFiles(), in the same order */
     public function outputUrls(): array
     {
-        $out = [];
-        $walk = static function (mixed $v) use (&$walk, &$out): void {
-            if (is_string($v)) {
-                if (preg_match('#^https?://#i', $v) === 1) {
-                    $out[] = $v;
-                }
-            } elseif (is_array($v) && array_is_list($v)) {
-                foreach ($v as $x) {
-                    $walk($x);
-                }
-            } elseif (is_array($v)) {
-                $keys = array_keys($v);
-                usort($keys, static function ($a, $b): int {
-                    $ra = preg_match('/thumbnail|last_frame|preview|cover/', (string) $a);
-                    $rb = preg_match('/thumbnail|last_frame|preview|cover/', (string) $b);
-                    return $ra <=> $rb ?: strcmp((string) $a, (string) $b);
-                });
-                foreach ($keys as $k) {
-                    $walk($v[$k]);
-                }
-            }
-        };
-        $walk($this->toArray()['output'] ?? null);
-        return array_values(array_unique($out));
+        return array_map(static fn (OutputFile $f): string => $f->url, $this->outputFiles());
     }
 }

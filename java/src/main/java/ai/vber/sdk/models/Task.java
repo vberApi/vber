@@ -1,11 +1,8 @@
 package ai.vber.sdk.models;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * A unified asynchronous task. cost() is set once the task is terminal; costEstimate(), the
@@ -77,38 +74,15 @@ public boolean isCancellable() {
     return "queued".equals(status);
 }
 
-/** Every result URL of output, each once: the main artefact first, previews (thumbnail, last frame) last. */
-public List<String> outputUrls() {
-    Set<String> out = new LinkedHashSet<>();
-    walk(output, out);
-    return Collections.unmodifiableList(new ArrayList<>(out));
-}
+/**
+ * Every result file of output, each once, with what it is and the filename to save it under: the main
+ * artefact first. The links stop working at expiresAt at the latest; for an account whose links are
+ * signed, retrieving the task again gives fresh ones.
+ */
+public List<OutputFile> outputFiles() { return OutputFile.of(output); }
 
-private static void walk(Object v, Set<String> out) {
-    if (v instanceof String) {
-        String s = (String) v;
-        String l = s.toLowerCase(java.util.Locale.ROOT);
-        if (l.startsWith("https://") || l.startsWith("http://")) {
-            out.add(s);
-        }
-    } else if (v instanceof List) {
-        for (Object x : (List<?>) v) {
-            walk(x, out);
-        }
-    } else if (v instanceof Map) {
-        Map<?, ?> m = (Map<?, ?>) v;
-        List<String> keys = new ArrayList<>();
-        for (Object k : m.keySet()) {
-            keys.add(String.valueOf(k));
-        }
-        keys.sort((a, b) -> {
-            int ra = a.matches(".*(thumbnail|last_frame|preview|cover).*") ? 1 : 0;
-            int rb = b.matches(".*(thumbnail|last_frame|preview|cover).*") ? 1 : 0;
-            return ra != rb ? Integer.compare(ra, rb) : a.compareTo(b);
-        });
-        for (String k : keys) {
-            walk(m.get(k), out);
-        }
-    }
+/** The URL of every file of {@link #outputFiles()}, in the same order. */
+public List<String> outputUrls() {
+    return outputFiles().stream().map(OutputFile::url).collect(Collectors.toUnmodifiableList());
 }
 }

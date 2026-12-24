@@ -3,7 +3,7 @@ title: Go SDK
 description: 官方 Go 用戶端：只用標準函式庫、支援 context、以迭代器處理分頁。
 sdk: go
 package: go.vber.ai/sdk
-version: 0.2.4
+version: 0.3.0
 install: go get go.vber.ai/sdk
 order: 3
 ---
@@ -90,6 +90,29 @@ fmt.Println(stream.Usage.Cost)
 `Close` 也能提早結束串流，可從任何 goroutine 呼叫：之後 `Next` 回傳 `false`，`Err` 維持 `nil`。
 取消 context 同樣會取消請求，此時 `Err` 回傳包裝了 context 錯誤的 `*ConnectionError`。
 無論哪一種，已產生的 token 照常扣費。
+
+### 訊息中的檔案
+
+模型詳細資料的 `ChatInputs` 列出模型能在訊息中讀取的檔案種類：`image`、`audio`、`video`、`document`。
+沒有這個欄位的模型只讀文字。
+
+```go
+review, err := client.Chat.Completions.New(ctx, vber.ChatCompletionParams{
+	Model: model,
+	Messages: []vber.ChatMessage{{Role: "user", Content: []map[string]any{
+		{"type": "file", "file": map[string]any{"file_id": file.ID}, "cache_control": map[string]any{"type": "ephemeral"}},
+		{"type": "video_url", "video_url": map[string]any{"url": "https://example.com/demo.mp4"}},
+		{"type": "text", "text": "Does the video follow the brief?"},
+	}}},
+})
+```
+
+`file` 部分可填[上傳檔案](#檔案)的 `file_id`，或在 `file_data` 填入 `data:` URI 或 HTTPS 網址。`messages` 以
+`document` 區塊傳送文件，`responses` 則用 `input_file` 部分。一次請求能帶幾個檔案、檔案大小上限為何，見模型
+`input_schema` 中 `messages` 的 `x-chat-files`；超出限制的檔案會以 `input_unprocessable` 失敗。`cache_control`
+會快取到該部分為止的提示（含該部分），只對支援的模型有效，其他模型會忽略它。
+`Usage.PromptTokensDetails` 列出分開計費的 token：`cached_tokens`、`cache_write_tokens`、`audio_tokens`
+與 `cached_audio_tokens`。
 
 ## 報價
 
@@ -186,6 +209,32 @@ file, err := client.Tasks.Download(ctx, task, 1)        // any result: a *Binary
 
 結果檔案在 `task.ExpiresAt` 到期（預設為 7 天）。
 
+### 包含多個檔案的結果
+
+3D 模型、分層圖片，或附有最後一格畫面的影片，結果都不只一個檔案：除了結果本身，還有其他格式、貼圖、
+材質與預覽圖。`OutputFiles` 會把每個檔案各列一次，結果本身排在最前面，並說明每個檔案是什麼；`DownloadAll`
+則一次全部存檔。
+
+```go
+for _, f := range task.OutputFiles() {
+	fmt.Println(f.Filename, f.Type, f.Role, f.Format, f.Name) // no Role: the result itself
+}
+saved, err := client.Tasks.DownloadAll(ctx, task, "out") // out/<task id>/<filename>
+var missing *vber.DownloadError
+if errors.As(err, &missing) {
+	fmt.Println(len(missing.Saved), "saved,", len(missing.Failed), "missing: call it again")
+}
+```
+
+- 請依 `role`、`format` 與 `name` 挑選檔案，不要依位置。這個版本不認得的 role 會原樣提供。
+- 以檔名互相參照的檔案（OBJ、它的 MTL 與貼圖；glTF 與它的 `.bin`）會保留 API 給的檔名，包括空格與非英文字母，並放在同一個目錄，因此仍能找到彼此。
+  其他檔案依 role、名稱與順序命名，例如 `texture-base-color-1.png`。檔名不會重複。
+- `Size` 以位元組計，`ContentType` 說明內容的實際類型：貼圖即使是 JPEG，也會保留 `wood.png` 這樣的檔名。
+- 目錄中已有的檔案會保留。部分檔案失敗時，其餘檔案仍會存好，`DownloadAll` 會回傳 `*DownloadError`，並附上兩份清單；
+  再呼叫一次只會下載缺少的檔案。
+- 連結過期時，會重新讀取任務以取得新連結。`OutputExpired` 為 true 時，檔案已不存在。
+- 影片結果會先列出影片，最後一格畫面等靜態圖排在最後；`OutputURLs` 的順序相同。
+
 ## 排隊與取消
 
 你的帳戶在每個模型類別（`text`、`image`、`video`、`audio`、`embedding`）各有一個並行上限，部分模型另
@@ -275,7 +324,7 @@ text, err := client.Audio.Transcriptions.New(ctx, vber.TranscriptionParams{Model
 
 ## 檔案
 
-參考圖片、音訊或影片只需上傳一次，再把回傳的網址傳給任何網址參數即可。SDK 會以檔案的 SHA-256
+圖片、音訊、影片、3D 或文件檔案只需上傳一次，再把回傳的網址傳給任何網址參數即可。SDK 會以檔案的 SHA-256
 登記它、把位元組上傳到預先簽署的網址（不附帶你的金鑰），並等到檔案狀態為 `ready`：
 
 ```go
@@ -283,6 +332,12 @@ data, _ := os.ReadFile("first-frame.png")
 file, err := client.Files.Upload(ctx, "first-frame.png", "image/png", data)
 task, err := client.Tasks.Run(ctx, vber.TaskCreateParams{Model: "seedance-2-5", Input: map[string]any{"prompt": prompt, "image_url": *file.URL}}, vber.WaitOptions{})
 ```
+
+網址參數也接受你自行存放的檔案網址。檔案會在請求執行時讀取，因此網址必須能公開存取、不需登入，並維持到
+請求結束；任務可能先在佇列中等候。檔案無法讀取，或不被模型接受時，會以 `ErrInputUnprocessable` 失敗，
+原因寫在訊息中；若任務已建立，則任務會以代碼 `input_unprocessable` 失敗。先上傳檔案可避免這兩種情況：檔案在
+到期之前都能讀取，類型與大小也會在使用前先行檢查。參數接受的類型與大小，見模型 `input_schema` 中該參數的
+`x-file`。大小上限見[文件](https://www.vber.ai/zh-TW/docs)的「檔案」一章。
 
 ## 資源庫
 
@@ -502,6 +557,9 @@ fmt.Println(vber.FormatUSD(total)) // "12.4310"
 perSecond, _ := vber.ToNanoUSD("0.2790924")
 fmt.Println(vber.FormatUSD(30 * perSecond)) // "8.3728": 30 s, rounded up once
 ```
+
+帶有 `Increment` 的價格項目依「已開始的單位」計費：數量先向上取整至它的倍數，再套用單價（`output_second` 上的 `"1"`：
+每個已開始的秒）。帶有 `output.` 條件的項目按回傳的檔案逐一計費，每個檔案各自取整。這些計算交給 `Quote` 即可。
 
 ## 回應中繼資料與原始 JSON
 

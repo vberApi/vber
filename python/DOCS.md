@@ -3,7 +3,7 @@ title: Python SDK
 description: The official Python client — sync and asyncio, fully typed, built on httpx.
 sdk: python
 package: vber
-version: 0.2.4
+version: 0.3.0
 install: pip install vber
 order: 2
 ---
@@ -94,6 +94,35 @@ async with AsyncVber() as client:
         print(stream.usage.cost)
 ```
 
+### Files in messages
+
+`chat_inputs` of the model detail lists the kinds of file a model reads in its messages: `image`, `audio`,
+`video`, `document`. Without it the model reads text only.
+
+```python
+review = client.chat.completions.create(
+    model=model,
+    messages=[
+        {
+            "role": "user",
+            "content": [
+                {"type": "file", "file": {"file_id": file.id}, "cache_control": {"type": "ephemeral"}},
+                {"type": "video_url", "video_url": {"url": "https://example.com/demo.mp4"}},
+                {"type": "text", "text": "Does the video follow the brief?"},
+            ],
+        }
+    ],
+)
+```
+
+A `file` part takes the `file_id` of an [upload](#files), or `file_data` with a `data:` URI or an HTTPS
+URL. `messages` carries documents as `document` blocks and `responses` as `input_file` parts. How many
+files a request holds and how large they may be is in `x-chat-files` of `messages` in the model's
+`input_schema`; a file outside those limits fails with `input_unprocessable`. `cache_control` caches
+the prompt up to and including that part, on models that support it; other models ignore it.
+`usage.prompt_tokens_details` has the tokens billed apart: `cached_tokens`, `cache_write_tokens`,
+`audio_tokens` and `cached_audio_tokens`.
+
 ## Quotes
 
 Every generating resource has `quote()`: the request is validated and priced (`dry_run`), nothing
@@ -181,6 +210,36 @@ leaves no partial file and does not damage an existing one. A target in a direct
 that can itself be written, is written in place, and a cut download then leaves it partial.
 
 Result files expire at `task.expires_at` (7 days by default).
+
+### Results with several files
+
+A 3D model, a layered image or a video with its last frame comes as several files: the result, other
+formats, textures, a material, previews. `output_files()` lists each of them once, the result first, with what
+it is; `download_all` saves them all.
+
+```python
+for f in task.output_files():
+    print(f.filename, f.type, f.role, f.format, f.name)  # role None: the result itself
+
+try:
+    saved = client.tasks.download_all(task, "out")  # out/<task id>/<filename>
+    print([s.path for s in saved])
+except vber.DownloadError as e:
+    print(len(e.saved), "saved;", [f.filename for f, _ in e.failed], "missing: call it again")
+```
+
+- Choose by `role`, `format` and `name`, not by position. A role this version does not know is passed on
+  as it is.
+- Files that refer to each other by name (an OBJ, its MTL and textures; a glTF and its `.bin`) keep the names the
+  API gives them, spaces and other letters included, in one directory, so they still find each other. Other files are named after their role, name and
+  place: `texture-base-color-1.png`. No two share a name.
+- `size` is in bytes and `content_type` says what the bytes are: a texture keeps its name, such as `wood.png`, also
+  when it holds a JPEG.
+- A file already in the directory is kept. When some files fail, the others are still saved and `download_all`
+  raises `DownloadError` with both lists; the next call fetches only the missing ones.
+- An expired link is renewed by reading the task again. Once `output_expired` is true the files are gone.
+- A video result lists the video first, stills such as the last frame last; `output_urls()` has the same
+  order.
 
 ## Queue and cancellation
 
@@ -274,7 +333,7 @@ by `role`, not by position; the fields are optional. The Images guide in the
 
 ## Files
 
-Upload reference images, audio or video once and pass the returned URL to any URL parameter. The SDK
+Upload an image, audio, video, 3D or document file once and pass the returned URL to any URL parameter. The SDK
 registers the file with its SHA-256, uploads the bytes to the pre-signed URL (without your key) and
 waits until the file is `ready`:
 
@@ -283,8 +342,17 @@ file = client.files.upload(Path("first-frame.png"))
 client.tasks.run(model="seedance-2-5", input={"prompt": prompt, "image_url": file.url})
 ```
 
-A file that fails validation (not a readable image, audio or video file, for example) raises
+A file that fails validation (its content is not of the type it was sent as, for example) raises
 `FileRejectedError`. It extends `VberError`, not `APIError`, so handle it separately.
+
+A URL parameter also takes the address of a file you host. It is read when the request runs, so it must
+stay publicly reachable, without a sign-in, until the request has finished; a task can wait in the
+queue first. A file that cannot be read, or that the model does not take, fails with
+`InputUnprocessableError` and the reason in its message; a task that was already created fails with the code
+`input_unprocessable`. An uploaded file avoids both: it stays readable until it expires, and its type and
+size are checked before you use it. The types and size a parameter takes are in its `x-file` in the
+model's `input_schema`. The Files guide in the
+[documentation](https://www.vber.ai/docs) has the size limits.
 
 ## Asset library
 
@@ -486,6 +554,10 @@ total = sum(to_nano_usd(t.cost or "0") for t in client.tasks.list(limit=100))
 format_usd(total)  # "12.4310"
 format_usd(30 * to_nano_usd("0.2790924"))  # "8.3728": 30 s, rounded up once
 ```
+
+A price line with `increment` is charged by the started unit: the quantity is rounded up to a multiple of it before the
+price applies (`"1"` on `output_second`: every started second). A line with an `output.` condition is charged
+per returned file, each rounded by itself. `quote()` does this arithmetic for you.
 
 ## Response metadata and unknown fields
 

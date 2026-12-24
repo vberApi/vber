@@ -578,7 +578,7 @@ export type components = {
             balance: components["schemas"]["Money"];
             /** @description Concurrency limits by pool. Every request to a model counts in exactly one pool, the model's own pool when it is listed in `models`, otherwise its category's pool. */
             concurrency: {
-                /** @description One pool per category, always all five. */
+                /** @description One pool per category, always all six. */
                 categories: components["schemas"]["ConcurrencyCategoryPool"][];
                 /**
                  * Format: int64
@@ -664,6 +664,16 @@ export type components = {
             object: "event";
             /** @enum {string} */
             type: "balance.low";
+        };
+        /** @description A prompt cache breakpoint. The prompt up to and including the part that carries it is cached, and a later request that starts with the same prefix reads it from the cache (`cached_tokens` in the usage) at the cached input price. It takes effect on models that support explicit prompt caching. Every other model ignores it and may still cache repeated prefixes on its own, and a value of another shape is ignored too. It is never an error. */
+        CacheControl: {
+            /**
+             * @description How long the cached prefix is kept. Omitted means the default of the model.
+             * @enum {string}
+             */
+            ttl?: "5m" | "1h";
+            /** @enum {string} */
+            type: "ephemeral";
         };
         ChatCompletion: {
             choices: {
@@ -764,8 +774,14 @@ export type components = {
             model: string;
             parallel_tool_calls?: boolean;
             presence_penalty?: number;
-            /** @enum {string} */
-            reasoning_effort?: "minimal" | "low" | "medium" | "high";
+            /**
+             * @description How much the model reasons. Which levels it takes is the model's to say, as with every sampling parameter; a value it refuses answers `400`.
+             * @example minimal
+             * @example low
+             * @example medium
+             * @example high
+             */
+            reasoning_effort?: string;
             response_format?: {
                 /** @enum {string} */
                 type: "text";
@@ -810,12 +826,14 @@ export type components = {
         } & {
             [key: string]: unknown;
         };
-        /** @description One part of a multi-modal message. */
+        /** @description One part of a multi-modal message. Any part may carry `cache_control`, in a message of any role. A `video_url` part is a video and a `file` part is a document (PDF, plain text, Markdown, CSV, DOCX, PPTX or XLSX). A file given by URL is read from that URL when the request runs, so it must stay publicly reachable until then; a URL that cannot be read, has expired or serves an unsupported file answers `422 input_unprocessable`. A model that does not take a kind of part answers `400 invalid_parameter` naming the part. The limits a model sets on the files in its messages are the `x-chat-files` of `messages` in its `input_schema`. */
         ChatContentPart: {
+            cache_control?: components["schemas"]["CacheControl"];
             text: string;
             /** @enum {string} */
             type: "text";
         } | {
+            cache_control?: components["schemas"]["CacheControl"];
             image_url: {
                 /** @enum {string} */
                 detail?: "auto" | "low" | "high";
@@ -825,6 +843,7 @@ export type components = {
             /** @enum {string} */
             type: "image_url";
         } | {
+            cache_control?: components["schemas"]["CacheControl"];
             input_audio: {
                 /** @description Base64 audio. */
                 data: string;
@@ -833,6 +852,27 @@ export type components = {
             };
             /** @enum {string} */
             type: "input_audio";
+        } | {
+            cache_control?: components["schemas"]["CacheControl"];
+            /** @enum {string} */
+            type: "video_url";
+            video_url: {
+                /** @description HTTPS URL, `data:` URI, or the URL or ID (`file_…`) of a file from `POST /v1/files`. */
+                url: string;
+            };
+        } | {
+            cache_control?: components["schemas"]["CacheControl"];
+            /** @description A document. Send exactly one of `file_data` and `file_id`. */
+            file: {
+                /** @description The document as a base64 `data:` URI (`data:application/pdf;base64,…`), or its HTTPS URL. */
+                file_data?: string;
+                /** @description ID of a document uploaded with `POST /v1/files` (`file_…`). */
+                file_id?: string;
+                /** @description Name of the document. Optional. */
+                filename?: string;
+            };
+            /** @enum {string} */
+            type: "file";
         };
         ChatMessage: {
             /** @description Text or content parts. May be `null` for assistant messages that only carry `tool_calls`. */
@@ -868,18 +908,29 @@ export type components = {
             /** @enum {string} */
             type: "function";
         };
-        /** @description Token usage as reported for billing, plus the final charge. */
+        /** @description Token usage as reported for billing, plus the final charge. `prompt_tokens` counts every input token (text, cache reads and writes, image and audio tokens) and `completion_tokens` every output token (text, reasoning, image and audio tokens), so the totals equal what is billed. */
         ChatUsage: {
             completion_tokens: number;
+            /** @description Parts of `completion_tokens` that are billed apart. Present when one of them is above zero. */
             completion_tokens_details?: {
+                /** @description Completion tokens of generated audio, on models that price them apart from text tokens. */
+                audio_tokens?: number;
+                /** @description Completion tokens the model spent on reasoning. */
                 reasoning_tokens?: number;
             };
             /** @description Final charge for this request. */
             cost: components["schemas"]["Money"];
             currency: components["schemas"]["Currency"];
             prompt_tokens: number;
+            /** @description Parts of `prompt_tokens` that are billed apart. Present when one of them is above zero. */
             prompt_tokens_details?: {
+                /** @description Prompt tokens of audio input, on models that price them apart from text tokens. */
+                audio_tokens?: number;
+                /** @description Prompt tokens written to the prompt cache, on models that bill cache writes apart. */
                 cache_write_tokens?: number;
+                /** @description Prompt tokens of audio input read from the prompt cache, on models that price cached audio apart. They are in neither `cached_tokens` nor `audio_tokens`. */
+                cached_audio_tokens?: number;
+                /** @description Prompt tokens read from the prompt cache (cache hits), billed at the cached input price. */
                 cached_tokens?: number;
             };
             total_tokens: number;
@@ -1115,7 +1166,7 @@ export type components = {
             url: string | null;
         };
         FileCreateRequest: {
-            /** @description MIME type, e.g. `image/png`. */
+            /** @description MIME type, e.g. `image/png`. A 3D model is declared by the type of its format, which its bytes cannot always tell — `model/gltf-binary` (glb), `model/gltf+json` (gltf), `model/fbx`, `model/obj`, `model/mtl`, `model/stl`, `model/vnd.usdz+zip` (usdz), `model/3mf`, `model/ply`, `model/splat` or `application/x-blender` (blend). A document is `application/pdf`, `text/plain`, `text/markdown`, `text/csv` or the type of a DOCX, PPTX or XLSX file (`application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `…presentationml.presentation`, `…spreadsheetml.sheet`). */
             content_type: string;
             filename: string;
             /**
@@ -1133,7 +1184,7 @@ export type components = {
             sha256?: string;
             /**
              * Format: int64
-             * @description Size in bytes. Limits depend on media type (image 20 MB, video 200 MB, audio 50 MB by default).
+             * @description Size in bytes. Limits depend on media type (image 20 MB, video 200 MB, audio 50 MB, 3D model 200 MB, document 32 MB by default).
              */
             size: number;
             /** @description Library only. Stored lower-case, without duplicates. */
@@ -1385,8 +1436,8 @@ export type components = {
             /** @enum {string} */
             type: "content_block_delta";
         };
-        /** @description `text` and `image` blocks; `tool_use` blocks in assistant turns and `tool_result` blocks in user turns. `thinking` blocks sent back are skipped; `cache_control` is accepted and ignored. */
-        MessageContentBlockParam: components["schemas"]["MessageTextBlockParam"] | components["schemas"]["MessageImageBlockParam"] | components["schemas"]["MessageToolUseBlock"] | components["schemas"]["MessageToolResultBlockParam"];
+        /** @description `text`, `image` and `document` blocks; `tool_use` blocks in assistant turns and `tool_result` blocks in user turns. `thinking` blocks sent back are skipped. `cache_control` sets a prompt cache breakpoint on the `text`, `image` and `document` blocks of user turns and on the text blocks of `system`; on every other block and on tool definitions it is accepted and ignored (a breakpoint on a later block covers them, since the whole prompt before a breakpoint is cached). */
+        MessageContentBlockParam: components["schemas"]["MessageTextBlockParam"] | components["schemas"]["MessageImageBlockParam"] | components["schemas"]["MessageDocumentBlockParam"] | components["schemas"]["MessageToolUseBlock"] | components["schemas"]["MessageToolResultBlockParam"];
         MessageContentBlockStartEvent: {
             content_block: components["schemas"]["MessageContentBlock"];
             index: number;
@@ -1454,6 +1505,35 @@ export type components = {
             type: "message_delta";
             usage: components["schemas"]["MessageUsage"];
         };
+        /** @description A document in a user turn. A plain-text document (`type` `text`) is read as text by every model. A document file (`base64`, `url` or `file`) needs a model that takes documents. Other models answer `400 invalid_parameter`. */
+        MessageDocumentBlockParam: {
+            cache_control?: components["schemas"]["CacheControl"];
+            /** @description Citations are not supported. `enabled` `true` is refused. */
+            citations?: {
+                enabled?: boolean;
+            };
+            /** @description Context of the document. The model reads it before the document. */
+            context?: string;
+            source: {
+                /** @description Base64 bytes of the document with `type` `base64`. The text itself with `type` `text`. */
+                data?: string;
+                /** @description ID of a document uploaded with `POST /v1/files` (`file_…`), with `type` `file`. */
+                file_id?: string;
+                /** @description Type of the document with `type` `base64` (for example `application/pdf`). With `type` `text` it is `text/plain` or omitted. */
+                media_type?: string;
+                /** @enum {string} */
+                type: "base64" | "text" | "url" | "file";
+                /**
+                 * Format: uri
+                 * @description URL of the document, with `type` `url`. A public HTTPS URL, read when the request runs.
+                 */
+                url?: string;
+            };
+            /** @description Title of the document. The model reads it before the document. */
+            title?: string;
+            /** @enum {string} */
+            type: "document";
+        };
         /** @description Error envelope of `/v1/messages`, also sent as the `error` event of a failed stream. */
         MessageErrorResponse: {
             error: {
@@ -1478,6 +1558,7 @@ export type components = {
          */
         MessageErrorType: "invalid_request_error" | "authentication_error" | "billing_error" | "permission_error" | "not_found_error" | "rate_limit_error" | "api_error" | "overloaded_error" | "timeout_error";
         MessageImageBlockParam: {
+            cache_control?: components["schemas"]["CacheControl"];
             source: {
                 /** @description Base64 image bytes, with `type` `base64`. */
                 data?: string;
@@ -1487,7 +1568,7 @@ export type components = {
                 type: "base64" | "url";
                 /**
                  * Format: uri
-                 * @description Image URL, with `type` `url`. The platform fetches it.
+                 * @description Image URL, with `type` `url`. A public HTTPS URL, read when the request runs.
                  */
                 url?: string;
             };
@@ -1530,6 +1611,7 @@ export type components = {
             type: "text";
         };
         MessageTextBlockParam: {
+            cache_control?: components["schemas"]["CacheControl"];
             text: string;
             /** @enum {string} */
             type: "text";
@@ -1575,14 +1657,16 @@ export type components = {
         };
         /** @description Token usage as billed, plus the charge (`cost` and `currency`, always present except in `message_start`, which carries the estimated `input_tokens` and `0` output tokens). The final figures of a stream arrive in `message_delta`. */
         MessageUsage: {
+            /** @description Input tokens written to the prompt cache, on models that bill cache writes apart. */
             cache_creation_input_tokens?: number;
+            /** @description Input tokens read from the prompt cache (cache hits), billed at the cached input price. */
             cache_read_input_tokens?: number;
             /** @description Final charge for this request. */
             cost?: components["schemas"]["Money"];
             currency?: components["schemas"]["Currency"];
-            /** @description Input tokens that were neither read from nor written to the prompt cache. */
+            /** @description Input tokens that were neither read from nor written to the prompt cache, image and audio tokens included. */
             input_tokens: number;
-            /** @description Output tokens, reasoning included. */
+            /** @description Output tokens, with reasoning, image and audio tokens included. */
             output_tokens: number;
         };
         /** @description Up to 16 string key-value pairs, returned unchanged. */
@@ -1593,9 +1677,9 @@ export type components = {
          * @description Billing unit.
          * @enum {string}
          */
-        Meter: "token_in" | "token_out" | "token_cached_read" | "token_cached_write" | "token_reasoning" | "image" | "megapixel" | "step" | "output_second" | "input_second" | "char" | "audio_minute" | "request";
+        Meter: "token_in" | "token_out" | "token_cached_read" | "token_cached_write" | "token_reasoning" | "token_image_in" | "token_image_out" | "token_audio_in" | "token_audio_out" | "token_cached_audio_in" | "image" | "megapixel" | "megapixel_second" | "step" | "output_second" | "input_second" | "char" | "audio_minute" | "request";
         /** @enum {string} */
-        Modality: "text" | "image" | "video" | "audio" | "embedding";
+        Modality: "text" | "image" | "video" | "audio" | "embedding" | "3d";
         Model: {
             /**
              * Format: int64
@@ -1655,6 +1739,14 @@ export type components = {
         /** @description Model with its parameter schema and examples. */
         ModelDetail: {
             /**
+             * @description Kinds of file the model reads in the messages of a chat request, beside text: `image` (an `image_url` part), `audio` (`input_audio`), `video` (`video_url`) and `document` (`file`). A part of a kind that is not listed is refused with `invalid_parameter`. Absent for a chat model that reads text only and for a model that is not a chat model.
+             * @example [
+             *       "image",
+             *       "document"
+             *     ]
+             */
+            chat_inputs?: ("image" | "audio" | "video" | "document")[];
+            /**
              * Format: int64
              * @description Time the model was listed. Unix time in seconds.
              * @example 1797000000
@@ -1674,7 +1766,7 @@ export type components = {
              * @example seedance-2-5
              */
             id: string;
-            /** @description JSON Schema (2020-12) of the request input, with `x-ui` hints. For `/v1/tasks` models it describes `input`; for OpenAI-shaped endpoints it describes the request body. */
+            /** @description JSON Schema (2020-12) of the request input, with `x-ui` hints. For `/v1/tasks` models it describes `input`; for OpenAI-shaped endpoints it describes the request body. The hint of a URL parameter names the kind of file it takes (`image-upload`, `video-upload`, `audio-upload`, `3d-upload`, `document-upload`). A parameter with the hint `task` takes the id of an earlier task of the same account (`task_…`) that the request continues; the task must have succeeded and still have its result. A chat model bounds the files in its messages with `x-chat-files` on `messages`. For each kind of file (`image`, `audio`, `video`, `document`) it gives the accepted `formats`, the bounds of one file (`max_bytes`, `max_width`, `max_height`, `max_pixels`, `max_seconds` and the matching `min_…`), the totals over a request (`total_bytes`, `total_seconds`) and the number of files (`max_count`). */
             input_schema: {
                 [key: string]: unknown;
             };
@@ -1738,7 +1830,7 @@ export type components = {
             items: components["schemas"]["PriceItem"][];
             /** @description Minimum charge per request, when set. */
             min_charge?: components["schemas"]["Money"];
-            /** @description The price a catalogue leads with ("from"), one of `items`. The cheapest line of what the model produces, on the first such meter (output seconds, images, input tokens); never a surcharge that no request pays alone (`input_second`, cached-token lines, labeled lines such as a per-input-image fee) nor a line only some requests take (a condition reading `"true"` or a range), unless the model has no other line. Lines with a `reference` are compared by it. `null` for `quote` pricing. */
+            /** @description The price a catalogue leads with ("from"), one of `items`. The cheapest line of what the model produces, on the first such meter (output seconds, images, input tokens); never a surcharge that no request pays alone (`input_second`, cached-token lines, labeled lines such as a per-input-image fee) nor a line only some requests take (a condition reading `"true"` on a parameter that is not on by default, or a range), unless the model has no other line. Lines with a `reference` are compared by it. `null` for `quote` pricing. */
             starting_price: components["schemas"]["PriceItem"] | null;
             /**
              * @description `rates`: deterministic prices listed in `items`. `quote`: the charge depends on actual consumption; use `dry_run` to obtain a conservative estimate.
@@ -1773,10 +1865,20 @@ export type components = {
             window_ends_at: number;
         };
         PriceItem: {
-            /** @description What this price applies to, e.g. `{"resolution": "720p"}`: every pair must hold. A value `a|b` lists alternatives. `true` / `false` on a list parameter means the request sends at least one item / none: a Seedance output second costs less with a reference video (`{"reference_videos": "true"}`). Comparisons such as `>30,<=60` (all must hold) are a range of a property the gateway measures on the uploaded media rather than a parameter: `video_fps`, the frame rate of the source video, which doubles a video upscale above 30 fps. A key that starts with `output.` describes a file the request produces, for a price charged per file: `{"output.role": "layer"}` is the price of each layer of a layered image, `{"output.pixels": "<=2601124"}` the price of each image up to that many pixels (`output.kind`, `output.role`, and ranges of `output.pixels`, `output.megapixels`, `output.width`, `output.height`, `output.seconds`). Lines come in pricing order: of the lines of one `meter` and `label`, the first whose conditions all hold is the price, so a client that does not know a key gets the line without it. Absent when the price applies to all inputs. */
+            /** @description What this price applies to, e.g. `{"resolution": "720p"}`: every pair must hold. A value `a|b` lists alternatives. `true` / `false` on a parameter that is not a boolean means the request sends it (a list: at least one item) / does not: a Seedance output second costs less with a reference video (`{"reference_videos": "true"}`). Comparisons such as `>30,<=60` (all must hold) are a range of a number, either a parameter or a property the gateway measures on the uploaded media: `video_fps`, the frame rate of the source video, which doubles a video upscale above 30 fps; `video_megapixels`, the megapixels of a frame of the source video (`video_width` and `video_height` are its sides in pixels, `video_megapixel_seconds` its megapixels times its seconds), and `image_megapixels`, `image_width`, `image_height` for a source image, for a price that depends on the size of what is sent. A key that starts with `output.` describes a file the request produces, for a price charged per file: `{"output.role": "layer"}` is the price of each layer of a layered image, `{"output.pixels": "<=2601124"}` the price of each image up to that many pixels (`output.kind`, `output.role`, and ranges of `output.pixels`, `output.megapixels`, `output.width`, `output.height`, `output.seconds`). A key that starts with `usage.` is the size of the request itself, for a model whose rates depend on it: `{"usage.input_tokens": "<=272000"}` is the price in a request of up to 272,000 input tokens and `{"usage.input_tokens": ">272000"}` the price in a larger one — of every token of that request, not only of those past the mark. `usage.input_tokens` counts all input tokens (cached ones and image and audio tokens included), `usage.output_tokens` all output tokens (reasoning included); before a request runs, its size is the prompt estimate and its `max_tokens`. The line whose range has no lower bound is what a small request pays. Lines come in pricing order: of the lines of one `meter` and `label`, the first whose conditions all hold is the price, so a client that does not know a key gets the line without it. `{"unlisted": "true"}` marks a price that applies in a case this list has no form for; the `dry_run` quote of a request always tells its price. Absent when the price applies to all inputs. */
             conditions?: {
                 [key: string]: unknown;
             };
+            /**
+             * Format: int64
+             * @description How many units of this line every request gets without charge: `1` on the `input_image` line of a model whose first input image is free. Absent when every unit is charged.
+             */
+            included?: number;
+            /**
+             * @description The size of the unit this line is charged in, when it is charged by the started unit: the quantity is rounded up to a multiple of it before `price` applies (`"1"` on `output_second` is every started second, `"30"` every started 30 seconds). What is left over a whole multiple counts as a started unit only when it is more than a tenth of the unit or more than 0.1, whichever is smaller, so a video that measures 8.04 s is charged 8 s; a quantity below one unit is always one unit. On a line charged per file (an `output.` condition) each file is rounded by itself. The hold before a request runs is counted the same way. Absent when the exact quantity is charged.
+             * @example 1
+             */
+            increment?: string;
             /**
              * @description Stable machine identifier that tells two lines of the same `meter` apart, never prose; clients show their own localised wording for it. `input_image` is charged per input image (not per generated image). Absent on ordinary lines.
              * @example input_image
@@ -1883,8 +1985,13 @@ export type components = {
             model: string;
             parallel_tool_calls?: boolean;
             reasoning?: {
-                /** @enum {string} */
-                effort?: "minimal" | "low" | "medium" | "high";
+                /**
+                 * @example minimal
+                 * @example low
+                 * @example medium
+                 * @example high
+                 */
+                effort?: string;
             };
             /** @description Only `false` is accepted: responses are never stored. Omitted means `false`. */
             store?: boolean;
@@ -1974,11 +2081,19 @@ export type components = {
         ResponseInputContent: {
             /** @enum {string} */
             detail?: "low" | "high" | "auto";
+            /** @description The document as a base64 `data:` URI, with `type` `input_file`. An `input_file` part carries exactly one of `file_id`, `file_url` and `file_data` and needs a model that takes documents. */
+            file_data?: string;
+            /** @description ID of a file uploaded with `POST /v1/files` (`file_…`): the document of an `input_file` part, or the image of an `input_image` part without `image_url`. */
+            file_id?: string;
+            /** @description URL of the document, with `type` `input_file`. A public HTTPS URL, read when the request runs. */
+            file_url?: string;
+            /** @description Name of the document, with `type` `input_file`. Optional. */
+            filename?: string;
             /** @description Image URL or `data:` URL, with `type` `input_image`. */
             image_url?: string;
             text?: string;
             /** @enum {string} */
-            type: "input_text" | "input_image" | "output_text";
+            type: "input_text" | "input_image" | "input_file" | "output_text";
         };
         /** @description Messages, function calls and function call outputs. `reasoning` items are accepted and skipped; `item_reference` items are not supported. */
         ResponseInputItem: components["schemas"]["ResponseInputMessage"] | components["schemas"]["ResponseFunctionCallInput"] | components["schemas"]["ResponseFunctionCallOutput"];
@@ -2065,12 +2180,16 @@ export type components = {
             /** @description Final charge for this request. */
             cost: components["schemas"]["Money"];
             currency: components["schemas"]["Currency"];
+            /** @description Every input token (text, cache reads and writes, image and audio tokens). */
             input_tokens: number;
             input_tokens_details: {
+                /** @description Input tokens read from the prompt cache (cache hits), billed at the cached input price. */
                 cached_tokens: number;
             };
+            /** @description Every output token (text, reasoning, image and audio tokens). */
             output_tokens: number;
             output_tokens_details: {
+                /** @description Output tokens the model spent on reasoning. */
                 reasoning_tokens: number;
             };
             total_tokens: number;
@@ -2148,7 +2267,7 @@ export type components = {
             /** @enum {string} */
             object: "task";
             /**
-             * @description Result once `status` is `succeeded`, shaped by the model `output_schema`. Typical fields: `video_url`, `thumbnail_url`, `image_urls`, `audio_url`, and `last_frame_url`, `image_url`, `width` and `height` where the schema lists them (one file can then have two names, such as `thumbnail_url` and `last_frame_url`). A model whose schema lists `outputs` also returns every file it produced there, in order, each as `{type, url}` (`image`, `video` or `audio`) with `role` (what the file is beside the result, such as `layer` or `last_frame`; left out for the result itself) and, where known, `index`, `name`, `description`, `box` (`[left, top, right, bottom]` in pixels), `width`, `height` and `seconds`. All URLs point to the platform CDN. Once the result files are gone (`output_expired`), the URL fields are left out (`null` when nothing else remains); text fields stay.
+             * @description Result once `status` is `succeeded`, shaped by the model `output_schema`. Typical fields: `video_url`, `thumbnail_url`, `image_urls`, `audio_url`, and `last_frame_url`, `image_url`, `width` and `height` where the schema lists them (one file can then have two names, such as `thumbnail_url` and `last_frame_url`). A 3D model returns `model_url` (the 3D file), `model_urls` (an object of format to URL, when the result was produced in more than one format) and `thumbnail_url` (a rendered preview image, when there is one); its texture maps and other files are listed in `outputs` only. A model whose schema lists `outputs` also returns every file it produced there, in order, each as `{type, url}` (`image`, `video`, `audio` or `3d`) with `content_type`, `size` (bytes), `role` (what the file is beside the result, such as `layer` or `last_frame`, and beside a 3D result `preview`, `texture`, `low_poly`, `high_poly`, `reference`, `material`, `rigged`, `animation` or `part`; left out for the result itself) and, where known, `format` (of a `3d` file, the extension of the stored file: `glb`, `gltf`, `fbx`, `obj`, `mtl`, `stl`, `usdz`, `3mf`, `ply`, `splat`, `blend` or `zip`, or `bin` for the buffer a `gltf` names, with the role `material`), `filename` (the name to save the file under when the files of a result refer to each other by name, as an OBJ names its MTL and the MTL its textures: save them all in one folder), `index`, `name` (of a texture map `base_color`, `normal`, `roughness`, `metallic` and so on; of an animation, which one), `description`, `box` (`[left, top, right, bottom]` in pixels), `width`, `height` and `seconds`. All URLs point to the platform CDN. Once the result files are gone (`output_expired`), the URL fields are left out (`null` when nothing else remains); text fields stay.
              * @example {
              *       "video_url": "https://cdn.vber.ai/r/2f6c…/out.mp4",
              *       "thumbnail_url": "https://cdn.vber.ai/r/2f6c…/thumb.jpg"
@@ -2312,16 +2431,36 @@ export type components = {
             text: string;
             usage: components["schemas"]["Usage"];
         };
-        /** @description Metered quantities for this call. Only the meters that apply to the model are present. Never contains unit prices. */
+        /** @description Metered quantities for this call. Only the meters that apply to the model are present. The token members partition the tokens of the call, so each token is counted in exactly one of them. All input tokens are `input_tokens` + `cached_input_tokens` + `cache_write_tokens` + `image_input_tokens` + `audio_input_tokens` + `cached_audio_input_tokens`, and all output tokens are `output_tokens` + `reasoning_tokens` + `image_output_tokens` + `audio_output_tokens`. Never contains unit prices. */
         Usage: {
+            /** @description Input tokens of audio, on models that price them apart from text tokens. */
+            audio_input_tokens?: number;
             audio_minutes?: number;
+            /** @description Output tokens of generated audio, on models that price them apart from text tokens. */
+            audio_output_tokens?: number;
+            /** @description Input tokens written to the prompt cache, on models that bill cache writes apart. */
+            cache_write_tokens?: number;
+            /** @description Input tokens of audio read from the prompt cache, on models that price cached audio apart. They are in neither `audio_input_tokens` nor `cached_input_tokens`. */
+            cached_audio_input_tokens?: number;
+            /** @description Input tokens read from the prompt cache (cache hits), billed at the cached input price. */
+            cached_input_tokens?: number;
             characters?: number;
+            /** @description Input tokens of images, on models that price them apart from text tokens. */
+            image_input_tokens?: number;
+            /** @description Output tokens of generated images, on models that price them apart from text tokens. */
+            image_output_tokens?: number;
             images?: number;
             input_seconds?: number;
+            /** @description Text input tokens that were neither read from nor written to the prompt cache. */
             input_tokens?: number;
+            /** @description Megapixels of each delivered video frame times the seconds of video, for models billed by megapixel-second (video upscaling). */
+            megapixel_seconds?: number;
             megapixels?: number;
             output_seconds?: number;
+            /** @description Text output tokens, reasoning not included. */
             output_tokens?: number;
+            /** @description Output tokens the model spent on reasoning. */
+            reasoning_tokens?: number;
             requests?: number;
             steps?: number;
         } & {
@@ -2861,6 +3000,18 @@ export interface operations {
                      *               "remaining": "348.6045"
                      *             },
                      *             "downgrade_to": null
+                     *           },
+                     *           {
+                     *             "category": "3d",
+                     *             "limit": 5,
+                     *             "in_use": 0,
+                     *             "queued": 0,
+                     *             "next_tier": {
+                     *               "min_spend": "500.0000",
+                     *               "concurrency": 20,
+                     *               "remaining": "348.6045"
+                     *             },
+                     *             "downgrade_to": null
                      *           }
                      *         ],
                      *         "models": [
@@ -3225,8 +3376,8 @@ export interface operations {
                 recursive?: boolean;
                 /** @description Only files that carry this tag. */
                 tag?: string;
-                /** @description Only files of this media type. */
-                type?: "image" | "video" | "audio";
+                /** @description Only files of this kind. */
+                type?: "image" | "video" | "audio" | "3d" | "document";
             };
             header?: never;
             path?: never;

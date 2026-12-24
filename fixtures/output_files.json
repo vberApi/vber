@@ -1,0 +1,1374 @@
+{
+  "note": "Task outputs and the files every SDK (and the CLI) reads from them. `filename` is the name a file is saved under. Written from the contract, not recorded. A set that must open from one folder also has the `bodies` of its files (by link) and its `references`: the file `in` `says` a name, and the file it `finds` must lie beside it.",
+  "cases": [
+    {
+      "name": "one file, listed under two members",
+      "output": {
+        "model_url": "https://cdn.vber.ai/r7d/a1/output.glb",
+        "outputs": [
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/a1/output.glb",
+            "format": "glb"
+          }
+        ]
+      },
+      "files": [
+        {
+          "url": "https://cdn.vber.ai/r7d/a1/output.glb",
+          "type": "3d",
+          "role": null,
+          "format": "glb",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "model.glb"
+        }
+      ]
+    },
+    {
+      "name": "a result without outputs: one still under two names",
+      "output": {
+        "video_url": "https://cdn.vber.ai/r7d/b1/output.mp4",
+        "thumbnail_url": "https://cdn.vber.ai/r7d/b2/output.png",
+        "last_frame_url": "https://cdn.vber.ai/r7d/b2/output.png"
+      },
+      "files": [
+        {
+          "url": "https://cdn.vber.ai/r7d/b1/output.mp4",
+          "type": "video",
+          "role": null,
+          "format": "mp4",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "video.mp4"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/b2/output.png",
+          "type": "image",
+          "role": "last_frame",
+          "format": "png",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "last-frame.png"
+        }
+      ]
+    },
+    {
+      "name": "the main artefact comes before a still that outputs lists first",
+      "output": {
+        "video_url": "https://cdn.vber.ai/r7d/b1/output.mp4",
+        "thumbnail_url": "https://cdn.vber.ai/r7d/b2/output.png",
+        "outputs": [
+          {
+            "type": "image",
+            "url": "https://cdn.vber.ai/r7d/b2/output.png",
+            "role": "cover"
+          },
+          {
+            "type": "video",
+            "url": "https://cdn.vber.ai/r7d/b1/output.mp4",
+            "seconds": 5
+          }
+        ]
+      },
+      "files": [
+        {
+          "url": "https://cdn.vber.ai/r7d/b1/output.mp4",
+          "type": "video",
+          "role": null,
+          "format": "mp4",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "video.mp4"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/b2/output.png",
+          "type": "image",
+          "role": "cover",
+          "format": "png",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "cover.png"
+        }
+      ]
+    },
+    {
+      "name": "one model in several formats, a preview first",
+      "output": {
+        "model_url": "https://cdn.vber.ai/r7d/c2/output.glb",
+        "model_urls": {
+          "fbx": "https://cdn.vber.ai/r7d/c3/output.fbx",
+          "glb": "https://cdn.vber.ai/r7d/c2/output.glb"
+        },
+        "thumbnail_url": "https://cdn.vber.ai/r7d/c1/output.png",
+        "outputs": [
+          {
+            "type": "image",
+            "url": "https://cdn.vber.ai/r7d/c1/output.png",
+            "role": "preview",
+            "width": 512,
+            "height": 512
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/c2/output.glb",
+            "format": "glb"
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/c3/output.fbx",
+            "format": "fbx"
+          }
+        ]
+      },
+      "files": [
+        {
+          "url": "https://cdn.vber.ai/r7d/c2/output.glb",
+          "type": "3d",
+          "role": null,
+          "format": "glb",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "model.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/c3/output.fbx",
+          "type": "3d",
+          "role": null,
+          "format": "fbx",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "model.fbx"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/c1/output.png",
+          "type": "image",
+          "role": "preview",
+          "format": "png",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "preview.png"
+        }
+      ]
+    },
+    {
+      "name": "formats without outputs",
+      "output": {
+        "model_url": "https://cdn.vber.ai/r7d/c2/output?sig=1",
+        "model_urls": {
+          "glb": "https://cdn.vber.ai/r7d/c2/output?sig=1",
+          "usdz": "https://cdn.vber.ai/r7d/c3/output?sig=2"
+        }
+      },
+      "files": [
+        {
+          "url": "https://cdn.vber.ai/r7d/c2/output?sig=1",
+          "type": "3d",
+          "role": null,
+          "format": "glb",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "model.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/c3/output?sig=2",
+          "type": "3d",
+          "role": null,
+          "format": "usdz",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "model.usdz"
+        }
+      ]
+    },
+    {
+      "name": "an OBJ, its material and its textures keep the names they refer to each other by",
+      "output": {
+        "model_url": "https://cdn.vber.ai/r7d/d1/model.obj",
+        "outputs": [
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/d1/model.obj",
+            "format": "obj",
+            "filename": "model.obj"
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/d2/model.mtl",
+            "role": "material",
+            "format": "mtl",
+            "filename": "model.mtl"
+          },
+          {
+            "type": "image",
+            "url": "https://cdn.vber.ai/r7d/d3/model_base_color.png",
+            "role": "texture",
+            "name": "base_color",
+            "filename": "model_base_color.png"
+          },
+          {
+            "type": "image",
+            "url": "https://cdn.vber.ai/r7d/d4/model_normal.png",
+            "role": "texture",
+            "name": "normal",
+            "filename": "model_normal.png"
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/d5/output.zip",
+            "role": "part",
+            "format": "zip",
+            "index": 0
+          }
+        ]
+      },
+      "files": [
+        {
+          "url": "https://cdn.vber.ai/r7d/d1/model.obj",
+          "type": "3d",
+          "role": null,
+          "format": "obj",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "model.obj"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/d2/model.mtl",
+          "type": "3d",
+          "role": "material",
+          "format": "mtl",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "model.mtl"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/d3/model_base_color.png",
+          "type": "image",
+          "role": "texture",
+          "format": "png",
+          "name": "base_color",
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "model_base_color.png"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/d4/model_normal.png",
+          "type": "image",
+          "role": "texture",
+          "format": "png",
+          "name": "normal",
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "model_normal.png"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/d5/output.zip",
+          "type": "3d",
+          "role": "part",
+          "format": "zip",
+          "name": null,
+          "index": 0,
+          "content_type": null,
+          "size": null,
+          "filename": "part-1.zip"
+        }
+      ]
+    },
+    {
+      "name": "files of the same role",
+      "output": {
+        "model_url": "https://cdn.vber.ai/r7d/e0/output.glb",
+        "outputs": [
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/e0/output.glb",
+            "format": "glb"
+          },
+          {
+            "type": "image",
+            "url": "https://cdn.vber.ai/r7d/e1/output.png",
+            "role": "texture",
+            "name": "base_color",
+            "index": 0
+          },
+          {
+            "type": "image",
+            "url": "https://cdn.vber.ai/r7d/e2/output.png",
+            "role": "texture",
+            "name": "base_color",
+            "index": 1
+          },
+          {
+            "type": "image",
+            "url": "https://cdn.vber.ai/r7d/e3/output.png",
+            "role": "texture",
+            "name": "base_color",
+            "index": 1
+          },
+          {
+            "type": "image",
+            "url": "https://cdn.vber.ai/r7d/e4/output.png",
+            "role": "texture"
+          },
+          {
+            "type": "image",
+            "url": "https://cdn.vber.ai/r7d/e5/output.png",
+            "role": "texture"
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/e6/output.glb",
+            "role": "low_poly",
+            "format": "glb"
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/e7/output.glb",
+            "format": "glb"
+          }
+        ]
+      },
+      "files": [
+        {
+          "url": "https://cdn.vber.ai/r7d/e0/output.glb",
+          "type": "3d",
+          "role": null,
+          "format": "glb",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "model.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/e1/output.png",
+          "type": "image",
+          "role": "texture",
+          "format": "png",
+          "name": "base_color",
+          "index": 0,
+          "content_type": null,
+          "size": null,
+          "filename": "texture-base-color-1.png"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/e2/output.png",
+          "type": "image",
+          "role": "texture",
+          "format": "png",
+          "name": "base_color",
+          "index": 1,
+          "content_type": null,
+          "size": null,
+          "filename": "texture-base-color-2.png"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/e3/output.png",
+          "type": "image",
+          "role": "texture",
+          "format": "png",
+          "name": "base_color",
+          "index": 1,
+          "content_type": null,
+          "size": null,
+          "filename": "texture-base-color-2-2.png"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/e4/output.png",
+          "type": "image",
+          "role": "texture",
+          "format": "png",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "texture.png"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/e5/output.png",
+          "type": "image",
+          "role": "texture",
+          "format": "png",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "texture-2.png"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/e6/output.glb",
+          "type": "3d",
+          "role": "low_poly",
+          "format": "glb",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "low-poly.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/e7/output.glb",
+          "type": "3d",
+          "role": null,
+          "format": "glb",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "model-2.glb"
+        }
+      ]
+    },
+    {
+      "name": "twenty files",
+      "output": {
+        "model_url": "https://cdn.vber.ai/r7d/f00/output.glb",
+        "outputs": [
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/f00/output.glb",
+            "format": "glb"
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/f01/output.glb",
+            "role": "part",
+            "format": "glb",
+            "index": 0
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/f02/output.glb",
+            "role": "part",
+            "format": "glb",
+            "index": 1
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/f03/output.glb",
+            "role": "part",
+            "format": "glb",
+            "index": 2
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/f04/output.glb",
+            "role": "part",
+            "format": "glb",
+            "index": 3
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/f05/output.glb",
+            "role": "part",
+            "format": "glb",
+            "index": 4
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/f06/output.glb",
+            "role": "part",
+            "format": "glb",
+            "index": 5
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/f07/output.glb",
+            "role": "part",
+            "format": "glb",
+            "index": 6
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/f08/output.glb",
+            "role": "part",
+            "format": "glb",
+            "index": 7
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/f09/output.glb",
+            "role": "part",
+            "format": "glb",
+            "index": 8
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/f10/output.glb",
+            "role": "part",
+            "format": "glb",
+            "index": 9
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/f11/output.glb",
+            "role": "part",
+            "format": "glb",
+            "index": 10
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/f12/output.glb",
+            "role": "part",
+            "format": "glb",
+            "index": 11
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/f13/output.glb",
+            "role": "part",
+            "format": "glb",
+            "index": 12
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/f14/output.glb",
+            "role": "part",
+            "format": "glb",
+            "index": 13
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/f15/output.glb",
+            "role": "part",
+            "format": "glb",
+            "index": 14
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/f16/output.glb",
+            "role": "part",
+            "format": "glb",
+            "index": 15
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/f17/output.glb",
+            "role": "part",
+            "format": "glb",
+            "index": 16
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/f18/output.glb",
+            "role": "part",
+            "format": "glb",
+            "index": 17
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/f19/output.glb",
+            "role": "part",
+            "format": "glb",
+            "index": 18
+          }
+        ]
+      },
+      "files": [
+        {
+          "url": "https://cdn.vber.ai/r7d/f00/output.glb",
+          "type": "3d",
+          "role": null,
+          "format": "glb",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "model.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/f01/output.glb",
+          "type": "3d",
+          "role": "part",
+          "format": "glb",
+          "name": null,
+          "index": 0,
+          "content_type": null,
+          "size": null,
+          "filename": "part-1.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/f02/output.glb",
+          "type": "3d",
+          "role": "part",
+          "format": "glb",
+          "name": null,
+          "index": 1,
+          "content_type": null,
+          "size": null,
+          "filename": "part-2.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/f03/output.glb",
+          "type": "3d",
+          "role": "part",
+          "format": "glb",
+          "name": null,
+          "index": 2,
+          "content_type": null,
+          "size": null,
+          "filename": "part-3.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/f04/output.glb",
+          "type": "3d",
+          "role": "part",
+          "format": "glb",
+          "name": null,
+          "index": 3,
+          "content_type": null,
+          "size": null,
+          "filename": "part-4.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/f05/output.glb",
+          "type": "3d",
+          "role": "part",
+          "format": "glb",
+          "name": null,
+          "index": 4,
+          "content_type": null,
+          "size": null,
+          "filename": "part-5.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/f06/output.glb",
+          "type": "3d",
+          "role": "part",
+          "format": "glb",
+          "name": null,
+          "index": 5,
+          "content_type": null,
+          "size": null,
+          "filename": "part-6.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/f07/output.glb",
+          "type": "3d",
+          "role": "part",
+          "format": "glb",
+          "name": null,
+          "index": 6,
+          "content_type": null,
+          "size": null,
+          "filename": "part-7.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/f08/output.glb",
+          "type": "3d",
+          "role": "part",
+          "format": "glb",
+          "name": null,
+          "index": 7,
+          "content_type": null,
+          "size": null,
+          "filename": "part-8.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/f09/output.glb",
+          "type": "3d",
+          "role": "part",
+          "format": "glb",
+          "name": null,
+          "index": 8,
+          "content_type": null,
+          "size": null,
+          "filename": "part-9.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/f10/output.glb",
+          "type": "3d",
+          "role": "part",
+          "format": "glb",
+          "name": null,
+          "index": 9,
+          "content_type": null,
+          "size": null,
+          "filename": "part-10.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/f11/output.glb",
+          "type": "3d",
+          "role": "part",
+          "format": "glb",
+          "name": null,
+          "index": 10,
+          "content_type": null,
+          "size": null,
+          "filename": "part-11.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/f12/output.glb",
+          "type": "3d",
+          "role": "part",
+          "format": "glb",
+          "name": null,
+          "index": 11,
+          "content_type": null,
+          "size": null,
+          "filename": "part-12.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/f13/output.glb",
+          "type": "3d",
+          "role": "part",
+          "format": "glb",
+          "name": null,
+          "index": 12,
+          "content_type": null,
+          "size": null,
+          "filename": "part-13.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/f14/output.glb",
+          "type": "3d",
+          "role": "part",
+          "format": "glb",
+          "name": null,
+          "index": 13,
+          "content_type": null,
+          "size": null,
+          "filename": "part-14.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/f15/output.glb",
+          "type": "3d",
+          "role": "part",
+          "format": "glb",
+          "name": null,
+          "index": 14,
+          "content_type": null,
+          "size": null,
+          "filename": "part-15.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/f16/output.glb",
+          "type": "3d",
+          "role": "part",
+          "format": "glb",
+          "name": null,
+          "index": 15,
+          "content_type": null,
+          "size": null,
+          "filename": "part-16.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/f17/output.glb",
+          "type": "3d",
+          "role": "part",
+          "format": "glb",
+          "name": null,
+          "index": 16,
+          "content_type": null,
+          "size": null,
+          "filename": "part-17.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/f18/output.glb",
+          "type": "3d",
+          "role": "part",
+          "format": "glb",
+          "name": null,
+          "index": 17,
+          "content_type": null,
+          "size": null,
+          "filename": "part-18.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/f19/output.glb",
+          "type": "3d",
+          "role": "part",
+          "format": "glb",
+          "name": null,
+          "index": 18,
+          "content_type": null,
+          "size": null,
+          "filename": "part-19.glb"
+        }
+      ]
+    },
+    {
+      "name": "the layers of an image",
+      "output": {
+        "image_urls": [
+          "https://cdn.vber.ai/r7d/g0/output.png"
+        ],
+        "outputs": [
+          {
+            "type": "image",
+            "url": "https://cdn.vber.ai/r7d/g0/output.png",
+            "role": "base"
+          },
+          {
+            "type": "image",
+            "url": "https://cdn.vber.ai/r7d/g1/output.png",
+            "role": "layer",
+            "index": 0,
+            "name": "背景",
+            "description": "https://example.com is only text"
+          },
+          {
+            "type": "image",
+            "url": "https://cdn.vber.ai/r7d/g2/output.png",
+            "role": "layer",
+            "index": 1,
+            "name": "Red fox"
+          }
+        ]
+      },
+      "files": [
+        {
+          "url": "https://cdn.vber.ai/r7d/g0/output.png",
+          "type": "image",
+          "role": "base",
+          "format": "png",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "base.png"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/g1/output.png",
+          "type": "image",
+          "role": "layer",
+          "format": "png",
+          "name": "背景",
+          "index": 0,
+          "content_type": null,
+          "size": null,
+          "filename": "layer-1.png"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/g2/output.png",
+          "type": "image",
+          "role": "layer",
+          "format": "png",
+          "name": "Red fox",
+          "index": 1,
+          "content_type": null,
+          "size": null,
+          "filename": "layer-Red-fox-2.png"
+        }
+      ]
+    },
+    {
+      "name": "a role, a type and a format nobody knows yet",
+      "output": {
+        "scan_url": "https://cdn.vber.ai/r7d/h1/output.e57",
+        "outputs": [
+          {
+            "type": "hologram",
+            "url": "https://cdn.vber.ai/r7d/h2/output.holo",
+            "role": "side_view"
+          },
+          {
+            "url": "https://cdn.vber.ai/r7d/h3/output"
+          }
+        ]
+      },
+      "files": [
+        {
+          "url": "https://cdn.vber.ai/r7d/h1/output.e57",
+          "type": null,
+          "role": null,
+          "format": "e57",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "file.e57"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/h2/output.holo",
+          "type": "hologram",
+          "role": "side_view",
+          "format": "holo",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "side-view.holo"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/h3/output",
+          "type": null,
+          "role": null,
+          "format": null,
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "file"
+        }
+      ]
+    },
+    {
+      "name": "names that are not safe",
+      "output": {
+        "model_url": "https://cdn.vber.ai/r7d/i1/x.obj",
+        "outputs": [
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/i1/x.obj",
+            "format": "obj",
+            "filename": "../../etc/passwd"
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/i2/x.mtl",
+            "role": "material",
+            "format": "mtl",
+            "filename": "..\\..\\Model.MTL"
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/i3/x.mtl",
+            "role": "material",
+            "format": "mtl",
+            "filename": "/abs/model.mtl"
+          },
+          {
+            "type": "image",
+            "url": "https://cdn.vber.ai/r7d/i4/x.png",
+            "role": "texture",
+            "filename": "CON.png"
+          },
+          {
+            "type": "image",
+            "url": "https://cdn.vber.ai/r7d/i5/x.png",
+            "role": "texture",
+            "filename": "..",
+            "name": "../../a b"
+          },
+          {
+            "type": "image",
+            "url": "https://cdn.vber.ai/r7d/i6/x.png",
+            "role": "texture",
+            "filename": "-rf wood.png"
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/i7/x.glb",
+            "role": "../../up",
+            "format": "../sh"
+          }
+        ]
+      },
+      "files": [
+        {
+          "url": "https://cdn.vber.ai/r7d/i1/x.obj",
+          "type": "3d",
+          "role": null,
+          "format": "obj",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "passwd"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/i2/x.mtl",
+          "type": "3d",
+          "role": "material",
+          "format": "mtl",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "Model.MTL"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/i3/x.mtl",
+          "type": "3d",
+          "role": "material",
+          "format": "mtl",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "model-2.mtl"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/i4/x.png",
+          "type": "image",
+          "role": "texture",
+          "format": "png",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "_CON.png"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/i5/x.png",
+          "type": "image",
+          "role": "texture",
+          "format": "png",
+          "name": "../../a b",
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "texture-a-b.png"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/i6/x.png",
+          "type": "image",
+          "role": "texture",
+          "format": "png",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "rf wood.png"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/i7/x.glb",
+          "type": "3d",
+          "role": "../../up",
+          "format": "glb",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "up.glb"
+        }
+      ]
+    },
+    {
+      "name": "entries that are no files",
+      "output": {
+        "video_url": "ftp://cdn.vber.ai/a.mp4",
+        "image_url": null,
+        "text": "https://example.com is only text",
+        "seed": 7,
+        "outputs": [
+          null,
+          "x",
+          {
+            "type": "image"
+          },
+          {
+            "type": "image",
+            "url": "file:///etc/passwd"
+          },
+          {
+            "type": "image",
+            "url": "https://cdn.vber.ai/r7d/j1/output.png"
+          },
+          {
+            "type": "image",
+            "url": "https://cdn.vber.ai/r7d/j1/output.png",
+            "role": "layer"
+          }
+        ]
+      },
+      "files": [
+        {
+          "url": "https://cdn.vber.ai/r7d/j1/output.png",
+          "type": "image",
+          "role": null,
+          "format": "png",
+          "name": null,
+          "index": null,
+          "content_type": null,
+          "size": null,
+          "filename": "image.png"
+        }
+      ]
+    },
+    {
+      "name": "a file the link does not name takes the extension of its type",
+      "output": {
+        "model_url": "https://cdn.vber.ai/r7d/m1/output",
+        "outputs": [
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/m1/output",
+            "content_type": "model/gltf-binary",
+            "size": 2048
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/m2/output",
+            "role": "part",
+            "content_type": "application/x-unknown",
+            "size": "9"
+          },
+          {
+            "type": "image",
+            "url": "https://cdn.vber.ai/r7d/m3/output",
+            "role": "texture",
+            "content_type": "image/webp",
+            "size": -1,
+            "index": 0
+          }
+        ]
+      },
+      "files": [
+        {
+          "url": "https://cdn.vber.ai/r7d/m1/output",
+          "type": "3d",
+          "role": null,
+          "format": "glb",
+          "name": null,
+          "index": null,
+          "content_type": "model/gltf-binary",
+          "size": 2048,
+          "filename": "model.glb"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/m2/output",
+          "type": "3d",
+          "role": "part",
+          "format": null,
+          "name": null,
+          "index": null,
+          "content_type": "application/x-unknown",
+          "size": null,
+          "filename": "part"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/m3/output",
+          "type": "image",
+          "role": "texture",
+          "format": "webp",
+          "name": null,
+          "index": 0,
+          "content_type": "image/webp",
+          "size": null,
+          "filename": "texture-1.webp"
+        }
+      ]
+    },
+    {
+      "name": "a complete OBJ set opens from one folder: names with spaces, other letters, a .png that holds a JPEG",
+      "output": {
+        "model_url": "https://cdn.vber.ai/r7d/n0/Wooden%20Chair.obj",
+        "outputs": [
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/n0/Wooden%20Chair.obj",
+            "content_type": "model/obj",
+            "size": 45,
+            "filename": "Wooden Chair.obj",
+            "format": "obj"
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/n1/%E6%9C%A8%E6%A4%85%20%E6%9D%90%E8%B3%AA.mtl",
+            "content_type": "model/mtl",
+            "size": 69,
+            "filename": "木椅 材質.mtl",
+            "role": "material",
+            "format": "mtl"
+          },
+          {
+            "type": "image",
+            "url": "https://cdn.vber.ai/r7d/n2/Holz%20Gr%C3%B6%C3%9Fe%20%281%29.png",
+            "content_type": "image/jpeg",
+            "size": 6,
+            "filename": "Holz Größe (1).png",
+            "name": "base_color",
+            "role": "texture"
+          },
+          {
+            "type": "image",
+            "url": "https://cdn.vber.ai/r7d/n3/chair-v2_normal.png",
+            "content_type": "image/png",
+            "size": 5,
+            "filename": "chair-v2_normal.png",
+            "name": "normal",
+            "role": "texture"
+          }
+        ]
+      },
+      "files": [
+        {
+          "url": "https://cdn.vber.ai/r7d/n0/Wooden%20Chair.obj",
+          "type": "3d",
+          "role": null,
+          "format": "obj",
+          "name": null,
+          "index": null,
+          "content_type": "model/obj",
+          "size": 45,
+          "filename": "Wooden Chair.obj"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/n1/%E6%9C%A8%E6%A4%85%20%E6%9D%90%E8%B3%AA.mtl",
+          "type": "3d",
+          "role": "material",
+          "format": "mtl",
+          "name": null,
+          "index": null,
+          "content_type": "model/mtl",
+          "size": 69,
+          "filename": "木椅 材質.mtl"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/n2/Holz%20Gr%C3%B6%C3%9Fe%20%281%29.png",
+          "type": "image",
+          "role": "texture",
+          "format": "png",
+          "name": "base_color",
+          "index": null,
+          "content_type": "image/jpeg",
+          "size": 6,
+          "filename": "Holz Größe (1).png"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/n3/chair-v2_normal.png",
+          "type": "image",
+          "role": "texture",
+          "format": "png",
+          "name": "normal",
+          "index": null,
+          "content_type": "image/png",
+          "size": 5,
+          "filename": "chair-v2_normal.png"
+        }
+      ],
+      "bodies": {
+        "https://cdn.vber.ai/r7d/n0/Wooden%20Chair.obj": "mtllib 木椅 材質.mtl\nv 0 0 0\nusemtl wood\n",
+        "https://cdn.vber.ai/r7d/n1/%E6%9C%A8%E6%A4%85%20%E6%9D%90%E8%B3%AA.mtl": "newmtl wood\nmap_Kd Holz Größe (1).png\nmap_Bump chair-v2_normal.png\n",
+        "https://cdn.vber.ai/r7d/n2/Holz%20Gr%C3%B6%C3%9Fe%20%281%29.png": "a JPEG",
+        "https://cdn.vber.ai/r7d/n3/chair-v2_normal.png": "a PNG"
+      },
+      "references": [
+        {
+          "in": "Wooden Chair.obj",
+          "says": "木椅 材質.mtl",
+          "finds": "木椅 材質.mtl"
+        },
+        {
+          "in": "木椅 材質.mtl",
+          "says": "Holz Größe (1).png",
+          "finds": "Holz Größe (1).png"
+        },
+        {
+          "in": "木椅 材質.mtl",
+          "says": "chair-v2_normal.png",
+          "finds": "chair-v2_normal.png"
+        }
+      ]
+    },
+    {
+      "name": "a glTF with its .bin and a texture opens from one folder",
+      "output": {
+        "model_url": "https://cdn.vber.ai/r7d/o0/Sc%C3%A8ne%201.gltf",
+        "outputs": [
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/o0/Sc%C3%A8ne%201.gltf",
+            "content_type": "model/gltf+json",
+            "size": 78,
+            "filename": "Scène 1.gltf",
+            "format": "gltf"
+          },
+          {
+            "type": "3d",
+            "url": "https://cdn.vber.ai/r7d/o1/Sc%C3%A8ne%201.bin",
+            "content_type": "application/octet-stream",
+            "size": 3,
+            "filename": "Scène 1.bin",
+            "role": "material",
+            "format": "bin"
+          },
+          {
+            "type": "image",
+            "url": "https://cdn.vber.ai/r7d/o2/base%20color.png",
+            "content_type": "image/png",
+            "size": 5,
+            "filename": "base color.png",
+            "name": "base_color",
+            "role": "texture"
+          }
+        ]
+      },
+      "files": [
+        {
+          "url": "https://cdn.vber.ai/r7d/o0/Sc%C3%A8ne%201.gltf",
+          "type": "3d",
+          "role": null,
+          "format": "gltf",
+          "name": null,
+          "index": null,
+          "content_type": "model/gltf+json",
+          "size": 78,
+          "filename": "Scène 1.gltf"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/o1/Sc%C3%A8ne%201.bin",
+          "type": "3d",
+          "role": "material",
+          "format": "bin",
+          "name": null,
+          "index": null,
+          "content_type": "application/octet-stream",
+          "size": 3,
+          "filename": "Scène 1.bin"
+        },
+        {
+          "url": "https://cdn.vber.ai/r7d/o2/base%20color.png",
+          "type": "image",
+          "role": "texture",
+          "format": "png",
+          "name": "base_color",
+          "index": null,
+          "content_type": "image/png",
+          "size": 5,
+          "filename": "base color.png"
+        }
+      ],
+      "bodies": {
+        "https://cdn.vber.ai/r7d/o0/Sc%C3%A8ne%201.gltf": "{\"buffers\":[{\"uri\":\"Sc%C3%A8ne%201.bin\"}],\"images\":[{\"uri\":\"base color.png\"}]}",
+        "https://cdn.vber.ai/r7d/o1/Sc%C3%A8ne%201.bin": "raw",
+        "https://cdn.vber.ai/r7d/o2/base%20color.png": "a PNG"
+      },
+      "references": [
+        {
+          "in": "Scène 1.gltf",
+          "says": "Sc%C3%A8ne%201.bin",
+          "finds": "Scène 1.bin"
+        },
+        {
+          "in": "Scène 1.gltf",
+          "says": "base color.png",
+          "finds": "base color.png"
+        }
+      ]
+    },
+    {
+      "name": "no output",
+      "output": null,
+      "files": []
+    }
+  ]
+}

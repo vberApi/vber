@@ -3,7 +3,7 @@ title: PHP SDK
 description: The official PHP client — PSR-18 compatible, PHP 8.1+, Composer.
 sdk: php
 package: vber/sdk
-version: 0.2.4
+version: 0.3.0
 install: composer require vber/sdk
 order: 4
 ---
@@ -83,6 +83,30 @@ echo $stream->usage['cost'];
 
 `$stream->close()` cancels the request; the tokens produced so far are charged. Streaming needs a
 client that streams response bodies (Symfony HttpClient does; Guzzle buffers by default).
+
+### Files in messages
+
+`chat_inputs` of the model detail lists the kinds of file a model reads in its messages: `image`, `audio`,
+`video`, `document`. Without it the model reads text only.
+
+```php
+$review = $client->chat->completions->create([
+    'model' => $model,
+    'messages' => [['role' => 'user', 'content' => [
+        ['type' => 'file', 'file' => ['file_id' => $file->id], 'cache_control' => ['type' => 'ephemeral']],
+        ['type' => 'video_url', 'video_url' => ['url' => 'https://example.com/demo.mp4']],
+        ['type' => 'text', 'text' => 'Does the video follow the brief?'],
+    ]]],
+]);
+```
+
+A `file` part takes the `file_id` of an [upload](#files), or `file_data` with a `data:` URI or an HTTPS
+URL. `messages` carries documents as `document` blocks and `responses` as `input_file` parts. How many
+files a request holds and how large they may be is in `x-chat-files` of `messages` in the model's
+`input_schema`; a file outside those limits fails with `input_unprocessable`. `cache_control` caches
+the prompt up to and including that part, on models that support it; other models ignore it.
+`usage->prompt_tokens_details` has the tokens billed apart: `cached_tokens`, `cache_write_tokens`,
+`audio_tokens` and `cached_audio_tokens`.
 
 ## Quotes
 
@@ -185,6 +209,38 @@ Guzzle reads a whole response before returning it: with Guzzle, the file is firs
 temporary stream, and a connection lost midway is retried from the start, like one lost before the
 headers.
 
+### Results with several files
+
+A 3D model, a layered image or a video with its last frame comes as several files: the result, other
+formats, textures, a material, previews. `outputFiles()` lists each of them once, the result first, with what
+it is; `downloadAll` saves them all.
+
+```php
+use Vber\Exception\DownloadException;
+
+foreach ($task->outputFiles() as $f) {
+    echo "$f->filename $f->type $f->role $f->format $f->name\n"; // no role: the result itself
+}
+try {
+    $saved = $client->tasks->downloadAll($task, 'out'); // out/<task id>/<filename>
+} catch (DownloadException $e) {
+    echo count($e->saved), ' saved, ', count($e->failed), " missing: call it again\n";
+}
+```
+
+- Choose by `role`, `format` and `name`, not by position. A role this version does not know is passed on
+  as it is.
+- Files that refer to each other by name (an OBJ, its MTL and textures; a glTF and its `.bin`) keep the names the
+  API gives them, spaces and other letters included, in one directory, so they still find each other. Other files are named after their role, name and
+  place: `texture-base-color-1.png`. No two share a name.
+- `size` is in bytes and `content_type` says what the bytes are: a texture keeps its name, such as `wood.png`, also
+  when it holds a JPEG.
+- A file already in the directory is kept. When some files fail, the others are still saved and `downloadAll`
+  throws `DownloadException` with both lists; the next call fetches only the missing ones.
+- An expired link is renewed by reading the task again. Once `output_expired` is true the files are gone.
+- A video result lists the video first, stills such as the last frame last; `outputUrls()` has the same
+  order.
+
 ## Queue and cancellation
 
 Your account has a concurrency limit per model category (`text`, `image`, `video`, `audio`,
@@ -285,6 +341,15 @@ $client->tasks->run(['model' => 'seedance-2-5', 'input' => ['prompt' => $prompt,
 
 The SDK registers the file with its SHA-256, uploads the bytes to the pre-signed URL (without your
 key) and waits until the file is `ready`.
+
+A URL parameter also takes the address of a file you host. It is read when the request runs, so it must
+stay publicly reachable, without a sign-in, until the request has finished; a task can wait in the
+queue first. A file that cannot be read, or that the model does not take, fails with
+`InputUnprocessableException` and the reason in its message; a task that was already created fails with the code
+`input_unprocessable`. An uploaded file avoids both: it stays readable until it expires, and its type and
+size are checked before you use it. The types and size a parameter takes are in its `x-file` in the
+model's `input_schema`. The Files guide in the
+[documentation](https://www.vber.ai/docs) has the size limits.
 
 ## Asset library
 
@@ -492,6 +557,10 @@ $total = array_sum(array_map(fn ($t) => Money::toNanoUsd($t->cost ?? '0'), $page
 Money::formatUsd($total); // "12.4310"
 Money::formatUsd(30 * Money::toNanoUsd('0.2790924')); // "8.3728": 30 s, rounded up once
 ```
+
+A price line with `increment` is charged by the started unit: the quantity is rounded up to a multiple of it before the
+price applies (`"1"` on `output_second`: every started second). A line with an `output.` condition is charged
+per returned file, each rounded by itself. `quote()` does this arithmetic for you.
 
 ## Response metadata
 

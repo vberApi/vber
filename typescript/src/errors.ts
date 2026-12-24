@@ -1,3 +1,4 @@
+import type { OutputFile, SavedFile } from './outputs.js';
 import type { ErrorCode, ErrorType, Modality, Money, Task, TaskError } from './types.js';
 
 /** Base class of every error this SDK throws. */
@@ -210,6 +211,26 @@ export class TaskFailedError extends VberError {
     this.code = err?.code;
     this.type = err?.type;
     this.param = err?.param;
+  }
+}
+
+/**
+ * `saveAll()` could not save every file of a task. The others are complete on disk (`saved`);
+ * `failed` holds each missing file with its error. Call it again to fetch only those.
+ */
+export class DownloadError extends VberError {
+  constructor(
+    taskId: string,
+    readonly saved: SavedFile[],
+    readonly failed: { file: OutputFile; error: unknown }[],
+  ) {
+    const shown = failed.slice(0, 3).map(({ file, error }) => `${file.filename}: ${error instanceof Error ? error.message : String(error)}`);
+    if (failed.length > 3) shown.push(`and ${failed.length - 3} more`);
+    super(
+      `${failed.length} of ${saved.length + failed.length} files of task ${taskId} were not saved (${shown.join('; ')}); ` +
+        'call again to fetch only what is missing',
+    );
+    Object.assign(this, { taskId });
   }
 }
 

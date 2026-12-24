@@ -345,7 +345,7 @@ func TestRunHelpFromSchema(t *testing.T) {
 	if r.code != 0 {
 		t.Fatalf("%d %s", r.code, r.stderr)
 	}
-	for _, want := range []string{"Model parameters", "--duration", "4–12", "--image-url", "--no-wait", "Example"} {
+	for _, want := range []string{"Model parameters", "--duration", "4–12", "--image-url", "Files: a path", "--no-wait", "Example"} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("missing %q:\n%s", want, r.stdout)
 		}

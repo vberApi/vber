@@ -306,7 +306,7 @@ type FileListParams struct {
 	Folder *string
 	// Recursive, with Folder, includes the folders below it.
 	Recursive bool
-	// Type is "image", "video" or "audio".
+	// Type is "image", "video", "audio", "3d" or "document".
 	Type string
 	Tag  string
 	// Q keeps the files whose name contains this text.

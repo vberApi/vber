@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import re
 import time
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from urllib.parse import quote, urljoin, urlparse
 
-from ._errors import APIError, FileRejectedError, NotFoundError, TaskFailedError, VberError, WaitTimeoutError
+from ._errors import APIError, DownloadError, FileRejectedError, NotFoundError, TaskFailedError, VberError, WaitTimeoutError
 from ._http import Op, Request, Sleep, transient
 from ._models import FileObject, Task
+from ._outputs import OutputFile, SavedFile, extension_of_type
 
 TERMINAL = frozenset({"succeeded", "failed", "canceled"})
 
@@ -133,6 +136,66 @@ def download_task(task: Union[str, Task], *, index: int, save_to: Any, opts: Dic
     url = result_url(t, index)
     kind = "none" if save_to is not None else "binary"
     return (yield Request("GET", url, external=True, kind=kind, save_to=save_to, options=opts))
+
+
+class _AlreadyThere(Exception):
+    """The file named once its content type was known is on disk already."""
+
+
+def download_all(task: Union[str, Task], directory: Any, *, opts: Dict[str, Any]) -> Op:
+    t: Task = task if isinstance(task, Task) else (yield Request("GET", f"/v1/tasks/{enc(task)}", cast=Task, options=opts))
+    files = t.output_files()
+    if t.status != "succeeded" or not files:
+        raise VberError(f"task {t.id} is {t.status}; only succeeded tasks have results" if t.status != "succeeded" else f"task {t.id} has no result files" + (": they have expired" if t.output_expired else ""))
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", t.id):
+        raise VberError(f"not a task id: {t.id!r}")
+    folder = os.path.join(os.fspath(directory), t.id)
+    os.makedirs(folder, exist_ok=True)
+
+    def save(f: OutputFile) -> Op:
+        path = os.path.join(folder, f.filename)
+
+        def named(content_type: Optional[str]) -> str:
+            nonlocal path
+            path += extension_of_type(content_type)
+            if os.path.isfile(path):
+                raise _AlreadyThere
+            return path
+
+        if os.path.isfile(path):
+            return SavedFile(f, path, os.path.getsize(path), True)
+        try:
+            written = yield Request("GET", check_url(f.url), external=True, kind="none", save_to=path if f.format else named, options=opts)
+        except _AlreadyThere:
+            return SavedFile(f, path, os.path.getsize(path), True)
+        return SavedFile(f, path, written, False)
+
+    saved: List[SavedFile] = []
+    failed: List[Tuple[OutputFile, Exception]] = []
+    renewable = True
+    for i in range(len(files)):
+        try:
+            try:
+                saved.append((yield from save(files[i])))
+            except APIError as e:
+                # A signed link lives shorter than its file: reading the task again gives a new one.
+                if e.status not in (403, 404, 410) or not renewable:
+                    raise
+                try:
+                    current: Task = yield Request("GET", f"/v1/tasks/{enc(t.id)}", cast=Task, options=opts)
+                except VberError:
+                    raise e from None
+                fresh = {f.filename: f for f in current.output_files()}
+                old, files = files[i], [fresh.get(f.filename, f) for f in files]
+                renewable = files[i].url != old.url
+                if not renewable:
+                    raise
+                saved.append((yield from save(files[i])))
+        except (VberError, OSError) as e:
+            failed.append((files[i], e))
+    if failed:
+        raise DownloadError(t.id, saved, failed)
+    return saved
 
 
 def _follow(location: str, *, save_to: Any, base_url: str, opts: Dict[str, Any]) -> Op:

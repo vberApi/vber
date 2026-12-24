@@ -17,6 +17,7 @@ namespace Vber\Object;
  * @property-read int|null $retires_at Unix time (seconds) a deprecated model stops working; null when no end time is set
  * @property-read string|null $replacement ID of the model to move to; null when none is named
  * @property-read ApiObject $pricing
+ * @property-read list<string>|null $chat_inputs the kinds of file a chat model reads in its messages beside text: image, audio, video, document; null for any other model
  * @property-read ApiObject $input_schema
  * @property-read ApiObject $output_schema
  * @property-read ApiObject[] $examples

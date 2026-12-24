@@ -4,6 +4,7 @@ import { downloadURL } from '../core/download.js';
 import { attachMeta, isTransient, type RequestOptions } from '../core/http.js';
 import { sleep } from '../core/runtime.js';
 import { APIError, TaskFailedError, VberError, WaitTimeoutError } from '../errors.js';
+import { outputFiles, outputUrls, type OutputFile } from '../outputs.js';
 import { Page } from '../pagination.js';
 import type { NoDryRun, Quote, Task, TaskCreateRequest, TaskList, TaskStatus, Without, WithMeta } from '../types.js';
 import { APIResource, enc, preferWait } from './core.js';
@@ -57,28 +58,6 @@ export function isTerminal(task: Pick<Task, 'status'>): boolean {
  */
 export function isCancellable(task: Pick<Task, 'status'>): boolean {
   return task.status === 'queued';
-}
-
-/**
- * Every result URL of a task's `output`, in a stable order (`video_url`, then `image_urls[]`, …).
- * All of them point to the platform CDN and expire at `task.expires_at`.
- */
-export function outputUrls(task: Pick<Task, 'output'>): string[] {
-  const out: string[] = [];
-  const walk = (v: unknown) => {
-    if (typeof v === 'string') {
-      if (/^https?:\/\//i.test(v) && !out.includes(v)) out.push(v);
-    } else if (Array.isArray(v)) v.forEach(walk);
-    else if (v && typeof v === 'object') Object.keys(v).sort(urlKeyOrder).forEach((k) => walk((v as Record<string, unknown>)[k]));
-  };
-  walk(task.output);
-  return out;
-}
-
-// The main artefact first: video, image(s), audio; previews (thumbnail, last frame) after.
-function urlKeyOrder(a: string, b: string): number {
-  const rank = (k: string) => (/thumbnail|last_frame|preview|cover/.test(k) ? 1 : 0);
-  return rank(a) - rank(b) || a.localeCompare(b);
 }
 
 /** Unified asynchronous tasks: video and long-running image or audio models. */
@@ -200,14 +179,20 @@ export class Tasks extends APIResource {
     return isCancellable(task);
   }
 
-  /** Every result URL of a task's `output` (see `outputUrls`). */
+  /** Every result file of a task, with its role, format and the name to save it under (see `outputFiles`). */
+  outputFiles(task: Pick<Task, 'output'>): OutputFile[] {
+    return outputFiles(task);
+  }
+
+  /** The URL of every file of `outputFiles(task)`, in the same order. */
   outputUrls(task: Pick<Task, 'output'>): string[] {
     return outputUrls(task);
   }
 
   /**
-   * Downloads a result file of a succeeded task: `index` picks one of `outputUrls(task)` (default
-   * the first, the main artefact). The API key is never sent to the CDN.
+   * Downloads a result file of a succeeded task: `index` picks one of `outputFiles(task)` (default
+   * the first, the main artefact). The API key is never sent to the CDN. `saveAll` of
+   * `@vber.ai/sdk/node` saves every file of the task.
    */
   async download(task: Task | string, opts: RequestOptions & { index?: number } = {}): Promise<BinaryResponse> {
     const t = typeof task === 'string' ? await this.retrieve(task, opts) : task;

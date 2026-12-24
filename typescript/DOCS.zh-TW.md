@@ -3,7 +3,7 @@ title: TypeScript SDK
 description: 官方 TypeScript 與 JavaScript 用戶端：支援 Node 18+、Deno、Bun 與 Edge 執行環境。
 sdk: typescript
 package: '@vber.ai/sdk'
-version: 0.2.4
+version: 0.3.0
 install: npm install @vber.ai/sdk
 order: 1
 ---
@@ -85,6 +85,34 @@ const joined = await (await client.chat.completions.stream({ model, messages }))
 
 不屬於 OpenAI 格式的模型參數直接放進請求主體即可，可用的參數見模型的 `input_schema`
 （`client.models.retrieve(id)`）。
+
+### 訊息中的檔案
+
+模型詳細資料的 `chat_inputs` 列出模型能在訊息中讀取的檔案種類：`image`、`audio`、`video`、`document`。
+沒有這個欄位的模型只讀文字。
+
+```ts
+const review = await client.chat.completions.create({
+  model,
+  messages: [
+    {
+      role: 'user',
+      content: [
+        { type: 'file', file: { file_id: file.id }, cache_control: { type: 'ephemeral' } },
+        { type: 'video_url', video_url: { url: 'https://example.com/demo.mp4' } },
+        { type: 'text', text: 'Does the video follow the brief?' },
+      ],
+    },
+  ],
+});
+```
+
+`file` 部分可填[上傳檔案](#檔案)的 `file_id`，或在 `file_data` 填入 `data:` URI 或 HTTPS 網址。`messages` 以
+`document` 區塊傳送文件，`responses` 則用 `input_file` 部分。一次請求能帶幾個檔案、檔案大小上限為何，見模型
+`input_schema` 中 `messages` 的 `x-chat-files`；超出限制的檔案會以 `input_unprocessable` 失敗。`cache_control`
+會快取到該部分為止的提示（含該部分），只對支援的模型有效，其他模型會忽略它。
+`usage.prompt_tokens_details` 列出分開計費的 token：`cached_tokens`、`cache_write_tokens`、`audio_tokens`
+與 `cached_audio_tokens`。
 
 ## 報價
 
@@ -170,6 +198,31 @@ const bytes = await (await client.tasks.download(task)).bytes(); // or keep it i
 （檔案已到期或已刪除時為 `NotFoundError`），訊息為 `could not download the file: HTTP 404 from <host>`；
 不會包含儲存服務本身的回應內容。下載途中斷線會拋出 `APIConnectionError`，且不會重試。`saveTo` 會先寫入
 目標旁的暫存檔，完成後再改名，因此中斷的下載不會留下不完整的檔案，也不會損壞既有的檔案。若目標所在的目錄不允許建立檔案，但目標本身可以寫入，則直接寫入目標，此時中斷的下載會留下不完整的內容。
+
+### 包含多個檔案的結果
+
+3D 模型、分層圖片，或附有最後一格畫面的影片，結果都不只一個檔案：除了結果本身，還有其他格式、貼圖、
+材質與預覽圖。`outputFiles(task)` 會把每個檔案各列一次，結果本身排在最前面，並說明每個檔案是什麼；`saveAll`
+則一次全部存檔。
+
+```ts
+import { saveAll } from '@vber.ai/sdk/node'; // Node, Bun, Deno
+
+for (const f of client.tasks.outputFiles(task)) {
+  console.log(f.filename, f.type, f.role, f.format, f.name); // no role: the result itself
+}
+const saved = await saveAll(client, task, './out'); // ./out/<task id>/<filename>
+console.log(saved.map((s) => s.path));
+```
+
+- 請依 `role`、`format` 與 `name` 挑選檔案，不要依位置。這個版本不認得的 role 會原樣提供。
+- 以檔名互相參照的檔案（OBJ、它的 MTL 與貼圖；glTF 與它的 `.bin`）會保留 API 給的檔名，包括空格與非英文字母，並放在同一個目錄，因此仍能找到彼此。
+  其他檔案依 role、名稱與順序命名，例如 `texture-base-color-1.png`。檔名不會重複。
+- `size` 以位元組計，`contentType` 說明內容的實際類型：貼圖即使是 JPEG，也會保留 `wood.png` 這樣的檔名。
+- 目錄中已有的檔案會保留。部分檔案失敗時，其餘檔案仍會存好，`saveAll` 會拋出 `DownloadError`，並附上兩份清單；
+  再呼叫一次只會下載缺少的檔案。
+- 連結過期時，會重新讀取任務以取得新連結。`output_expired` 為 true 時，檔案已不存在。
+- 影片結果會先列出影片，最後一格畫面等靜態圖排在最後；`client.tasks.outputUrls(task)` 的順序相同。
 
 ## 排隊與取消
 
@@ -260,7 +313,7 @@ const text = await client.audio.transcriptions.create({ model, file: audioBytes,
 
 ## 檔案
 
-參考圖片、音訊或影片只需上傳一次，再把回傳的網址傳給任何網址參數即可。SDK 會以檔案的 SHA-256
+圖片、音訊、影片、3D 或文件檔案只需上傳一次，再把回傳的網址傳給任何網址參數即可。SDK 會以檔案的 SHA-256
 登記它、把位元組上傳到預先簽署的網址（不附帶你的金鑰），並等到檔案狀態為 `ready`：
 
 ```ts
@@ -271,8 +324,14 @@ const file = await client.files.upload(data, { filename, contentType });
 await client.tasks.run({ model: 'seedance-2-5', input: { prompt, image_url: file.url } });
 ```
 
-檔案未通過驗證時（例如不是可讀取的圖片、音訊或影片檔），會拋出 `FileRejectedError`。它繼承 `VberError`
+檔案未通過驗證時（例如內容與傳送時指定的類型不符），會拋出 `FileRejectedError`。它繼承 `VberError`
 而不是 `APIError`，因此需要另外處理。
+
+網址參數也接受你自行存放的檔案網址。檔案會在請求執行時讀取，因此網址必須能公開存取、不需登入，並維持到
+請求結束；任務可能先在佇列中等候。檔案無法讀取，或不被模型接受時，會以 `InputUnprocessableError` 失敗，
+原因寫在訊息中；若任務已建立，則任務會以代碼 `input_unprocessable` 失敗。先上傳檔案可避免這兩種情況：檔案在
+到期之前都能讀取，類型與大小也會在使用前先行檢查。參數接受的類型與大小，見模型 `input_schema` 中該參數的
+`x-file`。大小上限見[文件](https://www.vber.ai/zh-TW/docs)的「檔案」一章。
 
 ## 資源庫
 
@@ -471,6 +530,9 @@ const total = tasks.map((t) => toNanoUSD(t.cost ?? '0')).reduce((a, b) => a + b,
 formatUSD(total); // "12.4310"
 formatUSD(30n * toNanoUSD('0.2790924')); // "8.3728": 30 s, rounded up once
 ```
+
+帶有 `increment` 的價格項目依「已開始的單位」計費：數量先向上取整至它的倍數，再套用單價（`output_second` 上的 `"1"`：
+每個已開始的秒）。帶有 `output.` 條件的項目按回傳的檔案逐一計費，每個檔案各自取整。這些計算交給 `quote()` 即可。
 
 ## 回應中繼資料
 

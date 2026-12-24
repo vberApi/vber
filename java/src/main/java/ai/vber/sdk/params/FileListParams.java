@@ -20,7 +20,7 @@ public final class FileListParams extends Params<FileListParams> {
         return put("recursive", value);
     }
 
-    /** image, video or audio. */
+    /** image, video, audio, 3d or document. */
     public FileListParams type(String value) {
         return put("type", value);
     }

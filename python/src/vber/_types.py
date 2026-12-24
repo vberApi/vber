@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import mimetypes
 import os
 from pathlib import Path
 from typing import IO, Any, Dict, Iterable, List, Literal, Optional, Tuple, Union
 
 from typing_extensions import Required, TypedDict
+
+from ._outputs import type_of_name
 
 __all__ = [
     "RequestOptions",
@@ -80,7 +81,7 @@ class ChatCompletionCreateParams(BillableParams, total=False):
     tool_choice: Union[Literal["none", "auto", "required"], Dict[str, Any]]
     parallel_tool_calls: bool
     response_format: Dict[str, Any]
-    reasoning_effort: Literal["minimal", "low", "medium", "high"]
+    reasoning_effort: str
     user: str
 
 
@@ -219,7 +220,7 @@ class FileListParams(TypedDict, total=False):
     """Only the files in this folder (``""`` is the top level)."""
     recursive: bool
     """With ``folder``, include the folders below it."""
-    type: Literal["image", "video", "audio"]
+    type: Literal["image", "video", "audio", "3d", "document"]
     tag: str
     q: str
     """Only files whose name contains this text."""
@@ -253,12 +254,12 @@ def to_file(v: Any, default_name: str = "file") -> Tuple[str, bytes, Optional[st
         return default_name, bytes(v), None
     if isinstance(v, os.PathLike):
         p = Path(v)
-        return p.name, p.read_bytes(), mimetypes.guess_type(p.name)[0]
+        return p.name, p.read_bytes(), type_of_name(p.name)
     if isinstance(v, tuple):
         name, data = v[0], v[1]
-        return name, bytes(data), (v[2] if len(v) == 3 else mimetypes.guess_type(name)[0])
+        return name, bytes(data), (v[2] if len(v) == 3 else type_of_name(name))
     if hasattr(v, "read"):
         data = v.read()
         name = os.path.basename(getattr(v, "name", "") or default_name)
-        return name, data, mimetypes.guess_type(name)[0]
+        return name, data, type_of_name(name)
     raise TypeError(f"unsupported file input: {type(v).__name__}")

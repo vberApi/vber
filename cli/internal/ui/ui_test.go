@@ -71,6 +71,24 @@ func TestUnitsAndTimes(t *testing.T) {
 	if got := MeterUnit("image", 1); got != "image" {
 		t.Error(got)
 	}
+	if short, long := ShortUnit("token_cached_audio_in", 1_000_000), MeterUnit("token_cached_audio_in", 1_000_000); short != "/1M cached audio in" || !strings.HasSuffix(long, "cached audio input tokens") {
+		t.Errorf("cached audio: %q, %q", short, long)
+	}
+	// A line charged by the started unit says so; the unit comes from the server and is cleaned.
+	for _, tc := range []struct {
+		per             int64
+		increment, want string
+	}{
+		{1, "", "second of output"}, {1, "1", "started second of output"}, {1, "30", "second of output, in started units of 30"},
+		{1, " 0.5\x1b[31m", "second of output, in started units of 0.5"},
+	} {
+		if got := StartedUnit(MeterUnit("output_second", tc.per), tc.per, tc.increment); got != tc.want {
+			t.Errorf("increment %q: %q, want %q", tc.increment, got, tc.want)
+		}
+	}
+	if got := StartedUnit(MeterUnit("token_in", 1_000_000), 1_000_000, "1"); got != "1M input tokens, in started units of 1" {
+		t.Error(got)
+	}
 	if got := Bytes(482113); got != "482 KB" {
 		t.Error(got)
 	}

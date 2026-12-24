@@ -166,7 +166,10 @@ func MeterUnit(meter string, per int64) string {
 	unit := map[string]string{
 		"token_in": "input tokens", "token_out": "output tokens", "token_cached_read": "cached input tokens",
 		"token_cached_write": "cache-write tokens", "token_reasoning": "reasoning tokens",
-		"image": "image", "megapixel": "megapixel", "step": "step", "output_second": "second of output",
+		"token_image_in": "image input tokens", "token_image_out": "image output tokens",
+		"token_audio_in": "audio input tokens", "token_audio_out": "audio output tokens",
+		"token_cached_audio_in": "cached audio input tokens",
+		"image":                 "image", "megapixel": "megapixel", "megapixel_second": "megapixel-second", "step": "step", "output_second": "second of output",
 		"input_second": "second of input", "char": "characters", "audio_minute": "minute of audio", "request": "request",
 	}[meter]
 	if unit == "" {
@@ -183,11 +186,25 @@ func MeterUnit(meter string, per int64) string {
 	return strconv.FormatInt(per, 10) + " " + unit
 }
 
+// StartedUnit words the unit of a price line that is charged by the started unit (the line's
+// increment): every started second costs a whole one. "" = the unit as it is.
+func StartedUnit(unit string, per int64, increment string) string {
+	increment = Sanitize(strings.TrimSpace(increment))
+	switch {
+	case increment == "":
+		return unit
+	case increment == "1" && per <= 1:
+		return "started " + unit
+	}
+	return unit + ", in started units of " + increment
+}
+
 // ShortUnit is the compact unit used in tables ("/s", "/img", "/1M in").
 func ShortUnit(meter string, per int64) string {
 	u := map[string]string{
 		"token_in": "in", "token_out": "out", "token_cached_read": "cached", "token_cached_write": "cache write",
-		"token_reasoning": "reasoning", "image": "img", "megapixel": "MP", "step": "step", "output_second": "s",
+		"token_reasoning": "reasoning", "token_image_in": "image in", "token_image_out": "image out",
+		"token_audio_in": "audio in", "token_audio_out": "audio out", "token_cached_audio_in": "cached audio in", "image": "img", "megapixel": "MP", "megapixel_second": "MP·s", "step": "step", "output_second": "s",
 		"input_second": "s in", "char": "char", "audio_minute": "min", "request": "req",
 	}[meter]
 	if u == "" {

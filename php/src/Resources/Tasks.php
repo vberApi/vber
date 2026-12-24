@@ -7,10 +7,13 @@ namespace Vber\Resources;
 use Vber\BinaryResponse;
 use Vber\Core\Transport;
 use Vber\Exception\ApiException;
+use Vber\Exception\DownloadException;
 use Vber\Exception\TaskFailedException;
 use Vber\Exception\VberException;
 use Vber\Exception\WaitTimeoutException;
+use Vber\Object\OutputFile;
 use Vber\Object\Quote;
+use Vber\Object\SavedFile;
 use Vber\Object\Task;
 use Vber\Object\TaskList;
 use Vber\Page;
@@ -185,7 +188,7 @@ final class Tasks extends Resource
     }
 
     /**
-     * A result file of a succeeded task ($index into $task->outputUrls()); the API key is never
+     * A result file of a succeeded task ($index into $task->outputFiles()); the API key is never
      * sent to the CDN.
      *
      * @param array<string, mixed> $options
@@ -211,6 +214,85 @@ final class Tasks extends Resource
     public function downloadTo(string|Task $task, string $path, int $index = 0, array $options = []): int
     {
         return $this->download($task, $index, $options)->saveTo($path);
+    }
+
+    /**
+     * Streams every result file of a succeeded task into $directory/<task id>/, under the names of
+     * $task->outputFiles(). A file already there is kept, so a second call fetches only what is
+     * missing; a link that has expired is renewed. Throws DownloadException when a file could not be
+     * saved: the others are kept.
+     *
+     * @param array<string, mixed> $options
+     * @return list<SavedFile>
+     */
+    public function downloadAll(string|Task $task, string $directory, array $options = []): array
+    {
+        $t = is_string($task) ? $this->retrieve($task, $options) : $task;
+        if ($t->status !== 'succeeded') {
+            throw new VberException(sprintf('task %s is %s; only succeeded tasks have results', $t->id, $t->status));
+        }
+        $files = $t->outputFiles();
+        if ($files === []) {
+            throw new VberException(sprintf('task %s has no result files%s', $t->id, $t->output_expired ? ': they have expired' : ''));
+        }
+        if (preg_match('/^[A-Za-z0-9_-]+$/D', (string) $t->id) !== 1) {
+            throw new VberException('not a task id: ' . $t->id);
+        }
+        $folder = rtrim($directory, '/\\') . DIRECTORY_SEPARATOR . $t->id;
+        if (!is_dir($folder) && !@mkdir($folder, 0777, true) && !is_dir($folder)) {
+            throw new VberException("cannot create $folder");
+        }
+        $saved = $failed = [];
+        $renewable = true;
+        foreach (array_keys($files) as $i) {
+            try {
+                try {
+                    $saved[] = $this->saveFile($files[$i], $folder, $options);
+                } catch (ApiException $e) {
+                    if (!$renewable || !in_array($e->status, [403, 404, 410], true)) {
+                        throw $e;
+                    }
+                    // A signed link lives shorter than its file: reading the task again gives a new one.
+                    $old = $files[$i]->url;
+                    try {
+                        $fresh = array_column($this->retrieve($t->id, $options)->outputFiles(), null, 'filename');
+                    } catch (VberException) {
+                        $fresh = [];
+                    }
+                    $files = array_map(static fn (OutputFile $f): OutputFile => $fresh[$f->filename] ?? $f, $files);
+                    $renewable = $files[$i]->url !== $old;
+                    if (!$renewable) {
+                        throw $e;
+                    }
+                    $saved[] = $this->saveFile($files[$i], $folder, $options);
+                }
+            } catch (VberException $e) {
+                $failed[] = ['file' => $files[$i], 'error' => $e];
+            }
+        }
+        if ($failed !== []) {
+            throw new DownloadException($t->id, $saved, $failed);
+        }
+        return $saved;
+    }
+
+    /** @param array<string, mixed> $options */
+    private function saveFile(OutputFile $file, string $folder, array $options): SavedFile
+    {
+        $path = $folder . DIRECTORY_SEPARATOR . $file->filename;
+        clearstatcache();
+        if (is_file($path)) {
+            return new SavedFile($file, $path, (int) filesize($path), true);
+        }
+        $response = self::fetch($this->t, $file->url, $options);
+        if ($file->format === null) {
+            $path .= OutputFile::extensionOfType($response->contentType);
+            if (is_file($path)) {
+                $response->body->close();
+                return new SavedFile($file, $path, (int) filesize($path), true);
+            }
+        }
+        return new SavedFile($file, $path, $response->saveTo($path), false);
     }
 
     /** The most redirects a result download follows. */

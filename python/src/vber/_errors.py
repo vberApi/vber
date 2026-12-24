@@ -5,10 +5,11 @@ from __future__ import annotations
 import email.utils
 import re
 import time
-from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Type
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple, Type
 
 if TYPE_CHECKING:
     from ._models import Task
+    from ._outputs import OutputFile, SavedFile
 
 __all__ = [
     "VberError",
@@ -37,6 +38,7 @@ __all__ = [
     "APITimeoutError",
     "WaitTimeoutError",
     "TaskFailedError",
+    "DownloadError",
     "FileRejectedError",
     "WebhookVerificationError",
     "make_api_error",
@@ -268,6 +270,18 @@ class TaskFailedError(VberError):
         self.code = err.code if err else None
         self.type = err.type if err else None
         self.param = err.param if err else None
+
+
+class DownloadError(VberError):
+    """``tasks.download_all()`` could not save every file. The others are complete on disk (``saved``);
+    ``failed`` pairs each missing file with its error. Call it again to fetch only those."""
+
+    def __init__(self, task_id: str, saved: List[SavedFile], failed: List[Tuple[OutputFile, Exception]]) -> None:
+        names = "; ".join(f"{f.filename}: {e}" for f, e in failed[:3]) + (f"; and {len(failed) - 3} more" if len(failed) > 3 else "")
+        super().__init__(f"{len(failed)} of {len(saved) + len(failed)} files of task {task_id} were not saved ({names}); call again to fetch only what is missing")
+        self.task_id = task_id
+        self.saved = saved
+        self.failed = failed
 
 
 class FileRejectedError(VberError):

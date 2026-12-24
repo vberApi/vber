@@ -17,6 +17,7 @@ from ._errors import (
     BillingError,
     ConflictError,
     ContentRejectedError,
+    DownloadError,
     FileRejectedError,
     GatewayTimeoutError,
     GenerationFailedError,
@@ -43,6 +44,7 @@ from ._http import BinaryResponse
 from ._models import *  # noqa: F403 - the public model types
 from ._models import __all__ as _models_all
 from ._money import format_usd, to_nano_usd
+from ._outputs import OutputFile, SavedFile
 from ._pagination import AsyncPage, SyncPage
 from ._streaming import AsyncChatCompletionStream, AsyncStream, ChatCompletionStream, ServerSentEvent, SSEDecoder, Stream
 from ._version import __version__
@@ -53,6 +55,8 @@ __all__ = [
     "AsyncVber",
     "DEFAULT_BASE_URL",
     "BinaryResponse",
+    "OutputFile",
+    "SavedFile",
     "SyncPage",
     "AsyncPage",
     "Stream",
@@ -91,6 +95,7 @@ __all__ = [
     "APITimeoutError",
     "WaitTimeoutError",
     "TaskFailedError",
+    "DownloadError",
     "FileRejectedError",
     "WebhookVerificationError",
     "__version__",

@@ -3,7 +3,7 @@ title: TypeScript SDK
 description: The official TypeScript and JavaScript client — Node 18+, Deno, Bun and edge runtimes.
 sdk: typescript
 package: '@vber.ai/sdk'
-version: 0.2.4
+version: 0.3.0
 install: npm install @vber.ai/sdk
 order: 1
 ---
@@ -86,6 +86,35 @@ stream is not retried.
 
 Model parameters that are not part of the OpenAI shape go straight into the body — they come from the
 model's `input_schema` (`client.models.retrieve(id)`).
+
+### Files in messages
+
+`chat_inputs` of the model detail lists the kinds of file a model reads in its messages: `image`, `audio`,
+`video`, `document`. Without it the model reads text only.
+
+```ts
+const review = await client.chat.completions.create({
+  model,
+  messages: [
+    {
+      role: 'user',
+      content: [
+        { type: 'file', file: { file_id: file.id }, cache_control: { type: 'ephemeral' } },
+        { type: 'video_url', video_url: { url: 'https://example.com/demo.mp4' } },
+        { type: 'text', text: 'Does the video follow the brief?' },
+      ],
+    },
+  ],
+});
+```
+
+A `file` part takes the `file_id` of an [upload](#files), or `file_data` with a `data:` URI or an HTTPS
+URL. `messages` carries documents as `document` blocks and `responses` as `input_file` parts. How many
+files a request holds and how large they may be is in `x-chat-files` of `messages` in the model's
+`input_schema`; a file outside those limits fails with `input_unprocessable`. `cache_control` caches
+the prompt up to and including that part, on models that support it; other models ignore it.
+`usage.prompt_tokens_details` has the tokens billed apart: `cached_tokens`, `cache_write_tokens`,
+`audio_tokens` and `cached_audio_tokens`.
 
 ## Quotes
 
@@ -180,6 +209,35 @@ lost during the download throws `APIConnectionError` and is not retried. `saveTo
 file beside the target and renames it at the end, so a cut download leaves no partial file and does not
 damage an existing one. A target in a directory where no file can be created, but
 that can itself be written, is written in place, and a cut download then leaves it partial.
+
+### Results with several files
+
+A 3D model, a layered image or a video with its last frame comes as several files: the result, other
+formats, textures, a material, previews. `outputFiles(task)` lists each of them once, the result first, with what
+it is; `saveAll` saves them all.
+
+```ts
+import { saveAll } from '@vber.ai/sdk/node'; // Node, Bun, Deno
+
+for (const f of client.tasks.outputFiles(task)) {
+  console.log(f.filename, f.type, f.role, f.format, f.name); // no role: the result itself
+}
+const saved = await saveAll(client, task, './out'); // ./out/<task id>/<filename>
+console.log(saved.map((s) => s.path));
+```
+
+- Choose by `role`, `format` and `name`, not by position. A role this version does not know is passed on
+  as it is.
+- Files that refer to each other by name (an OBJ, its MTL and textures; a glTF and its `.bin`) keep the names the
+  API gives them, spaces and other letters included, in one directory, so they still find each other. Other files are named after their role, name and
+  place: `texture-base-color-1.png`. No two share a name.
+- `size` is in bytes and `contentType` says what the bytes are: a texture keeps its name, such as `wood.png`, also
+  when it holds a JPEG.
+- A file already in the directory is kept. When some files fail, the others are still saved and `saveAll`
+  throws `DownloadError` with both lists; the next call fetches only the missing ones.
+- An expired link is renewed by reading the task again. Once `output_expired` is true the files are gone.
+- A video result lists the video first, stills such as the last frame last; `client.tasks.outputUrls(task)` has the same
+  order.
 
 ## Queue and cancellation
 
@@ -280,7 +338,7 @@ by `role`, not by position; the fields are optional. The Images guide in the
 
 ## Files
 
-Upload reference images, audio or video once and pass the returned URL to any URL parameter. The SDK
+Upload an image, audio, video, 3D or document file once and pass the returned URL to any URL parameter. The SDK
 registers the file with its SHA-256, uploads the bytes to the pre-signed URL (without your key) and
 waits until the file is `ready`:
 
@@ -292,8 +350,17 @@ const file = await client.files.upload(data, { filename, contentType });
 await client.tasks.run({ model: 'seedance-2-5', input: { prompt, image_url: file.url } });
 ```
 
-A file that fails validation (not a readable image, audio or video file, for example) throws
+A file that fails validation (its content is not of the type it was sent as, for example) throws
 `FileRejectedError`. It extends `VberError`, not `APIError`, so handle it separately.
+
+A URL parameter also takes the address of a file you host. It is read when the request runs, so it must
+stay publicly reachable, without a sign-in, until the request has finished; a task can wait in the
+queue first. A file that cannot be read, or that the model does not take, fails with
+`InputUnprocessableError` and the reason in its message; a task that was already created fails with the code
+`input_unprocessable`. An uploaded file avoids both: it stays readable until it expires, and its type and
+size are checked before you use it. The types and size a parameter takes are in its `x-file` in the
+model's `input_schema`. The Files guide in the
+[documentation](https://www.vber.ai/docs) has the size limits.
 
 ## Asset library
 
@@ -506,6 +573,10 @@ const total = tasks.map((t) => toNanoUSD(t.cost ?? '0')).reduce((a, b) => a + b,
 formatUSD(total); // "12.4310"
 formatUSD(30n * toNanoUSD('0.2790924')); // "8.3728": 30 s, rounded up once
 ```
+
+A price line with `increment` is charged by the started unit: the quantity is rounded up to a multiple of it before the
+price applies (`"1"` on `output_second`: every started second). A line with an `output.` condition is charged
+per returned file, each rounded by itself. `quote()` does this arithmetic for you.
 
 ## Response metadata
 

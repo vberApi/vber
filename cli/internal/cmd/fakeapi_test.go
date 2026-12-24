@@ -40,7 +40,9 @@ type fakeAPI struct {
 	fileSeq     int             // POST /v1/files issues file_1, file_2, …
 	goneFiles   map[string]bool // files GET /v1/files/{id} answers 404 for (expired or deleted)
 	goneResults bool            // result URLs (/cdn/…) answer 404: the download fails for good
-	onPoll      func()          // runs on every GET /v1/tasks/{id} (e.g. to press Ctrl-C mid-wait)
+	// cdn answers a result URL itself when it returns true.
+	cdn    func(w http.ResponseWriter, r *http.Request) bool
+	onPoll func() // runs on every GET /v1/tasks/{id} (e.g. to press Ctrl-C mid-wait)
 	// failPoll answers the nth GET /v1/tasks/{id} itself when it returns true (a 503, a dropped connection).
 	failPoll    func(w http.ResponseWriter, n int) bool
 	queuedPolls int             // the first polls answer queued, at positions queuedPolls … 1
@@ -151,6 +153,12 @@ var imageModel = map[string]any{
 	"tags": []string{}, "created_at": 1797000000,
 	"pricing": map[string]any{"currency": "USD", "type": "rates", "starting_price": map[string]any{"meter": "image", "per": 1, "price": "0.024"},
 		"items": []any{map[string]any{"meter": "image", "per": 1, "price": "0.024"}}},
+}
+
+var meshModel = map[string]any{
+	"id": "mesh-1", "object": "model", "display_name": "Mesh One", "modality": "3d", "task_types": []string{"image-to-3d"},
+	"mode": "async", "endpoint": "/v1/tasks", "status": "active", "tags": []string{}, "created_at": 1797000000,
+	"pricing": map[string]any{"currency": "USD", "type": "rates", "starting_price": nil, "items": []any{}},
 }
 
 var chatModel = map[string]any{
@@ -278,6 +286,9 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/v1/models/img-up":
 		writeJSON(w, 200, withDetail(upscaleModel, map[string]any{"type": "object", "required": []string{"image_url"},
 			"properties": map[string]any{"image_url": map[string]any{"type": "string", "x-ui": "image-upload"}, "scale": map[string]any{"type": "number", "minimum": 1, "maximum": 8}}}, "Upscale."))
+	case r.URL.Path == "/v1/models/mesh-1":
+		writeJSON(w, 200, withDetail(meshModel, map[string]any{"type": "object", "required": []string{"model_url"},
+			"properties": map[string]any{"model_url": map[string]any{"type": "string", "x-ui": "3d-upload"}}}, "3D models."))
 	case r.URL.Path == "/v1/models/pic-1":
 		writeJSON(w, 200, withDetail(imageModel, map[string]any{"type": "object", "required": []string{"prompt"},
 			"properties": map[string]any{"prompt": map[string]any{"type": "string"}, "response_format": map[string]any{"type": "string", "enum": []string{"url", "b64_json"}}}}, "Pictures."))
@@ -714,6 +725,9 @@ func (f *fakeAPI) serveFile(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	if gone {
 		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if f.cdn != nil && f.cdn(w, r) {
 		return
 	}
 	content := bytes.Repeat([]byte("v"), 4096)

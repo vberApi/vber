@@ -375,7 +375,7 @@ final class ResourcesTest extends TestCase
     public function testOutputUrlsOrder(): void
     {
         $t = Task::from(['output' => ['thumbnail_url' => 'https://c/t.jpg', 'video_url' => 'https://c/v.mp4', 'image_urls' => ['https://c/1.png'], 'seed' => 7]]);
-        $this->assertSame(['https://c/1.png', 'https://c/v.mp4', 'https://c/t.jpg'], $t->outputUrls());
+        $this->assertSame(['https://c/v.mp4', 'https://c/1.png', 'https://c/t.jpg'], $t->outputUrls());
         // One file under two names is one result.
         $t = Task::from(['output' => ['thumbnail_url' => 'https://c/f.jpg', 'last_frame_url' => 'https://c/f.jpg', 'image_url' => 'https://c/1.png', 'image_urls' => ['https://c/1.png', 'https://c/2.png']]]);
         $this->assertSame(['https://c/1.png', 'https://c/2.png', 'https://c/f.jpg'], $t->outputUrls());

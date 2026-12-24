@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -23,7 +22,7 @@ import (
 type chatOpts struct {
 	system      string
 	messages    string
-	images      []string
+	attachments []attachment
 	maxTokens   int
 	temperature float64
 	topP        float64
@@ -50,6 +49,7 @@ vber models list --modality text      # the chat model IDs and their prices
 vber run chat <chat-model-id> "Write a haiku about a mosaic"
 git diff | vber run chat <chat-model-id> "Review this change:" --max-tokens 800 --max-cost 0.05 -
 vber run chat <chat-model-id> --image ./chart.png "What does this chart show?"
+vber run chat <chat-model-id> --file ./report.pdf "Summarise this report"
 vber run chat <chat-model-id> "Summarise" --messages @history.json --json`,
 		Args:              cobra.MinimumNArgs(1),
 		ValidArgsFunction: a.completeModels("chat"),
@@ -60,7 +60,9 @@ vber run chat <chat-model-id> "Summarise" --messages @history.json --json`,
 	f := c.Flags()
 	f.StringVarP(&o.system, "system", "s", "", "system instruction")
 	f.StringVar(&o.messages, "messages", "", "prior conversation as a JSON array of messages: `json|@file|-`")
-	f.StringArrayVar(&o.images, "image", nil, "attach an image by `path|url` (repeatable)")
+	f.Var(&attachFlag{&o.attachments, "image"}, "image", "attach an image by `path|url` (repeatable)")
+	f.Var(&attachFlag{&o.attachments, "video"}, "video", "attach a video by `path|url` (repeatable)")
+	f.Var(&attachFlag{&o.attachments, "file"}, "file", "attach a document (PDF, text, Markdown, CSV, DOCX, PPTX, XLSX) by `path|url` (repeatable)")
 	f.IntVar(&o.maxTokens, "max-tokens", 0, "maximum output tokens")
 	f.Float64Var(&o.temperature, "temperature", -1, "sampling temperature")
 	f.Float64Var(&o.topP, "top-p", -1, "nucleus sampling")
@@ -80,9 +82,6 @@ vber run chat <chat-model-id> "Summarise" --messages @history.json --json`,
 
 func (a *App) runChat(cmd *cobra.Command, model string, words []string, o *chatOpts) error {
 	ctx := cmd.Context()
-	if o.effort != "" && !slices.Contains([]string{"minimal", "low", "medium", "high"}, o.effort) {
-		return usageErr("--reasoning-effort must be minimal, low, medium or high")
-	}
 	client, err := a.client(false)
 	if err != nil {
 		return err
@@ -124,12 +123,9 @@ func (a *App) runChat(cmd *cobra.Command, model string, words []string, o *chatO
 			prompt += s
 		}
 	}
-	var images []string
-	if len(o.images) > 0 {
-		images, err = a.chatImages(ctx, client, o.images)
-		if err != nil {
-			return err
-		}
+	files, err := a.chatFiles(ctx, client, o.attachments)
+	if err != nil {
+		return err
 	}
 	base := []any{}
 	if o.system != "" {
@@ -139,13 +135,13 @@ func (a *App) runChat(cmd *cobra.Command, model string, words []string, o *chatO
 
 	if prompt == "" && len(history) == 0 {
 		if a.Term.StdinTTY && a.Term.StdoutTTY && !a.jsonOut() {
-			return a.chatREPL(ctx, client, model, base, images, o)
+			return a.chatREPL(ctx, client, model, base, files, o)
 		}
 		return usageHint("no prompt", "pass it as an argument, pipe it on standard input, or use --messages")
 	}
 	msgs := base
-	if prompt != "" || len(images) > 0 {
-		msgs = append(msgs, userMessage(prompt, images))
+	if prompt != "" || len(files) > 0 {
+		msgs = append(msgs, userMessage(prompt, files))
 	}
 	_, err = a.chatTurn(ctx, client, model, msgs, o, false)
 	return err
@@ -165,39 +161,56 @@ func (a *App) readSpec(spec string) ([]byte, error) {
 	return []byte(spec), nil
 }
 
-func userMessage(prompt string, images []string) map[string]any {
-	if len(images) == 0 {
+func userMessage(prompt string, files []any) map[string]any {
+	if len(files) == 0 {
 		return map[string]any{"role": "user", "content": prompt}
 	}
 	parts := []any{}
 	if prompt != "" {
 		parts = append(parts, map[string]any{"type": "text", "text": prompt})
 	}
-	for _, u := range images {
-		parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{"url": u}})
-	}
-	return map[string]any{"role": "user", "content": parts}
+	return map[string]any{"role": "user", "content": append(parts, files...)}
 }
 
-// chatImages uploads local images and returns URLs the API accepts.
-func (a *App) chatImages(ctx context.Context, client *api.Client, refs []string) ([]string, error) {
-	urls := make([]string, 0, len(refs))
-	for _, r := range refs {
-		if isRemoteRef(r) {
-			urls = append(urls, r)
-			continue
-		}
-		input := map[string]any{"image": r}
-		files, err := findLocalFiles([]schema.Param{{Name: "image", Flag: "image", Upload: "image"}}, input)
+// attachment is a file given to a chat message: kind is the flag it came by (image, video, file).
+type attachment struct{ kind, ref string }
+
+// attachFlag collects the attachments of one flag, in the order all of them were given.
+type attachFlag struct {
+	list *[]attachment
+	kind string
+}
+
+func (f *attachFlag) Set(ref string) error {
+	*f.list = append(*f.list, attachment{f.kind, ref})
+	return nil
+}
+func (f *attachFlag) Type() string   { return "path|url" }
+func (f *attachFlag) String() string { return "" }
+
+// chatFiles uploads local attachments and returns the content parts of all of them.
+func (a *App) chatFiles(ctx context.Context, client *api.Client, list []attachment) ([]any, error) {
+	var parts []any
+	for _, f := range list {
+		input := map[string]any{f.kind: f.ref}
+		files, err := findLocalFiles([]schema.Param{{Name: f.kind, Flag: f.kind, Upload: f.kind}}, input)
 		if err != nil {
-			return nil, usageErrf("--image: %q is neither a URL, a file ID nor a readable file", r)
+			return nil, err
 		}
 		if err := a.uploadLocalFiles(ctx, client, files, input); err != nil {
 			return nil, err
 		}
-		urls = append(urls, input["image"].(string)) //nolint:forcetypeassert // set by uploadLocalFiles
+		ref := input[f.kind].(string) //nolint:forcetypeassert // set above, or by uploadLocalFiles
+		switch {
+		case f.kind != "file":
+			parts = append(parts, map[string]any{"type": f.kind + "_url", f.kind + "_url": map[string]any{"url": ref}})
+		case isFileID(ref):
+			parts = append(parts, map[string]any{"type": "file", "file": map[string]any{"file_id": ref}})
+		default:
+			parts = append(parts, map[string]any{"type": "file", "file": map[string]any{"file_data": ref}})
+		}
 	}
-	return urls, nil
+	return parts, nil
 }
 
 func (o *chatOpts) body(model string, msgs []any, stream bool) map[string]any {
@@ -404,6 +417,9 @@ func (a *App) chatFooter(u *api.ChatUsage, reqID, finish string, capped, repl bo
 		if u.CompletionTokensDetails != nil && u.CompletionTokensDetails.ReasoningTokens > 0 {
 			parts = append(parts, fmt.Sprintf("%d reasoning", u.CompletionTokensDetails.ReasoningTokens))
 		}
+		if d := u.PromptTokensDetails; d != nil && d.CachedTokens+d.CachedAudioTokens > 0 {
+			parts = append(parts, fmt.Sprintf("%d cached", d.CachedTokens+d.CachedAudioTokens))
+		}
 	}
 	if finish == "length" {
 		if capped {
@@ -426,7 +442,7 @@ func (a *App) chatFooter(u *api.ChatUsage, reqID, finish string, capped, repl bo
 }
 
 // chatREPL is an interactive multi-turn conversation.
-func (a *App) chatREPL(ctx context.Context, client *api.Client, model string, base []any, images []string, o *chatOpts) error {
+func (a *App) chatREPL(ctx context.Context, client *api.Client, model string, base []any, files []any, o *chatOpts) error {
 	st := a.errs()
 	fmt.Fprintf(a.Stderr, "  %s %s  %s\n", st.Accent("◆"), st.Bold(model), st.Dim("/reset clears the conversation · /exit or Ctrl-D quits"))
 	msgs := append([]any{}, base...)
@@ -452,8 +468,8 @@ func (a *App) chatREPL(ctx context.Context, client *api.Client, model string, ba
 			fmt.Fprintln(a.Stderr, "  "+st.Dim("conversation cleared"))
 			continue
 		}
-		msgs = append(msgs, userMessage(line, images))
-		images = nil
+		msgs = append(msgs, userMessage(line, files))
+		files = nil
 		fmt.Fprintln(a.Stderr)
 		reply, err := a.chatTurn(ctx, client, model, msgs, o, true)
 		if err != nil {

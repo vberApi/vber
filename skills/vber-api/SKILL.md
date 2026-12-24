@@ -1,6 +1,6 @@
 ---
 name: vber-api
-description: Write or run code that calls the vber.ai REST API (https://api.vber.ai/v1, OpenAI-compatible chat, images, audio, unified tasks for video) correctly and safely — authentication, money format, dry_run quotes, max_cost caps, idempotency, task polling and webhooks, error handling. Use when writing integrations, scripts or SDK code against vber.ai.
+description: Write or run code that calls the vber.ai REST API (https://api.vber.ai/v1, OpenAI-compatible chat, images, audio, unified tasks for video and 3D) correctly and safely — authentication, money format, dry_run quotes, max_cost caps, idempotency, task polling and webhooks, error handling. Use when writing integrations, scripts or SDK code against vber.ai.
 ---
 
 # vber.ai REST API
@@ -19,16 +19,19 @@ Reference: `/llms-full.txt` on the vber.ai site (the whole API in plain text) an
   places (`"1.3955"`); catalogue unit prices (`pricing.items[].price`, `pricing.starting_price.price`) have
   4 to 9 places (`"0.2790924"`) and are never rounded per line — a charge sums quantity × unit price
   and is rounded up once to $0.0001. Do not validate or quantize prices to 4 places.
+  A line with `increment` is charged by the started unit: its quantity is first rounded up to a multiple of it
+  (`"1"` on `output_second`: every started second). A line with an `output.` condition is charged per
+  returned file, each rounded by itself. Get amounts from `dry_run` instead of computing them.
   The charge of a call is `usage.cost` (chat, embeddings), top-level `cost` (images, audio), or
   `cost` on a finished task; every billed response also has the `X-Cost` header.
 - **Spend so far**: `GET /v1/account` → `key.day_spend` and `key.month_spend` (this key, UTC day
   and month; against `key.daily_limit` / `key.monthly_limit`), `limits.month_spend` (the account,
   against `limits.monthly_spend_limit`), `balance` and `available`. `/v1` has no usage endpoint: sum
   the `cost` of your own calls for a run's total.
-- **Models**: `GET /v1/models` (filter `modality`, `task_type`) and `GET /v1/models/{id}` (input
+- **Models**: `GET /v1/models` (filter `modality`: `text`, `image`, `video`, `audio`, `3d`, `embedding`; `task_type`) and `GET /v1/models/{id}` (input
   JSON Schema, prices). Send only parameters the schema lists: in a task's `input` and in MCP tool calls any other member is refused with `unsupported_parameter` (`param` names it).
   A model with `status: "deprecated"` still works; `retires_at` (Unix seconds, when set) is when it stops and calls fail with `model_retired` (for 90 days, then `model_not_found`), and `replacement` (when set) is the model ID to move to.
-- **Async models** (video and long jobs) use `POST /v1/tasks` with `{"model", "input"}`; the model's
+- **Async models** (video, 3D and long jobs) use `POST /v1/tasks` with `{"model", "input"}`; the model's
   `endpoint` field says which path to call.
 
 ## Spend safely
@@ -66,7 +69,7 @@ Reference: `/llms-full.txt` on the vber.ai site (the whole API in plain text) an
 ## Tasks
 
 - `POST /v1/tasks` returns the task; `Prefer: wait=N` (N ≤ 60) blocks until it finishes or N passes.
-- **Concurrency and the queue.** Each model category (`text`, `image`, `video`, `audio`,
+- **Concurrency and the queue.** Each model category (`text`, `image`, `video`, `audio`, `3d`,
   `embedding`) has a concurrency limit per account, and some models have one of their own
   (`GET /v1/account` → `concurrency.categories` / `concurrency.models`, with `in_use` and `queued`).
   A task over its pool's limit is not refused: it is accepted as `queued` with `queue_position`
@@ -89,8 +92,44 @@ Reference: `/llms-full.txt` on the vber.ai site (the whole API in plain text) an
   on `X-Event-Id`. If you must poll `GET /v1/tasks/{id}`, back off (5 s, then longer).
 - Terminal states: `succeeded` (`output` has the result URLs, `cost` the charge), `failed` (`error`
   with the same vocabulary as API errors), `canceled` (free when canceled while queued; a task
-  support stopped after it started can carry a charge, shown in `cost`). Result URLs expire with the
+  support stopped after it started can carry a charge, shown in `cost`). Result files expire with the
   retention period: copy what you keep.
+
+## Results with several files
+
+`output` names the result (`video_url`, `image_urls`, `model_url` for 3D; `model_urls` by format when there
+are several), and `output.outputs` lists every file: `type`, `url`, `content_type`, `size` in bytes and, where known, `role`, `format`,
+`filename`, `name`, `index`. A webhook's `data` and a polled task have the same shape.
+
+- One file can be in several members: collect by URL, once. Read `outputs` and the named members; some
+  models have no `outputs`.
+- An entry without `role` is the result. `texture`, `material`, `preview`, `layer`, `last_frame` … say what a
+  file is beside it. Choose by `role` and `format`, never by position, and skip roles you do not know.
+- Files with a `filename` refer to each other by it (an OBJ, its MTL and textures; a glTF and its
+  `.bin`): save them in one directory under exactly those names, spaces, other letters and extension
+  included: `content_type`, not the extension, says what the bytes are. Take only the last path component
+  of any name, and make other names unique.
+- Stream to disk. When one file fails keep the others and fetch only what is missing. On `403`, `404` or
+  `410` read the task again for new links; never create it again. `output_expired: true` means the files are gone.
+- The official SDKs do all of this: `client.tasks.download_all(task, "out")` in Python, `saveAll` in
+  TypeScript, `DownloadAll` in Go, `downloadAll` in Java and PHP, `download_all` in Rust.
+- For 3D choose the output format in the task's `input` (see `input_schema`): another format later is
+  usually another paid task.
+
+## Input files
+
+- A URL parameter takes the `url` or `id` of an upload (`POST /v1/files`: images, audio, video, 3D files,
+  documents) or a public HTTPS URL. A URL of your own is read when the request runs: it must stay
+  reachable, without a sign-in, until the request has finished, and a task may wait in the queue first.
+  An upload stays readable until it expires, and its type and size are checked before you use it.
+- `x-file` on a parameter in `input_schema` has the types and size the model takes.
+- Chat: `chat_inputs` of the model lists the kinds of file its messages may carry. `content` is a list of
+  parts: `image_url`, `input_audio`, `video_url`, `file` (`file_id`, or `file_data` with a `data:` URI or an
+  HTTPS URL). `/v1/messages` takes `document` blocks, `/v1/responses` `input_file` parts. The limits are in
+  `x-chat-files` of `messages`. Every request sends, and charges, the files of the whole conversation again.
+- `cache_control: {"type": "ephemeral"}` on a part caches the prompt up to it, on models that support it.
+  `usage.prompt_tokens_details` shows `cached_tokens` and `cache_write_tokens`, and on models that price
+  audio apart `audio_tokens` and `cached_audio_tokens`.
 
 ## Asset library
 
@@ -136,7 +175,7 @@ curl https://api.vber.ai/v1/files -H "Authorization: Bearer $VBER_API_KEY" -H "C
 | 409 | `conflict_error` | `task_not_cancellable` | The task has started or finished: it can no longer be canceled and is not affected. Do not retry: a running task is charged only for what it produces (cancelable again if it returns to `queued`); a finished one keeps its final `cost`. |
 | 422 | `invalid_request_error` | `idempotency_key_reused` | The key belongs to a different body: a new request needs a new key. |
 | 422 | `content_error` | `content_rejected` | Tell the user; never rephrase to get around it. |
-| 422 | `invalid_request_error` | `input_unprocessable` | The input media cannot be used: supply another file. |
+| 422 | `invalid_request_error` | `input_unprocessable` | An input file cannot be read (a URL that does not answer or has expired) or is outside the model's limits; `message` says why. Upload it with `POST /v1/files`, or supply another file. |
 | 429 | `rate_limit_error` | `concurrency_limit_exceeded`, `rate_limit_exceeded`, `rejection_rate_exceeded` | Wait for `Retry-After`, then retry with the same key; for `rejection_rate_exceeded`, first stop sending what was rejected. `concurrency_limit_exceeded` with `details.limit` `0`: the model is not available to the account, or the API key's own concurrency limit is 0 — stop. |
 | 429 | `rate_limit_error` | `queue_full`, `queue_timeout` | `queue_full`: the pool's task queue is full, nothing was created or charged — wait for `Retry-After` (or cancel queued tasks), then retry with the same key. `queue_timeout` is only a failed task's `error.code`: it never started and was not charged. |
 | 500 | `api_error` | `internal_error` | Nothing was charged. Retry once or twice with the same key, then report it with `request_id`. |

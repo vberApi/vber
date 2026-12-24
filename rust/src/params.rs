@@ -446,7 +446,7 @@ pub struct FileListParams {
     pub folder: Option<String>,
     /// With `folder`, include the folders below it.
     pub recursive: Option<bool>,
-    /// `image`, `video` or `audio`.
+    /// `image`, `video`, `audio`, `3d` or `document`.
     pub r#type: Option<String>,
     pub tag: Option<String>,
     /// Only files whose name contains this text.

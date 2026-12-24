@@ -20,6 +20,7 @@ public final class ModelDetail extends ApiObject {
     private String description;
     private ModelPricing pricing;
     private long createdAt;
+    private List<String> chatInputs;
     private Map<String, Object> inputSchema;
     private Map<String, Object> outputSchema;
     private List<Map<String, Object>> examples;
@@ -45,6 +46,11 @@ public final class ModelDetail extends ApiObject {
     public String description() { return description; }
     public ModelPricing pricing() { return pricing; }
     public long createdAt() { return createdAt; }
+    /**
+     * The kinds of file a chat model reads in its messages beside text: image, audio, video, document;
+     * {@code null} for any other model.
+     */
+    public List<String> chatInputs() { return chatInputs; }
     public Map<String, Object> inputSchema() { return inputSchema; }
     public Map<String, Object> outputSchema() { return outputSchema; }
     public List<Map<String, Object>> examples() { return examples; }

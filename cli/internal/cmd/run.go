@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,16 +23,19 @@ import (
 func newRunCmd(a *App) *cobra.Command {
 	c := &cobra.Command{
 		Use:   "run",
-		Short: "Run a model: chat, image, video, audio, upscale",
+		Short: "Run a model: chat, image, video, audio, 3d, upscale",
 		Long: `Run a model. Media commands take their flags from the model's own parameter schema, so
 'vber run video <model> --help' lists exactly what that model accepts. Local files given to media
-parameters are uploaded automatically.`,
+parameters are uploaded automatically. A URL of your own is read when the request runs, so keep it
+publicly reachable until it has finished; a file that cannot be read fails with
+input_unprocessable. A result with several files is saved whole with -o.`,
 	}
 	c.AddCommand(
 		newRunChatCmd(a),
 		newRunMediaCmd(a, "image", "Generate images"),
 		newRunMediaCmd(a, "video", "Generate videos (waits for the task by default)"),
 		newRunMediaCmd(a, "audio", "Synthesise speech, transcribe or generate audio"),
+		newRunMediaCmd(a, "3d", "Generate 3D models (waits for the task by default)"),
 		newRunMediaCmd(a, "upscale", "Upscale an image or a video"),
 	)
 	return c
@@ -436,17 +440,17 @@ func (a *App) runTask(ctx context.Context, client *api.Client, m *api.ModelDetai
 		}
 		return err
 	}
-	return a.finishTask(ctx, final, raw, o.output, o.force, o.idemKey)
+	return a.finishTask(ctx, client, final, raw, o.output, o.force, o.idemKey)
 }
 
 // finishTask downloads (with -o) and renders a terminal task; failure maps to its exit code. The
 // task is always shown, also when saving its files failed: it ran and was charged, and its ID is
 // what gets the files (tasks download).
-func (a *App) finishTask(ctx context.Context, t *api.Task, raw []byte, output string, force bool, idemKey string) error {
+func (a *App) finishTask(ctx context.Context, client *api.Client, t *api.Task, raw []byte, output string, force bool, idemKey string) error {
 	var saved []savedFile
 	var saveErr error
 	if t.Status == "succeeded" && output != "" {
-		saved, saveErr = a.saveOutputs(ctx, collectOutputs(t.Output), output, t.ID, force)
+		saved, saveErr = a.saveOutputs(ctx, collectOutputs(t.Output), output, t.ID, force, a.taskRenewer(ctx, client, t.ID))
 	}
 	if a.jsonOut() {
 		if err := a.printJSON(raw); err != nil {
@@ -698,7 +702,11 @@ func (a *App) renderTaskResult(t *api.Task, saved []savedFile, downloadHint bool
 		kv.Add("error", a.text(t.Error.Message)+st.Dim("  ("+t.Error.Code+")"))
 	}
 	for _, r := range collectOutputs(t.Output) {
-		kv.Add(r.Field, st.Link(r.URL))
+		link := st.Link(r.URL)
+		if d := a.text(r.describe()); d != "" {
+			link += st.Dim("  " + d)
+		}
+		kv.Add(r.Field, link)
 	}
 	for _, f := range saved {
 		label := "saved"
@@ -731,7 +739,7 @@ func (a *App) renderTaskResult(t *api.Task, saved []savedFile, downloadHint bool
 
 func usageText(u map[string]float64) string {
 	names := map[string]string{
-		"output_seconds": "s output", "input_seconds": "s input", "images": "images", "megapixels": "MP",
+		"output_seconds": "s output", "input_seconds": "s input", "images": "images", "megapixels": "MP", "megapixel_seconds": "MP·s",
 		"input_tokens": "input tokens", "output_tokens": "output tokens", "characters": "characters",
 		"audio_minutes": "min audio", "steps": "steps", "requests": "requests",
 	}
@@ -792,23 +800,21 @@ func (a *App) runSyncImage(ctx context.Context, client *api.Client, m *api.Model
 	// The images are paid for: a file that cannot be written does not hide them. They are shown
 	// first, then the error names the request and how to get them again without paying.
 	var saveErr error
-	dir, single := destination(o.output, len(out.Data))
-	stems := map[string]bool{}
+	dir, single := destination(o.output)
+	names := nameSet{}
 	for i, d := range out.Data {
 		field := fmt.Sprintf("data[%d]", i)
 		// An image that says what it is (the base and the layers of a layered image) is named so.
-		stem := roleStem(d.Role, d.Index, stems)
+		stem := entryStem(d.Role, d.Name, d.Index)
+		if stem == "" {
+			stem = fmt.Sprint(i + 1)
+		}
 		switch {
 		case d.URL != "":
-			refs = append(refs, outputRef{Field: field, URL: d.URL, Stem: stem})
+			e := extFromURL(d.URL)
+			refs = append(refs, outputRef{Field: field, URL: d.URL, Type: "image", Role: d.Role, Format: strings.TrimPrefix(e, "."), Name: names.free(stem + e)})
 		case d.B64JSON != "" && saveErr == nil:
-			name := single
-			if name == "" {
-				if stem == "" {
-					stem = fmt.Sprint(i + 1)
-				}
-				name = api.SafeFilename(fmt.Sprintf("%s-%s%s", prefix, stem, ext))
-			}
+			name := resultName(single, prefix, names.free(stem+ext), i)
 			f, err := saveBase64(d.B64JSON, dir, name, o.force, single == "")
 			if err != nil {
 				saveErr = err
@@ -818,7 +824,7 @@ func (a *App) runSyncImage(ctx context.Context, client *api.Client, m *api.Model
 		}
 	}
 	if o.output != "" && len(refs) > 0 && saveErr == nil {
-		s, err := a.saveOutputs(ctx, refs, o.output, prefix, o.force)
+		s, err := a.saveOutputs(ctx, refs, o.output, prefix, o.force, nil)
 		saved = append(saved, s...)
 		saveErr = err
 	}
@@ -958,6 +964,9 @@ func (a *App) modelRunHelp(m *api.ModelDetail, kind string, params []schema.Para
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, st.Bold("Model parameters")+st.Dim("  (* required)"))
 		_ = a.paramTable(params, m).Render(w, st, a.tableWidth(), "  ")
+		if slices.ContainsFunc(params, func(p schema.Param) bool { return p.Upload != "" }) {
+			fmt.Fprintln(w, st.Dim("  Files: a path (uploaded for you), a file ID, or a URL that stays public until the run has finished."))
+		}
 	}
 	if ex := exampleCommand(m); ex != "" {
 		fmt.Fprintln(w)

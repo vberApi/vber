@@ -26,7 +26,10 @@ type Progress func(done, total int64)
 func TransferClient() *http.Client {
 	hc := DefaultHTTPClient()
 	hc.Transport.(*http.Transport).ResponseHeaderTimeout = 90 * time.Second //nolint:forcetypeassert // set by DefaultHTTPClient
-	hc.CheckRedirect = func(_ *http.Request, via []*http.Request) error {
+	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" && via[len(via)-1].URL.Scheme == "https" {
+			return errors.New("refusing a redirect from https to http")
+		}
 		if len(via) >= 5 {
 			return errors.New("too many redirects")
 		}
@@ -204,8 +207,38 @@ func (c *Client) waitFileReady(ctx context.Context, id string) (*UploadResult, e
 	}
 }
 
+// mediaTypes are the MIME types the API knows files by, by extension. The system's own table comes
+// after it: it lacks most 3D formats and gives some of them (.obj, .stl) another type.
+var mediaTypes = map[string]string{
+	".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".avif": "image/avif", ".svg": "image/svg+xml",
+	".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+	".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".ogg": "audio/ogg", ".flac": "audio/flac", ".aac": "audio/aac",
+	".glb": "model/gltf-binary", ".gltf": "model/gltf+json", ".fbx": "model/fbx", ".obj": "model/obj", ".mtl": "model/mtl", ".stl": "model/stl",
+	".usdz": "model/vnd.usdz+zip", ".3mf": "model/3mf", ".ply": "model/ply", ".splat": "model/splat", ".blend": "application/x-blender",
+	".zip": "application/zip", ".json": "application/json", ".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv",
+	".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+	".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+
+// ExtensionByType is the extension, with its dot, of a media type; "" for one that names no format.
+func ExtensionByType(mediaType string) string {
+	if mediaType == "audio/x-wav" || mediaType == "audio/wave" {
+		return ".wav"
+	}
+	for ext, t := range mediaTypes {
+		if t == mediaType {
+			return ext
+		}
+	}
+	return ""
+}
+
 // DetectContentType picks the MIME type from the extension, then from the content.
 func DetectContentType(path string, head []byte) string {
+	if t := mediaTypes[strings.ToLower(filepath.Ext(path))]; t != "" {
+		return t
+	}
 	if t := mime.TypeByExtension(strings.ToLower(filepath.Ext(path))); t != "" {
 		if mt, _, err := mime.ParseMediaType(t); err == nil {
 			return mt
@@ -269,6 +302,16 @@ type DownloadResult struct {
 type partMeta struct {
 	Validator string `json:"validator"` // ETag or Last-Modified of the partial content
 	Total     int64  `json:"total"`
+}
+
+// ErrGone means the link does not work (any more): 403, 404 or 410. The partial file stays, for a new
+// link to the same file; DiscardPartial removes it when there is none.
+var ErrGone = errors.New("the result is no longer available")
+
+// DiscardPartial removes what an interrupted Download to dest left behind.
+func DiscardPartial(dest string) {
+	_ = os.Remove(dest + ".part")
+	_ = os.Remove(dest + ".part.json")
 }
 
 // Download fetches rawURL into dest. An interrupted download leaves dest+".part" (and a small
@@ -362,9 +405,7 @@ func downloadOnce(ctx context.Context, hc *http.Client, u *url.URL, part, metaPa
 		flags |= os.O_TRUNC
 		offset = 0
 	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusGone:
-		_ = os.Remove(part)
-		_ = os.Remove(metaPath)
-		return nil, &permanentError{fmt.Errorf("the result is no longer available (HTTP %d); results expire after their retention period", resp.StatusCode)}
+		return nil, &permanentError{fmt.Errorf("%w (HTTP %d); results expire after their retention period", ErrGone, resp.StatusCode)}
 	default:
 		return nil, fmt.Errorf("download failed: HTTP %d", resp.StatusCode)
 	}

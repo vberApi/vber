@@ -178,9 +178,13 @@ type ChatUsage struct {
 	PromptTokensDetails *struct {
 		CachedTokens     int `json:"cached_tokens,omitempty"`
 		CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
+		AudioTokens      int `json:"audio_tokens,omitempty"`
+		// CachedAudioTokens are in neither CachedTokens nor AudioTokens.
+		CachedAudioTokens int `json:"cached_audio_tokens,omitempty"`
 	} `json:"prompt_tokens_details,omitempty"`
 	CompletionTokensDetails *struct {
 		ReasoningTokens int `json:"reasoning_tokens,omitempty"`
+		AudioTokens     int `json:"audio_tokens,omitempty"`
 	} `json:"completion_tokens_details,omitempty"`
 }
 
@@ -332,6 +336,12 @@ type PriceItem struct {
 	// model: the price of one second). The charge is always the meter quantity × Price. Nil on
 	// most lines.
 	Reference *PriceReference `json:"reference,omitempty"`
+	// Increment is the started unit the line is charged in: the quantity is rounded up to a multiple
+	// of it before Price applies ("1": every started second). "" when the exact quantity is charged.
+	Increment string `json:"increment,omitempty"`
+	// Included is how many units of the line every request gets without charge (1: the first input
+	// image is free). 0 when every unit is charged.
+	Included int64 `json:"included,omitempty"`
 }
 
 // PriceReference is a price restated per one unit of another meter; Price is an exact decimal
@@ -384,6 +394,9 @@ type ModelExample struct {
 // ModelDetail is a model with its JSON Schemas and examples.
 type ModelDetail struct {
 	Model
+	// ChatInputs are the kinds of file a chat model reads in its messages beside text: image, audio,
+	// video, document. Empty: text only, or not a chat model.
+	ChatInputs   []string       `json:"chat_inputs,omitempty"`
 	InputSchema  map[string]any `json:"input_schema"`
 	OutputSchema map[string]any `json:"output_schema"`
 	Examples     []ModelExample `json:"examples"`
