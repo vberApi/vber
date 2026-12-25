@@ -3,7 +3,7 @@ title: PHP SDK
 description: The official PHP client — PSR-18 compatible, PHP 8.1+, Composer.
 sdk: php
 package: vber/sdk
-version: 0.3.0
+version: 0.3.1
 install: composer require vber/sdk
 order: 4
 ---
@@ -213,7 +213,7 @@ headers.
 
 A 3D model, a layered image or a video with its last frame comes as several files: the result, other
 formats, textures, a material, previews. `outputFiles()` lists each of them once, the result first, with what
-it is; `downloadAll` saves them all.
+it is; `downloadAll` saves them all:
 
 ```php
 use Vber\Exception\DownloadException;
@@ -244,7 +244,7 @@ try {
 ## Queue and cancellation
 
 Your account has a concurrency limit per model category (`text`, `image`, `video`, `audio`,
-`embedding`), and some models have a limit of their own; every request to a model counts in exactly
+`3d`, `embedding`), and some models have a limit of their own; every request to a model counts in exactly
 one pool. A task over its pool's limit is not refused: it is accepted as `queued` with a queue
 position, `queue_position` (1 = next to start), and starts in creation order as slots free. Its
 price is fixed and its amount authorized when it is created; while it waits it holds no slot.

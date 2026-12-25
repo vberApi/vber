@@ -314,6 +314,36 @@ func TestRunNoWaitAndDryRun(t *testing.T) {
 	}
 }
 
+// A switch takes the value written after it, with "=" or without: "--audio false" turns it off and
+// leaves the prompt alone.
+func TestRunSwitchValues(t *testing.T) {
+	h := newHarness(t).loggedIn()
+	for _, c := range []struct {
+		args   []string
+		audio  any
+		prompt string
+	}{
+		{[]string{"a fox", "--audio", "false"}, false, "a fox"},
+		{[]string{"--audio", "false", "a fox"}, false, "a fox"},
+		{[]string{"a fox", "--audio=false"}, false, "a fox"},
+		{[]string{"a fox", "--audio", "true"}, true, "a fox"},
+		{[]string{"--audio", "a fox"}, true, "a fox"},
+		{[]string{"a fox"}, nil, "a fox"},
+		{[]string{"--prompt", "false", "--audio"}, true, "false"},
+		{[]string{"--no-wait", "false", "a fox"}, nil, "a fox"},
+		{[]string{"--audio", "--", "false"}, true, "false"},
+	} {
+		r := h.run(append([]string{"run", "video", "clip-1", "--dry-run", "--json"}, c.args...)...)
+		var body struct{ Input map[string]any }
+		if r.code == 0 {
+			_ = json.Unmarshal(h.api.last("POST", "/v1/tasks").Body, &body)
+		}
+		if r.code != 0 || body.Input["audio"] != c.audio || body.Input["prompt"] != c.prompt {
+			t.Errorf("%v: exit %d, input %v, %s", c.args, r.code, body.Input, r.stderr)
+		}
+	}
+}
+
 func TestRunUsageErrors(t *testing.T) {
 	h := newHarness(t).loggedIn()
 	cases := []struct {
@@ -345,7 +375,7 @@ func TestRunHelpFromSchema(t *testing.T) {
 	if r.code != 0 {
 		t.Fatalf("%d %s", r.code, r.stderr)
 	}
-	for _, want := range []string{"Model parameters", "--duration", "4–12", "--image-url", "Files: a path", "--no-wait", "Example"} {
+	for _, want := range []string{"Model parameters", "--duration", "4–12", "true, false", "Length of the output in seconds.", "The end.", "--image-url", "Files: a path", "--no-wait", "Example"} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("missing %q:\n%s", want, r.stdout)
 		}

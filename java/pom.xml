@@ -6,7 +6,7 @@
   <!-- groupId and package follow the reversed brand root domain (packages/config brand.rootDomain). -->
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.3.0</version>
+  <version>0.3.1</version>
   <packaging>jar</packaging>
 
   <name>vber.ai Java SDK</name>

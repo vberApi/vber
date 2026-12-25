@@ -90,8 +90,8 @@ final class WebhooksMoneyTest extends TestCase
 
     public function testVersion(): void
     {
-        $this->assertSame('0.3.0', \Vber\Version::VERSION);
-        $this->assertSame('0.3.0', json_decode((string) file_get_contents(__DIR__ . '/../../composer.json'), true)['version']);
+        $this->assertSame('0.3.1', \Vber\Version::VERSION);
+        $this->assertSame('0.3.1', json_decode((string) file_get_contents(__DIR__ . '/../../composer.json'), true)['version']);
         $this->assertNotEmpty(Support::KEY);
     }
 }

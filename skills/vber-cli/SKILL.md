@@ -108,7 +108,8 @@ exits `5` with `model_not_found`); nothing was charged, do not retry. `error.det
 and a new quote, because its inputs and price can differ. With `null`, ask which model to use
 (`vber models list --json`).
 
-Model parameters become flags (`image_url` → `--image-url`); local files given to media flags are
+Model parameters become flags (`image_url` → `--image-url`). Turn a switch off with `=`:
+`--generate-audio=false`, never a separate word (before version 0.3.1 `--watermark false` turned it on). Local files given to media flags are
 uploaded for you as one-off inputs (kept a day). A URL is not copied: it is read when the request runs and
 must stay public until then. A file that cannot be read fails with `input_unprocessable` (exit `8`):
 give a local file instead. `chat_inputs` in `vber models get <model> --json` lists the kinds of file a chat model reads.

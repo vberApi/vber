@@ -3,7 +3,7 @@ title: TypeScript SDK
 description: The official TypeScript and JavaScript client — Node 18+, Deno, Bun and edge runtimes.
 sdk: typescript
 package: '@vber.ai/sdk'
-version: 0.3.0
+version: 0.3.1
 install: npm install @vber.ai/sdk
 order: 1
 ---
@@ -214,7 +214,7 @@ that can itself be written, is written in place, and a cut download then leaves 
 
 A 3D model, a layered image or a video with its last frame comes as several files: the result, other
 formats, textures, a material, previews. `outputFiles(task)` lists each of them once, the result first, with what
-it is; `saveAll` saves them all.
+it is; `saveAll` saves them all:
 
 ```ts
 import { saveAll } from '@vber.ai/sdk/node'; // Node, Bun, Deno
@@ -242,7 +242,7 @@ console.log(saved.map((s) => s.path));
 ## Queue and cancellation
 
 Your account has a concurrency limit per model category (`text`, `image`, `video`, `audio`,
-`embedding`), and some models have a limit of their own; every request to a model counts in exactly
+`3d`, `embedding`), and some models have a limit of their own; every request to a model counts in exactly
 one pool. A task over its pool's limit is not refused: it is accepted as `queued` with a queue
 position, `queue_position` (1 = next to start), and starts in creation order as slots free. Its
 price is fixed and its amount authorized when it is created; while it waits it holds no slot.

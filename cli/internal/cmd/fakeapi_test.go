@@ -133,7 +133,7 @@ var videoSchema = map[string]any{
 	"properties": map[string]any{
 		"prompt":     map[string]any{"type": "string", "x-ui": "textarea"},
 		"image_url":  map[string]any{"type": "string", "format": "uri", "x-ui": "image-upload"},
-		"duration":   map[string]any{"type": "integer", "minimum": 4, "maximum": 12, "default": 5},
+		"duration":   map[string]any{"type": "integer", "minimum": 4, "maximum": 12, "default": 5, "description": "Length of the output in seconds. " + strings.Repeat("A long text wraps and is never cut. ", 4) + "The end."},
 		"resolution": map[string]any{"type": "string", "enum": []string{"480p", "720p"}, "default": "720p"},
 		"audio":      map[string]any{"type": "boolean", "default": true},
 		"output":     map[string]any{"type": "string"}, // collides with --output: reachable through -p

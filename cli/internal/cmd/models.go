@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"time"
@@ -215,6 +216,7 @@ func (a *App) renderModel(m *api.ModelDetail) error {
 		if err := a.paramTable(params, m).Render(w, st, a.tableWidth(), "  "); err != nil {
 			return err
 		}
+		a.paramTexts(w, st, params, width)
 	}
 	if ex := exampleCommand(m); ex != "" {
 		fmt.Fprintln(w)
@@ -269,10 +271,41 @@ func (a *App) paramTable(params []schema.Param, m *api.ModelDetail) *ui.Table {
 		if p.IsList() && p.MaxItems > 0 {
 			allowed = strings.TrimSpace(allowed + fmt.Sprintf(" (repeat, up to %d)", p.MaxItems))
 		}
+		if p.Kind == schema.Boolean {
+			allowed = "true, false"
+		}
 		t.Add(flag, st.Dim(p.TypeName()), def, allowed)
 	}
 	_ = m
 	return &t
+}
+
+// paramTexts says what each parameter does, in the words of the model's schema: the flag, then its
+// text wrapped beside it. A text is never cut: half a rule is worse than none.
+func (a *App) paramTexts(w io.Writer, st ui.Style, params []schema.Param, width int) {
+	flags := 0
+	for _, p := range params {
+		if p.Description != "" {
+			flags = max(flags, len(p.Flag)+2)
+		}
+	}
+	if flags == 0 {
+		return
+	}
+	fmt.Fprintln(w)
+	for _, p := range params {
+		text := strings.TrimSpace(a.text(p.Description))
+		if text == "" {
+			continue
+		}
+		for i, l := range ui.Wrap(text, max(width-flags-6, 24)) {
+			flag := ""
+			if i == 0 {
+				flag = "--" + p.Flag
+			}
+			fmt.Fprintf(w, "  %-*s  %s\n", flags, flag, st.Dim(l))
+		}
+	}
 }
 
 func labelText(label string) string {

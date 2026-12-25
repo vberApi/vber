@@ -3,7 +3,7 @@ title: Python SDK
 description: The official Python client — sync and asyncio, fully typed, built on httpx.
 sdk: python
 package: vber
-version: 0.3.0
+version: 0.3.1
 install: pip install vber
 order: 2
 ---
@@ -215,7 +215,7 @@ Result files expire at `task.expires_at` (7 days by default).
 
 A 3D model, a layered image or a video with its last frame comes as several files: the result, other
 formats, textures, a material, previews. `output_files()` lists each of them once, the result first, with what
-it is; `download_all` saves them all.
+it is; `download_all` saves them all:
 
 ```python
 for f in task.output_files():
@@ -244,7 +244,7 @@ except vber.DownloadError as e:
 ## Queue and cancellation
 
 Your account has a concurrency limit per model category (`text`, `image`, `video`, `audio`,
-`embedding`), and some models have a limit of their own; every request to a model counts in exactly
+`3d`, `embedding`), and some models have a limit of their own; every request to a model counts in exactly
 one pool. A task over its pool's limit is not refused: it is accepted as `queued` with a queue
 position, `queue_position` (1 = next to start), and starts in creation order as slots free. Its
 price is fixed and its amount authorized when it is created; while it waits it holds no slot.

@@ -3,8 +3,8 @@ title: Java SDK
 description: 官方 Java 用戶端：支援 Java 11+，以 java.net.http 實作，透過 Maven 發布。
 sdk: java
 package: ai.vber:vber-sdk
-version: 0.3.0
-install: Maven dependency ai.vber:vber-sdk:0.3.0
+version: 0.3.1
+install: Maven dependency ai.vber:vber-sdk:0.3.1
 order: 5
 ---
 
@@ -20,11 +20,11 @@ English: [`DOCS.md`](DOCS.md)。
 <dependency>
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.3.0</version>
+  <version>0.3.1</version>
 </dependency>
 ```
 
-Gradle：`implementation("ai.vber:vber-sdk:0.3.0")`。
+Gradle：`implementation("ai.vber:vber-sdk:0.3.1")`。
 
 範例中的模型 ID 僅供參考，目前上架的模型請見[模型頁面](https://www.vber.ai/zh-TW/models)。
 
@@ -214,7 +214,7 @@ byte[] still = client.tasks().download(task, 1).bytes(); // any result
 
 3D 模型、分層圖片，或附有最後一格畫面的影片，結果都不只一個檔案：除了結果本身，還有其他格式、貼圖、
 材質與預覽圖。`outputFiles()` 會把每個檔案各列一次，結果本身排在最前面，並說明每個檔案是什麼；`downloadAll`
-則一次全部存檔。
+則一次全部存檔：
 
 ```java
 for (OutputFile f : task.outputFiles()) {
@@ -238,7 +238,7 @@ try {
 
 ## 排隊與取消
 
-你的帳戶在每個模型類別（`text`、`image`、`video`、`audio`、`embedding`）各有一個並行上限，部分模型另
+你的帳戶在每個模型類別（`text`、`image`、`video`、`audio`、`3d`、`embedding`）各有一個並行上限，部分模型另
 有自己的上限；每個對模型的請求都只計入一個名額池。超過名額池上限的任務不會被拒絕：它會以 `queued` 狀
 態被接受並帶有排隊位置 `queuePosition()`（1 表示下一個開始），名額空出時依建立順序開始。任務的價格在
 建立時即已固定、金額即已預授權；排隊期間不佔用名額。`onUpdate` 會收到 SDK 輪詢到的每個狀態：
@@ -339,7 +339,7 @@ SDK 會以檔案的 SHA-256 登記它、把位元組上傳到預先簽署的網�
 標籤與檔名篩選；`update` 可重新命名、搬移與更換標籤；`delete` 會釋出空間；`downloadContent` 會下載內容；
 `usage` 會回報配額（`bytesUsed()` 與 `bytesLimit()`）以及各資料夾的用量。
 
-**資源庫需要先開通一次。** 帳戶開通資源庫之前，無法加入任何檔案：到主控台的「資源庫」頁面開通，或呼叫
+**資源庫需要先開通一次。** 帳戶開通資源庫之前，無法加入任何檔案：到控制台的「資源庫」頁面開通，或呼叫
 `client.files().enable()`。開通免費，每個帳戶只需一次；平台可能要求帳戶的累計儲值金額先達到門檻（`minPaid()`；
 `"0.0000"` 代表沒有條件）。`usage` 會告訴你帳戶目前的狀態：`enabled()`，以及尚未開通時的 `minPaid()`、`paid()`
 與 `eligible()`（現在開通是否會成功）。門檻未達到時，開通會以 `BadRequestException`（`invalid_parameter`）失敗，訊息中會寫明這兩個金額；

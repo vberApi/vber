@@ -153,7 +153,8 @@ func splitModel(fs *pflag.FlagSet, args []string) (model string, rest []string, 
 				model = args[i+1]
 				i++
 			}
-			rest = append(rest, args[i+1:]...)
+			// The marker stays: what follows it is text, for the parser of the model's flags too.
+			rest = append(append(rest, "--"), args[i+1:]...)
 			return model, rest, help, nil
 		case arg == "-h" || arg == "--help":
 			help = true
@@ -183,6 +184,43 @@ func splitModel(fs *pflag.FlagSet, args []string) (model string, rest []string, 
 		}
 	}
 	return model, rest, help, nil
+}
+
+// joinSwitches gives a switch the value written after it: "--watermark false" is "--watermark=false".
+// A switch needs no value, so the flag parser would turn it on and read "false" as a word of the
+// prompt: the opposite of what was asked, and charged.
+func joinSwitches(fs *pflag.FlagSet, args []string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return append(out, args[i:]...)
+		}
+		if arg == "-" || !strings.HasPrefix(arg, "-") || strings.Contains(arg, "=") || i+1 == len(args) {
+			out = append(out, arg)
+			continue
+		}
+		var f *pflag.Flag
+		if name, long := strings.CutPrefix(arg, "--"); long {
+			f = fs.Lookup(name)
+		} else if len(arg) == 2 {
+			f = fs.ShorthandLookup(arg[1:])
+		}
+		next := args[i+1]
+		switch {
+		case f == nil:
+			out = append(out, arg)
+		case f.NoOptDefVal == "": // takes a value, whatever it looks like
+			out = append(out, arg, next)
+			i++
+		case f.NoOptDefVal == "true" && (next == "true" || next == "false"):
+			out = append(out, arg+"="+next)
+			i++
+		default:
+			out = append(out, arg)
+		}
+	}
+	return out
 }
 
 func (a *App) runMedia(cmd *cobra.Command, kind string, args []string) error {
@@ -231,7 +269,7 @@ func (a *App) runMedia(cmd *cobra.Command, kind string, args []string) error {
 		}
 		values[p.Name] = v
 	}
-	if err := fs.Parse(rest); err != nil {
+	if err := fs.Parse(joinSwitches(fs, rest)); err != nil {
 		return usageHint(cleanFlagError(err), "see: "+brand.Binary+" run "+kind+" "+m.ID+" --help")
 	}
 	a.applyOpts()
@@ -964,6 +1002,11 @@ func (a *App) modelRunHelp(m *api.ModelDetail, kind string, params []schema.Para
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, st.Bold("Model parameters")+st.Dim("  (* required)"))
 		_ = a.paramTable(params, m).Render(w, st, a.tableWidth(), "  ")
+		width := a.Term.Width()
+		if width <= 0 || width > 100 {
+			width = 100
+		}
+		a.paramTexts(w, st, params, width)
 		if slices.ContainsFunc(params, func(p schema.Param) bool { return p.Upload != "" }) {
 			fmt.Fprintln(w, st.Dim("  Files: a path (uploaded for you), a file ID, or a URL that stays public until the run has finished."))
 		}

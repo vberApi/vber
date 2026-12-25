@@ -3,7 +3,7 @@ title: Go SDK
 description: The official Go client — standard library only, context-aware, iterators for pagination.
 sdk: go
 package: go.vber.ai/sdk
-version: 0.3.0
+version: 0.3.1
 install: go get go.vber.ai/sdk
 order: 3
 ---
@@ -221,7 +221,7 @@ Result files expire at `task.ExpiresAt` (7 days by default).
 
 A 3D model, a layered image or a video with its last frame comes as several files: the result, other
 formats, textures, a material, previews. `OutputFiles` lists each of them once, the result first, with what
-it is; `DownloadAll` saves them all.
+it is; `DownloadAll` saves them all:
 
 ```go
 for _, f := range task.OutputFiles() {
@@ -250,7 +250,7 @@ if errors.As(err, &missing) {
 ## Queue and cancellation
 
 Your account has a concurrency limit per model category (`text`, `image`, `video`, `audio`,
-`embedding`), and some models have a limit of their own; every request to a model counts in exactly
+`3d`, `embedding`), and some models have a limit of their own; every request to a model counts in exactly
 one pool. A task over its pool's limit is not refused: it is accepted as `queued` with a queue
 position, `QueuePosition` (1 = next to start), and starts in creation order as slots free. Its price
 is fixed and its amount authorized when it is created; while it waits it holds no slot. `OnUpdate`

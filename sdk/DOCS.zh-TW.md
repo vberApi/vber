@@ -3,7 +3,7 @@ title: Go SDK
 description: 官方 Go 用戶端：只用標準函式庫、支援 context、以迭代器處理分頁。
 sdk: go
 package: go.vber.ai/sdk
-version: 0.3.0
+version: 0.3.1
 install: go get go.vber.ai/sdk
 order: 3
 ---
@@ -213,7 +213,7 @@ file, err := client.Tasks.Download(ctx, task, 1)        // any result: a *Binary
 
 3D 模型、分層圖片，或附有最後一格畫面的影片，結果都不只一個檔案：除了結果本身，還有其他格式、貼圖、
 材質與預覽圖。`OutputFiles` 會把每個檔案各列一次，結果本身排在最前面，並說明每個檔案是什麼；`DownloadAll`
-則一次全部存檔。
+則一次全部存檔：
 
 ```go
 for _, f := range task.OutputFiles() {
@@ -237,7 +237,7 @@ if errors.As(err, &missing) {
 
 ## 排隊與取消
 
-你的帳戶在每個模型類別（`text`、`image`、`video`、`audio`、`embedding`）各有一個並行上限，部分模型另
+你的帳戶在每個模型類別（`text`、`image`、`video`、`audio`、`3d`、`embedding`）各有一個並行上限，部分模型另
 有自己的上限；每個對模型的請求都只計入一個名額池。超過名額池上限的任務不會被拒絕：它會以 `queued` 狀
 態被接受並帶有排隊位置 `QueuePosition`（1 表示下一個開始），名額空出時依建立順序開始。任務的價格在建
 立時即已固定、金額即已預授權；排隊期間不佔用名額。`OnUpdate` 會收到 SDK 輪詢到的每個狀態：
@@ -349,7 +349,7 @@ task, err := client.Tasks.Run(ctx, vber.TaskCreateParams{Model: "seedance-2-5", 
 在 `FileListParams` 與 `FileUpdateParams` 中，`Folder: vber.Ptr("")` 代表最上層，`Folder` 為 nil 則代表
 「所有資料夾」／「不變更」。
 
-**資源庫需要先開通一次。** 帳戶開通資源庫之前，無法加入任何檔案：到主控台的「資源庫」頁面開通，或呼叫
+**資源庫需要先開通一次。** 帳戶開通資源庫之前，無法加入任何檔案：到控制台的「資源庫」頁面開通，或呼叫
 `client.Files.Enable(ctx)`。開通免費，每個帳戶只需一次；平台可能要求帳戶的累計儲值金額先達到門檻（`MinPaid`；
 `"0.0000"` 代表沒有條件）。`Files.Usage` 會告訴你帳戶目前的狀態：`Enabled`，以及尚未開通時的 `MinPaid`、`Paid`
 與 `Eligible`（現在開通是否會成功）。門檻未達到時，開通會以 `vber.ErrBadRequest` 類的錯誤（`invalid_parameter`）失敗，訊息中會寫明這兩個金額；

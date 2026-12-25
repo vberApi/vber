@@ -3,7 +3,7 @@ title: Rust SDK
 description: 官方 Rust 用戶端：以 tokio 非同步執行、有型別的請求與回應，預設使用 rustls。
 sdk: rust
 package: vber
-version: 0.3.0
+version: 0.3.1
 install: cargo add vber
 order: 6
 ---
@@ -21,7 +21,7 @@ cargo add tokio --features macros,rt-multi-thread
 cargo add serde_json  # the json! macro for model inputs
 ```
 
-預設使用 rustls 處理 TLS；`vber = { version = "0.2", default-features = false, features = ["native-tls"] }`
+預設使用 rustls 處理 TLS；`vber = { version = "0.3", default-features = false, features = ["native-tls"] }`
 則改用作業系統的 TLS。
 
 使用 Rust 1.85 至 1.87 且專案為 edition 2021 時，請先在 `Cargo.toml` 的 `[package]`（或 `[workspace]`）加上
@@ -312,7 +312,7 @@ while let Some(bytes) = file.chunk().await? {
 
 3D 模型、分層圖片，或附有最後一格畫面的影片，結果都不只一個檔案：除了結果本身，還有其他格式、貼圖、
 材質與預覽圖。`output_files()` 會把每個檔案各列一次，結果本身排在最前面，並說明每個檔案是什麼；`download_all`
-則一次全部存檔。
+則一次全部存檔：
 
 ```rust
 for f in task.output_files() {
@@ -336,7 +336,7 @@ match client.tasks().download_all(&task, "out").await {
 
 ## 排隊與取消
 
-你的帳戶在每個模型類別（`text`、`image`、`video`、`audio`、`embedding`）各有一個並行上限，部分模型另
+你的帳戶在每個模型類別（`text`、`image`、`video`、`audio`、`3d`、`embedding`）各有一個並行上限，部分模型另
 有自己的上限；每個對模型的請求都只計入一個名額池。超過名額池上限的任務不會被拒絕：它會以 `queued` 狀
 態被接受並帶有排隊位置 `queue_position`（1 表示下一個開始），名額空出時依建立順序開始。任務的價格在建
 立時即已固定、金額即已預授權；排隊期間不佔用名額。`on_update` 會收到 SDK 輪詢到的每個狀態：
@@ -484,7 +484,7 @@ let task = client
 `list` 與 `list_all` 可依資料夾、類型、標籤與檔名篩選；`update` 可重新命名、搬移與更換標籤；`delete` 會釋出空間；
 `download_content` 會下載內容；`usage` 會回報配額（`bytes_used` 與 `bytes_limit`）以及各資料夾的用量。
 
-**資源庫需要先開通一次。** 帳戶開通資源庫之前，無法加入任何檔案：到主控台的「資源庫」頁面開通，或呼叫
+**資源庫需要先開通一次。** 帳戶開通資源庫之前，無法加入任何檔案：到控制台的「資源庫」頁面開通，或呼叫
 `client.files().enable().await?`。開通免費，每個帳戶只需一次；平台可能要求帳戶的累計儲值金額先達到門檻（`min_paid`；
 `"0.0000"` 代表沒有條件）。`usage` 會告訴你帳戶目前的狀態：`enabled`，以及尚未開通時的 `min_paid`、`paid`
 與 `eligible`（現在開通是否會成功）。門檻未達到時，開通會以 `ErrorKind::BadRequest` 類的錯誤（`invalid_parameter`）失敗，訊息中會寫明這兩個金額；

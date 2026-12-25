@@ -3,7 +3,7 @@ title: Rust SDK
 description: The official Rust client — async on tokio, typed requests and responses, rustls by default.
 sdk: rust
 package: vber
-version: 0.3.0
+version: 0.3.1
 install: cargo add vber
 order: 6
 ---
@@ -21,7 +21,7 @@ cargo add tokio --features macros,rt-multi-thread
 cargo add serde_json  # the json! macro for model inputs
 ```
 
-TLS is rustls by default; `vber = { version = "0.2", default-features = false, features = ["native-tls"] }`
+TLS is rustls by default; `vber = { version = "0.3", default-features = false, features = ["native-tls"] }`
 uses the platform's TLS instead.
 
 With Rust 1.85 to 1.87 in a project of edition 2021, put `resolver = "3"` under `[package]` (or
@@ -324,7 +324,7 @@ that can itself be written, is written in place, and a cut download then leaves 
 
 A 3D model, a layered image or a video with its last frame comes as several files: the result, other
 formats, textures, a material, previews. `output_files()` lists each of them once, the result first, with what
-it is; `download_all` saves them all.
+it is; `download_all` saves them all:
 
 ```rust
 for f in task.output_files() {
@@ -353,7 +353,7 @@ match client.tasks().download_all(&task, "out").await {
 ## Queue and cancellation
 
 Your account has a concurrency limit per model category (`text`, `image`, `video`, `audio`,
-`embedding`), and some models have a limit of their own; every request to a model counts in exactly
+`3d`, `embedding`), and some models have a limit of their own; every request to a model counts in exactly
 one pool. A task over its pool's limit is not refused: it is accepted as `queued` with a queue
 position, `queue_position` (1 = next to start), and starts in creation order as slots free. Its price
 is fixed and its amount authorized when it is created; while it waits it holds no slot. `on_update`

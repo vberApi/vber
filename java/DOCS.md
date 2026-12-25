@@ -3,8 +3,8 @@ title: Java SDK
 description: The official Java client — Java 11+, java.net.http, Maven.
 sdk: java
 package: ai.vber:vber-sdk
-version: 0.3.0
-install: Maven dependency ai.vber:vber-sdk:0.3.0
+version: 0.3.1
+install: Maven dependency ai.vber:vber-sdk:0.3.1
 order: 5
 ---
 
@@ -20,11 +20,11 @@ unchecked `VberException`. 繁體中文版：[`DOCS.zh-TW.md`](DOCS.zh-TW.md).
 <dependency>
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.3.0</version>
+  <version>0.3.1</version>
 </dependency>
 ```
 
-Gradle: `implementation("ai.vber:vber-sdk:0.3.0")`.
+Gradle: `implementation("ai.vber:vber-sdk:0.3.1")`.
 
 The model IDs in the samples are examples; the [models page](https://www.vber.ai/models) lists the ones on sale.
 
@@ -227,7 +227,7 @@ that can itself be written, is written in place, and a cut download then leaves 
 
 A 3D model, a layered image or a video with its last frame comes as several files: the result, other
 formats, textures, a material, previews. `outputFiles()` lists each of them once, the result first, with what
-it is; `downloadAll` saves them all.
+it is; `downloadAll` saves them all:
 
 ```java
 for (OutputFile f : task.outputFiles()) {
@@ -256,7 +256,7 @@ try {
 ## Queue and cancellation
 
 Your account has a concurrency limit per model category (`text`, `image`, `video`, `audio`,
-`embedding`), and some models have a limit of their own; every request to a model counts in exactly
+`3d`, `embedding`), and some models have a limit of their own; every request to a model counts in exactly
 one pool. A task over its pool's limit is not refused: it is accepted as `queued` with a queue
 position, `queuePosition()` (1 = next to start), and starts in creation order as slots free. Its
 price is fixed and its amount authorized when it is created; while it waits it holds no slot.

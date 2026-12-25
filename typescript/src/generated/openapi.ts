@@ -1766,7 +1766,7 @@ export type components = {
              * @example seedance-2-5
              */
             id: string;
-            /** @description JSON Schema (2020-12) of the request input, with `x-ui` hints. For `/v1/tasks` models it describes `input`; for OpenAI-shaped endpoints it describes the request body. The hint of a URL parameter names the kind of file it takes (`image-upload`, `video-upload`, `audio-upload`, `3d-upload`, `document-upload`). A parameter with the hint `task` takes the id of an earlier task of the same account (`task_…`) that the request continues; the task must have succeeded and still have its result. A chat model bounds the files in its messages with `x-chat-files` on `messages`. For each kind of file (`image`, `audio`, `video`, `document`) it gives the accepted `formats`, the bounds of one file (`max_bytes`, `max_width`, `max_height`, `max_pixels`, `max_seconds` and the matching `min_…`), the totals over a request (`total_bytes`, `total_seconds`) and the number of files (`max_count`). */
+            /** @description JSON Schema (2020-12) of the request input, with `x-ui` hints. For `/v1/tasks` models it describes `input`; for OpenAI-shaped endpoints it describes the request body. The hint of a URL parameter names the kind of file it takes (`image-upload`, `video-upload`, `audio-upload`, `3d-upload`, `document-upload`). A parameter with the hint `task` takes the id of an earlier task of the same account (`task_…`) that the request continues; the task must have succeeded and still have its result. A chat model bounds the files in its messages with `x-chat-files` on `messages`. For each kind of file (`image`, `audio`, `video`, `document`) it gives the accepted `formats`, the bounds of one file (`max_bytes`, `max_width`, `max_height`, `max_pixels`, `max_seconds` and the matching `min_…`), the totals over a request (`total_bytes`, `total_seconds`) and the number of files (`max_count`). The `description` of a parameter explains it, in the language of the `locale` parameter. */
             input_schema: {
                 [key: string]: unknown;
             };
@@ -4052,7 +4052,7 @@ export interface operations {
                      *             "new",
                      *             "audio"
                      *           ],
-                     *           "description": "The newest Seedance: longer shots (4–30 s), richer references (up to 30 images, 10 videos, 10 audio clips), video extension and 4K output, with audio.",
+                     *           "description": "Seedance 2.5: long shots (4–30 s), rich references (up to 30 images, 10 videos, 10 audio clips), video extension and 4K output, with audio.",
                      *           "pricing": {
                      *             "currency": "USD",
                      *             "type": "rates",
@@ -4181,7 +4181,7 @@ export interface operations {
                      *         "new",
                      *         "audio"
                      *       ],
-                     *       "description": "The newest Seedance: longer shots (4–30 s), richer references (up to 30 images, 10 videos, 10 audio clips), video extension and 4K output, with audio.",
+                     *       "description": "Seedance 2.5: long shots (4–30 s), rich references (up to 30 images, 10 videos, 10 audio clips), video extension and 4K output, with audio.",
                      *       "pricing": {
                      *         "currency": "USD",
                      *         "type": "rates",
