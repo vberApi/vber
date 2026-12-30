@@ -292,6 +292,34 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/v1/models/pic-1":
 		writeJSON(w, 200, withDetail(imageModel, map[string]any{"type": "object", "required": []string{"prompt"},
 			"properties": map[string]any{"prompt": map[string]any{"type": "string"}, "response_format": map[string]any{"type": "string", "enum": []string{"url", "b64_json"}}}}, "Pictures."))
+	case r.URL.Path == "/v1/models/vec-1":
+		vec := audioModel("vec-1", "/v1/embeddings")
+		vec["modality"], vec["task_types"] = "embedding", []string{"embedding"}
+		writeJSON(w, 200, withDetail(vec, map[string]any{"type": "object"}, "Vectors."))
+	case r.URL.Path == "/v1/embeddings":
+		var req map[string]any
+		_ = json.Unmarshal(body, &req)
+		if priced(w, req, "0.0002") {
+			return
+		}
+		texts, isList := req["input"].([]any)
+		if one, isText := req["input"].(string); isText {
+			texts = []any{one}
+		} else if !isList {
+			apiErr(w, 400, "invalid_request_error", "invalid_parameter", "bad embeddings body")
+			return
+		}
+		dims := 3
+		if d, ok := req["dimensions"].(float64); ok {
+			dims = int(d)
+		}
+		data := make([]any, len(texts))
+		for i := range texts {
+			data[i] = map[string]any{"object": "embedding", "index": i, "embedding": make([]float64, dims)}
+		}
+		w.Header().Set("X-Request-Id", "req_embed")
+		writeJSON(w, 200, map[string]any{"object": "list", "model": "vec-1", "data": data,
+			"usage": map[string]any{"prompt_tokens": 2 * len(texts), "total_tokens": 2 * len(texts), "cost": "0.0001", "currency": "USD"}})
 	case r.URL.Path == "/v1/models/voice-1":
 		writeJSON(w, 200, withDetail(audioModel("voice-1", "/v1/audio/speech"), map[string]any{"type": "object", "required": []string{"input", "voice"},
 			"properties": map[string]any{"input": map[string]any{"type": "string"}, "voice": map[string]any{"type": "string", "enum": []string{"alloy", "ember"}},

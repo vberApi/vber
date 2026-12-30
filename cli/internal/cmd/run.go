@@ -23,7 +23,7 @@ import (
 func newRunCmd(a *App) *cobra.Command {
 	c := &cobra.Command{
 		Use:   "run",
-		Short: "Run a model: chat, image, video, audio, 3d, upscale",
+		Short: "Run a model: chat, image, video, audio, 3d, upscale, embed",
 		Long: `Run a model. Media commands take their flags from the model's own parameter schema, so
 'vber run video <model> --help' lists exactly what that model accepts. Local files given to media
 parameters are uploaded automatically. A URL of your own is read when the request runs, so keep it
@@ -37,6 +37,7 @@ input_unprocessable. A result with several files is saved whole with -o.`,
 		newRunMediaCmd(a, "audio", "Synthesise speech, transcribe or generate audio"),
 		newRunMediaCmd(a, "3d", "Generate 3D models (waits for the task by default)"),
 		newRunMediaCmd(a, "upscale", "Upscale an image or a video"),
+		newRunMediaCmd(a, "embed", "Embed text as vectors"),
 	)
 	return c
 }
@@ -60,7 +61,7 @@ type runOpts struct {
 }
 
 func (o *runOpts) flags(fs *pflag.FlagSet) {
-	fs.StringVarP(&o.input, "input", "i", "", "model input: inline `json|@file|-` (flags override it)")
+	fs.StringVarP(&o.input, "input", "i", "", "model input: inline `json|@file|-` (flags override it); for a speech model also the text to speak")
 	fs.StringArrayVarP(&o.params, "param", "p", nil, "set any input field: `key=value` (repeatable; JSON values allowed)")
 	fs.StringVarP(&o.output, "output", "o", "", "save results to this `path` (a file or a directory)")
 	fs.BoolVar(&o.noWait, "no-wait", false, "return the queued task immediately")
@@ -269,6 +270,10 @@ func (a *App) runMedia(cmd *cobra.Command, kind string, args []string) error {
 		}
 		values[p.Name] = v
 	}
+	var dimensions int
+	if kind == "embed" && fs.Lookup("dimensions") == nil {
+		fs.IntVar(&dimensions, "dimensions", 0, "length of each vector, for a model that can shorten them")
+	}
 	if err := fs.Parse(joinSwitches(fs, rest)); err != nil {
 		return usageHint(cleanFlagError(err), "see: "+brand.Binary+" run "+kind+" "+m.ID+" --help")
 	}
@@ -278,7 +283,7 @@ func (a *App) runMedia(cmd *cobra.Command, kind string, args []string) error {
 	}
 	a.warnRetiring(m)
 
-	input, err := a.readInput(o.input)
+	input, inputFromStdin, err := a.modelInput(params, o.input)
 	if err != nil {
 		return err
 	}
@@ -290,7 +295,14 @@ func (a *App) runMedia(cmd *cobra.Command, kind string, args []string) error {
 			input[name] = v.value()
 		}
 	}
-	if err := a.applyPrompt(params, input, fs.Args(), o.input == "-"); err != nil {
+	if kind == "embed" {
+		if dimensions > 0 {
+			input["dimensions"] = dimensions
+		}
+		if err := a.embedInput(input, fs.Args(), inputFromStdin); err != nil {
+			return err
+		}
+	} else if err := a.applyPrompt(params, input, fs.Args(), inputFromStdin); err != nil {
 		return err
 	}
 	if miss := missingRequired(params, input); len(miss) > 0 {
@@ -350,6 +362,8 @@ func (a *App) runMedia(cmd *cobra.Command, kind string, args []string) error {
 		return a.runSpeech(ctx, client, m, input, &o)
 	case "/v1/audio/transcriptions":
 		return a.runTranscription(ctx, client, m, input, files, &o)
+	case "/v1/embeddings":
+		return a.runEmbed(ctx, client, m, input, &o)
 	}
 	return a.runGeneric(ctx, client, m, input, &o)
 }
@@ -386,6 +400,22 @@ func (a *App) parseKnown(global *pflag.FlagSet, rest []string) error {
 	_ = probe.Parse(rest)
 	a.applyOpts()
 	return a.setupProfile()
+}
+
+// modelInput reads --input: the whole model input as a JSON object, @file or - (standard input).
+// A speech model has a text parameter that is itself called "input", and its documented call is
+// `--input 'some text' --voice …`: for such a model a value that is none of those three forms is
+// that text. A JSON object, @file and - keep their meaning for every model.
+func (a *App) modelInput(params []schema.Param, spec string) (input map[string]any, fromStdin bool, err error) {
+	if spec != "" && spec != "-" && !strings.HasPrefix(spec, "@") && !strings.HasPrefix(strings.TrimSpace(spec), "{") {
+		for _, p := range params {
+			if p.Name == "input" && p.Kind == schema.String {
+				return map[string]any{"input": spec}, false, nil
+			}
+		}
+	}
+	input, err = a.readInput(spec)
+	return input, spec == "-", err
 }
 
 // applyPrompt maps positional words to the prompt (or the text input of speech models) and reads
@@ -935,8 +965,13 @@ func (a *App) kindHelp(ctx context.Context, cmd *cobra.Command, kind string, fs 
 	fmt.Fprintln(w, cmd.Short)
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, st.Bold("Usage"))
-	fmt.Fprintf(w, "  %s run %s <model> [prompt] [model flags] [options]\n", brand.Binary, kind)
-	fmt.Fprintln(w, "  "+st.Dim("model flags come from the model's schema: "+brand.Binary+" run "+kind+" <model> --help"))
+	if kind == "embed" {
+		fmt.Fprintf(w, "  %s run embed <model> <text>… [--dimensions n] [-o vectors.json] [options]\n", brand.Binary)
+		fmt.Fprintln(w, "  "+st.Dim("one argument per text; \"-\" or a pipe reads one text per line. The vectors go to -o, or to a pipe."))
+	} else {
+		fmt.Fprintf(w, "  %s run %s <model> [prompt] [model flags] [options]\n", brand.Binary, kind)
+		fmt.Fprintln(w, "  "+st.Dim("model flags come from the model's schema: "+brand.Binary+" run "+kind+" <model> --help"))
+	}
 	if err := a.setup(); err == nil {
 		if client, err := a.client(true); err == nil {
 			if list, _, err := client.ListModels(ctx, api.ListModelsParams{Locale: a.locale()}); err == nil {
@@ -972,6 +1007,12 @@ func onlyRunOptions(fs *pflag.FlagSet) *pflag.FlagSet {
 			res.AddFlag(g)
 		}
 	})
+	// --dimensions of `run embed` is an option of the command, not one read from the model's schema.
+	if g := fs.Lookup("dimensions"); g != nil {
+		if _, fromSchema := g.Value.(*paramValue); !fromSchema {
+			res.AddFlag(g)
+		}
+	}
 	return res
 }
 
@@ -996,6 +1037,9 @@ func (a *App) modelRunHelp(m *api.ModelDetail, kind string, params []schema.Para
 		if p.Name == "prompt" {
 			prompt = " [prompt]"
 		}
+	}
+	if kind == "embed" {
+		prompt = " <text>… | -"
 	}
 	fmt.Fprintf(w, "  %s run %s %s%s [flags]\n", brand.Binary, kind, m.ID, prompt)
 	if len(params) > 0 {

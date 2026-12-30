@@ -3,7 +3,7 @@ title: Python SDK
 description: The official Python client — sync and asyncio, fully typed, built on httpx.
 sdk: python
 package: vber
-version: 0.3.1
+version: 0.3.2
 install: pip install vber
 order: 2
 ---

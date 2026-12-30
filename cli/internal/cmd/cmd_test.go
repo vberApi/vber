@@ -952,3 +952,65 @@ func TestRetiringModel(t *testing.T) {
 		t.Fatalf("no retirement lines expected:\n%s", g.stdout)
 	}
 }
+
+// The documented speech call names its text with --input, which is also the option that takes the
+// whole input as JSON: for a model with a text parameter called input the flag carries the text.
+func TestRunAudioInputFlagIsTheText(t *testing.T) {
+	h := newHarness(t).loggedIn()
+	out := filepath.Join(t.TempDir(), "hello.mp3")
+	r := h.run("run", "audio", "voice-1", "--input", "hello world", "--voice", "ember", "-o", out)
+	if r.code != 0 {
+		t.Fatalf("%d %s", r.code, r.stderr)
+	}
+	if b, _ := os.ReadFile(out); string(b) != "ID3-audio-bytes" {
+		t.Fatalf("speech: %q", b)
+	}
+	// A JSON object keeps its meaning: the whole input.
+	j := h.run("run", "audio", "voice-1", "--input", `{"input":"hello world","voice":"ember"}`, "-o", out, "--force")
+	if j.code != 0 {
+		t.Fatalf("json input: %d %s", j.code, j.stderr)
+	}
+	// For a model without a text parameter called input, text is still refused as not JSON.
+	v := h.run("run", "video", "clip-1", "--input", "a fox")
+	if v.code != 2 || !strings.Contains(v.stderr, "not a JSON object") {
+		t.Fatalf("video: %d %s", v.code, v.stderr)
+	}
+}
+
+// An embedding model runs from the CLI: one argument per text, the vectors to -o or a pipe, a
+// summary on a terminal.
+func TestRunEmbed(t *testing.T) {
+	h := newHarness(t).loggedIn()
+	out := filepath.Join(t.TempDir(), "vectors.json")
+	r := h.run("run", "embed", "vec-1", "red fox", "arctic fox", "--dimensions", "4", "-o", out)
+	if r.code != 0 {
+		t.Fatalf("%d %s", r.code, r.stderr)
+	}
+	var saved struct {
+		Data []struct {
+			Embedding []float64 `json:"embedding"`
+		} `json:"data"`
+	}
+	b, _ := os.ReadFile(out)
+	if err := json.Unmarshal(b, &saved); err != nil || len(saved.Data) != 2 || len(saved.Data[0].Embedding) != 4 {
+		t.Fatalf("saved vectors: %v %s", err, b)
+	}
+	if !strings.Contains(r.stdout, "2 vector(s)") || !strings.Contains(r.stdout, "4 dimensions") || !strings.Contains(r.stdout, "$0.0001") {
+		t.Fatalf("summary: %s", r.stdout)
+	}
+	// Piped (the harness is not a terminal) without -o: the API response itself.
+	p := h.run("run", "embed", "vec-1", "red fox")
+	if p.code != 0 || !strings.Contains(p.stdout, `"embedding"`) {
+		t.Fatalf("piped: %d %s %s", p.code, p.stdout, p.stderr)
+	}
+	// A dry run prices it; no text is a usage error, before anything is sent.
+	q := h.run("run", "embed", "vec-1", "red fox", "--dry-run", "--json")
+	if q.code != 0 || !strings.Contains(q.stdout, `"cost_estimate": "0.0002"`) {
+		t.Fatalf("dry run: %d %s %s", q.code, q.stdout, q.stderr)
+	}
+	// The model is found under its own kind only.
+	w := h.run("run", "image", "vec-1", "x")
+	if w.code != 2 || !strings.Contains(w.stderr, "run embed vec-1") {
+		t.Fatalf("wrong kind: %d %s", w.code, w.stderr)
+	}
+}

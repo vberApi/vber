@@ -1,6 +1,6 @@
 ---
 name: vber-mcp
-description: Use the vber.ai MCP server (tools list_models, get_model, estimate_cost, generate_chat, generate_image, create_task, create_video_task, get_task, cancel_task, wait_task, list_tasks, upload_file, list_files, get_file_usage, create_file_upload, update_file, delete_file, get_account, get_usage, list_tickets, get_ticket, create_ticket, reply_ticket, resolve_ticket, get_approval, request_account_action) to generate text, images, videos and 3D models for the user while confirming costs and handling spend approvals. Use whenever these tools are available or the user asks for media generation through vber.ai.
+description: Use the vber.ai MCP server (tools list_models, get_model, estimate_cost, generate_chat, generate_image, generate_speech, generate_embeddings, create_task, create_video_task, get_task, cancel_task, wait_task, list_tasks, upload_file, list_files, get_file_usage, create_file_upload, update_file, delete_file, get_account, get_usage, list_tickets, get_ticket, create_ticket, reply_ticket, resolve_ticket, get_approval, request_account_action) to generate text, images, speech, embeddings, videos and 3D models for the user while confirming costs and handling spend approvals. Use whenever these tools are available or the user asks for media generation through vber.ai.
 ---
 
 # vber.ai through MCP
@@ -14,7 +14,8 @@ floats. Treat each paid call as a purchase you make on the user's behalf.
 
 ## The money rules
 
-1. **Quote first.** Before `generate_chat`, `generate_image`, `create_task` or `create_video_task`,
+1. **Quote first.** Before `generate_chat`, `generate_image`, `generate_speech`,
+   `generate_embeddings`, `create_task` or `create_video_task`,
    call `estimate_cost` with the same `model`, `input` and `max_cost`. It is free and runs nothing.
    `cost_estimate` is a conservative estimate, not a cap: the final charge is the price of what the
    model actually used (`charge_basis: actual_usage`), usually lower, but higher when the model
@@ -58,6 +59,20 @@ floats. Treat each paid call as a purchase you make on the user's behalf.
   runs; with `wait_seconds` it may already say `succeeded` (or `failed`, `canceled`), with its
   `files`. Send `n` above 1 only when the model's `input_schema` has `n`; otherwise call once
   per image, and give the user the total.
+- `generate_speech` runs a text-to-speech model whose endpoint is `/v1/audio/speech`: `input` is the
+  text, `voice` a voice of the model's `input_schema` (some models require one), `parameters` its
+  other parameters. The audio never enters the conversation: the result is `status: completed` with
+  `files: [{role: "audio", format, url}]`. Give the user the link; it is temporary. An audio model
+  whose endpoint is `/v1/tasks` runs with `create_task`.
+- `generate_embeddings` runs an embedding model (`/v1/embeddings`): `input` is a text or a list of
+  texts, `dimensions` only when the model's `input_schema` has it. Vectors never enter the
+  conversation: the result is `status: completed` with `count`, `dimensions` and
+  `files: [{role: "embeddings", format: "application/json", url}]`, a temporary link to a JSON file
+  holding the full embeddings answer (`data[].embedding`). Download it where the vectors are needed;
+  do not paste them into the chat.
+- `generate_chat`, `generate_image`, `generate_speech` and `generate_embeddings` answer within about
+  45 seconds. A slower call answers `status: running` with an `idempotency_key`: repeat the same
+  call with it to get the result. It is charged once.
 - Video, 3D and other long jobs: `create_video_task` (video models) or `create_task` (any asynchronous
   model), then `wait_task` (waits at most 60 s per call; call again while `timed_out` is true) or
   `get_task`. Do not poll `get_task` in a tight loop.

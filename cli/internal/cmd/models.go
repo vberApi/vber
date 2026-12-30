@@ -345,6 +345,8 @@ func kindOf(m *api.Model) string {
 		return "chat"
 	case "image", "video", "audio", "3d":
 		return m.Modality
+	case "embedding":
+		return "embed"
 	}
 	return ""
 }
@@ -357,6 +359,9 @@ func exampleCommand(m *api.ModelDetail) string {
 			return brand.Binary + " run chat " + m.ID + " " + shellQuote("Hello!")
 		}
 		return ""
+	}
+	if kind == "embed" {
+		return brand.Binary + " run embed " + m.ID + " " + shellQuote("red fox") + " " + shellQuote("arctic fox") + " -o vectors.json"
 	}
 	if len(m.Examples) == 0 {
 		return brand.Binary + " run " + kind + " " + m.ID + " --help"
