@@ -56,8 +56,8 @@ type runOpts struct {
 	force      bool
 	help       bool
 	spend      spendOpts
-	cap        spendCap // resolved max_cost (the confirmed estimate after a yes at the prompt)
-	estimate   string   // "estimate $X" or "up to $X" from the confirmation dry run, for the status line
+	limit      estimateLimit // resolved max_cost_estimate (the confirmed estimate after a yes at the prompt)
+	estimate   string        // "estimate $X" from the confirmation dry run, for the status line
 }
 
 func (o *runOpts) flags(fs *pflag.FlagSet) {
@@ -316,7 +316,7 @@ func (a *App) runMedia(cmd *cobra.Command, kind string, args []string) error {
 		return &notLoggedInError{profile: a.profileName()}
 	}
 
-	if o.cap, err = a.resolveCap(o.spend.maxCost); err != nil {
+	if o.limit, err = a.resolveLimit(o.spend.maxCostEstimate); err != nil {
 		return err
 	}
 	if !o.dryRun {
@@ -341,15 +341,15 @@ func (a *App) runMedia(cmd *cobra.Command, kind string, args []string) error {
 			return err
 		}
 		// A transcription is priced from the audio itself, so it is not dry-run first (that would
-		// upload the file twice); its max_cost still bounds the charge.
+		// upload the file twice); a max_cost_estimate still refuses it when its estimate is above the limit.
 		if !o.dryRun {
-			quote := requestBody(m, input, o.webhookURL, metadata, o.cap.usd, true)
+			quote := requestBody(m, input, o.webhookURL, metadata, o.limit.usd, true)
 			chk, err := a.confirmSpend(ctx, client, m.ID, m.Endpoint, quote, o.spend.yes)
 			if err != nil {
 				return err
 			}
-			o.estimate, o.cap = chk.note, chk.cap(o.cap)
-			a.cap = o.cap
+			o.estimate, o.limit = chk.note, chk.limit(o.limit)
+			a.limit = o.limit
 		}
 	}
 
@@ -472,7 +472,7 @@ func (a *App) applyPrompt(params []schema.Param, input map[string]any, words []s
 func (a *App) runTask(ctx context.Context, client *api.Client, m *api.ModelDetail, input map[string]any, metadata map[string]string, o *runOpts) error {
 	if o.dryRun {
 		live := a.live("Pricing " + m.ID)
-		res, err := client.Generate(ctx, m.Endpoint, requestBody(m, input, o.webhookURL, metadata, o.cap.usd, true), o.idemKey)
+		res, err := client.Generate(ctx, m.Endpoint, requestBody(m, input, o.webhookURL, metadata, o.limit.usd, true), o.idemKey)
 		live.Stop()
 		if err != nil {
 			return err
@@ -480,7 +480,7 @@ func (a *App) runTask(ctx context.Context, client *api.Client, m *api.ModelDetai
 		return a.renderQuote(m, res)
 	}
 	live := a.live(a.withNote("Submitting to "+m.ID, o.estimate))
-	res, err := client.Generate(ctx, m.Endpoint, requestBody(m, input, o.webhookURL, metadata, o.cap.usd, false), o.idemKey)
+	res, err := client.Generate(ctx, m.Endpoint, requestBody(m, input, o.webhookURL, metadata, o.limit.usd, false), o.idemKey)
 	live.Stop()
 	if err != nil {
 		return err
@@ -787,12 +787,12 @@ func (a *App) renderTaskResult(t *api.Task, saved []savedFile, downloadHint bool
 		kv.Add("usage", usageText(t.Usage))
 	}
 	// A finished task keeps the estimate it was quoted: the charge in the head line reads against it
-	// (the charge follows actual usage and can differ), and a max cost is the only bound on it.
+	// (the charge follows actual usage and can differ); its max_cost_estimate limited the estimate only.
 	if t.Cost != nil && t.CostEstimate != nil {
 		kv.Add("estimate", ui.Money(*t.CostEstimate))
 	}
-	if t.MaxCost != nil {
-		kv.Add("max cost", ui.Money(*t.MaxCost))
+	if t.MaxCostEstimate != nil {
+		kv.Add("estimate limit", ui.Money(*t.MaxCostEstimate))
 	}
 	if t.Status == "succeeded" && t.OutputExpired {
 		kv.Add("expired", ui.Timestamp(t.ExpiresAt)+st.Dim("  "+ui.GlyphDot+" result files deleted"))
@@ -840,7 +840,7 @@ func sortedKeys[V any](m map[string]V) []string {
 func (a *App) runSyncImage(ctx context.Context, client *api.Client, m *api.ModelDetail, input map[string]any, o *runOpts) error {
 	live := a.live(a.withNote("Generating with "+m.ID, o.estimate))
 	start := a.now()
-	res, err := client.Generate(ctx, m.Endpoint, requestBody(m, input, "", nil, o.cap.usd, o.dryRun), o.idemKey)
+	res, err := client.Generate(ctx, m.Endpoint, requestBody(m, input, "", nil, o.limit.usd, o.dryRun), o.idemKey)
 	live.Stop()
 	if err != nil {
 		return err
@@ -945,7 +945,7 @@ func (a *App) syncSaveError(err error, requestID string, o *runOpts) error {
 
 func (a *App) runGeneric(ctx context.Context, client *api.Client, m *api.ModelDetail, input map[string]any, o *runOpts) error {
 	live := a.live(a.withNote("Running "+m.ID, o.estimate))
-	res, err := client.Generate(ctx, m.Endpoint, requestBody(m, input, "", nil, o.cap.usd, o.dryRun), o.idemKey)
+	res, err := client.Generate(ctx, m.Endpoint, requestBody(m, input, "", nil, o.limit.usd, o.dryRun), o.idemKey)
 	live.Stop()
 	if err != nil {
 		return err

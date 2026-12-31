@@ -18,11 +18,11 @@ func newConfigCmd(a *App) *cobra.Command {
 		Short: "Profiles, base URL, output and spending defaults",
 		Long: `Profiles keep separate settings and keys, e.g. production and staging. Settings apply to
 the current profile (or --profile). Keys: base_url, output (table|json), locale (en|zh-TW),
-max_cost (USD cap of every run) and confirm_above (USD estimate from which interactive runs ask).`,
+max_cost_estimate (USD limit on the estimate of every run) and confirm_above (USD estimate from which interactive runs ask).`,
 		Example: `
 vber config set base_url https://api.staging.example.com --profile staging
 vber config use staging
-vber config set max_cost 2.00
+vber config set max_cost_estimate 2.00
 vber config list`,
 	}
 	c.AddCommand(newConfigListCmd(a), newConfigGetCmd(a), newConfigSetCmd(a), newConfigUnsetCmd(a),

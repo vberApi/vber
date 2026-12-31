@@ -109,12 +109,12 @@ func (c *Client) CancelTask(ctx context.Context, id string) (*Task, *Response, e
 
 // TaskCreate is the POST /v1/tasks body.
 type TaskCreate struct {
-	Model      string            `json:"model"`
-	Input      map[string]any    `json:"input"`
-	WebhookURL string            `json:"webhook_url,omitempty"`
-	Metadata   map[string]string `json:"metadata,omitempty"`
-	MaxCost    string            `json:"max_cost,omitempty"`
-	DryRun     bool              `json:"dry_run,omitempty"`
+	Model           string            `json:"model"`
+	Input           map[string]any    `json:"input"`
+	WebhookURL      string            `json:"webhook_url,omitempty"`
+	Metadata        map[string]string `json:"metadata,omitempty"`
+	MaxCostEstimate string            `json:"max_cost_estimate,omitempty"`
+	DryRun          bool              `json:"dry_run,omitempty"`
 }
 
 // Generate POSTs a JSON body to a generation endpoint with an Idempotency-Key, so retries never

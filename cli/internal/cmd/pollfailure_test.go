@@ -243,10 +243,10 @@ func TestOpenOutcomeNamesTheKey(t *testing.T) {
 func TestJSONErrorIsAloneOnStderr(t *testing.T) {
 	h := newHarness(t).loggedIn()
 	p := writeFile(t, t.TempDir(), "first.png", []byte("\x89PNG-json"))
-	args := []string{"run", "video", "clip-1", "fox", "--image-url", p, "--max-cost", "0.001", "--json"}
+	args := []string{"run", "video", "clip-1", "fox", "--image-url", p, "--max-cost-estimate", "0.001", "--json"}
 	for _, step := range []string{"uploaded", "reused"} {
 		r := h.run(args...)
-		if e, _ := mustJSON(t, r.stderr)["error"].(map[string]any); r.code != exitcode.Billing || e["code"] != "max_cost_exceeded" || strings.Count(r.stderr, "\n") != 1 {
+		if e, _ := mustJSON(t, r.stderr)["error"].(map[string]any); r.code != exitcode.Billing || e["code"] != "max_cost_estimate_exceeded" || strings.Count(r.stderr, "\n") != 1 {
 			t.Fatalf("%s: exit %d %q", step, r.code, r.stderr)
 		}
 	}

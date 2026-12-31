@@ -51,10 +51,10 @@ type ChatCompletionParams struct {
 	ResponseFormat      any           `json:"response_format,omitempty"`
 	ReasoningEffort     string        `json:"reasoning_effort,omitempty"`
 	User                string        `json:"user,omitempty"`
-	// MaxCost caps the charge in USD, e.g. "0.5000": a larger conservative estimate fails with
-	// ErrMaxCostExceeded before any work, and the charge never exceeds it. Empty: no cap.
-	MaxCost Money `json:"max_cost,omitempty"`
-	Extra   Extra `json:"-"`
+	// MaxCostEstimate limits the cost estimate in USD, e.g. "0.5000": a larger conservative estimate fails with
+	// ErrMaxCostEstimateExceeded before any work. The charge follows actual usage and can be above it. Empty: no limit.
+	MaxCostEstimate Money `json:"max_cost_estimate,omitempty"`
+	Extra           Extra `json:"-"`
 }
 
 // MarshalJSON merges Extra.
@@ -70,10 +70,10 @@ type EmbeddingParams struct {
 	EncodingFormat string `json:"encoding_format,omitempty"`
 	Dimensions     *int   `json:"dimensions,omitempty"`
 	User           string `json:"user,omitempty"`
-	// MaxCost caps the charge in USD, e.g. "0.5000": a larger conservative estimate fails with
-	// ErrMaxCostExceeded before any work, and the charge never exceeds it. Empty: no cap.
-	MaxCost Money `json:"max_cost,omitempty"`
-	Extra   Extra `json:"-"`
+	// MaxCostEstimate limits the cost estimate in USD, e.g. "0.5000": a larger conservative estimate fails with
+	// ErrMaxCostEstimateExceeded before any work. The charge follows actual usage and can be above it. Empty: no limit.
+	MaxCostEstimate Money `json:"max_cost_estimate,omitempty"`
+	Extra           Extra `json:"-"`
 }
 
 func (p EmbeddingParams) MarshalJSON() ([]byte, error) {
@@ -89,10 +89,10 @@ type ImageGenerateParams struct {
 	Size           string `json:"size,omitempty"`
 	ResponseFormat string `json:"response_format,omitempty"`
 	User           string `json:"user,omitempty"`
-	// MaxCost caps the charge in USD, e.g. "0.5000": a larger conservative estimate fails with
-	// ErrMaxCostExceeded before any work, and the charge never exceeds it. Empty: no cap.
-	MaxCost Money `json:"max_cost,omitempty"`
-	Extra   Extra `json:"-"`
+	// MaxCostEstimate limits the cost estimate in USD, e.g. "0.5000": a larger conservative estimate fails with
+	// ErrMaxCostEstimateExceeded before any work. The charge follows actual usage and can be above it. Empty: no limit.
+	MaxCostEstimate Money `json:"max_cost_estimate,omitempty"`
+	Extra           Extra `json:"-"`
 }
 
 func (p ImageGenerateParams) MarshalJSON() ([]byte, error) {
@@ -120,10 +120,10 @@ type ImageEditParams struct {
 	Size           string
 	ResponseFormat string
 	User           string
-	// MaxCost caps the charge in USD, e.g. "0.5000": a larger conservative estimate fails with
-	// ErrMaxCostExceeded before any work, and the charge never exceeds it. Empty: no cap.
-	MaxCost Money
-	Extra   Extra
+	// MaxCostEstimate limits the cost estimate in USD, e.g. "0.5000": a larger conservative estimate fails with
+	// ErrMaxCostEstimateExceeded before any work. The charge follows actual usage and can be above it. Empty: no limit.
+	MaxCostEstimate Money
+	Extra           Extra
 }
 
 // SpeechParams is the body of a speech synthesis.
@@ -134,10 +134,10 @@ type SpeechParams struct {
 	ResponseFormat string   `json:"response_format,omitempty"`
 	Speed          *float64 `json:"speed,omitempty"`
 	User           string   `json:"user,omitempty"`
-	// MaxCost caps the charge in USD, e.g. "0.5000": a larger conservative estimate fails with
-	// ErrMaxCostExceeded before any work, and the charge never exceeds it. Empty: no cap.
-	MaxCost Money `json:"max_cost,omitempty"`
-	Extra   Extra `json:"-"`
+	// MaxCostEstimate limits the cost estimate in USD, e.g. "0.5000": a larger conservative estimate fails with
+	// ErrMaxCostEstimateExceeded before any work. The charge follows actual usage and can be above it. Empty: no limit.
+	MaxCostEstimate Money `json:"max_cost_estimate,omitempty"`
+	Extra           Extra `json:"-"`
 }
 
 func (p SpeechParams) MarshalJSON() ([]byte, error) {
@@ -154,10 +154,10 @@ type TranscriptionParams struct {
 	ResponseFormat string
 	Temperature    *float64
 	User           string
-	// MaxCost caps the charge in USD, e.g. "0.5000": a larger conservative estimate fails with
-	// ErrMaxCostExceeded before any work, and the charge never exceeds it. Empty: no cap.
-	MaxCost Money
-	Extra   Extra
+	// MaxCostEstimate limits the cost estimate in USD, e.g. "0.5000": a larger conservative estimate fails with
+	// ErrMaxCostEstimateExceeded before any work. The charge follows actual usage and can be above it. Empty: no limit.
+	MaxCostEstimate Money
+	Extra           Extra
 }
 
 // TaskCreateParams is the body of POST /v1/tasks. Input is validated against the model input_schema.
@@ -167,10 +167,10 @@ type TaskCreateParams struct {
 	WebhookURL string            `json:"webhook_url,omitempty"`
 	Metadata   map[string]string `json:"metadata,omitempty"`
 	User       string            `json:"user,omitempty"`
-	// MaxCost caps the charge in USD, e.g. "0.5000": a larger conservative estimate fails with
-	// ErrMaxCostExceeded before any work, and the charge never exceeds it. Empty: no cap.
-	MaxCost Money `json:"max_cost,omitempty"`
-	Extra   Extra `json:"-"`
+	// MaxCostEstimate limits the cost estimate in USD, e.g. "0.5000": a larger conservative estimate fails with
+	// ErrMaxCostEstimateExceeded before any work. The charge follows actual usage and can be above it. Empty: no limit.
+	MaxCostEstimate Money `json:"max_cost_estimate,omitempty"`
+	Extra           Extra `json:"-"`
 }
 
 func (p TaskCreateParams) MarshalJSON() ([]byte, error) {
@@ -200,10 +200,10 @@ type VideoCreateParams struct {
 	WebhookURL         string            `json:"webhook_url,omitempty"`
 	Metadata           map[string]string `json:"metadata,omitempty"`
 	User               string            `json:"user,omitempty"`
-	// MaxCost caps the charge in USD, e.g. "0.5000": a larger conservative estimate fails with
-	// ErrMaxCostExceeded before any work, and the charge never exceeds it. Empty: no cap.
-	MaxCost Money `json:"max_cost,omitempty"`
-	Extra   Extra `json:"-"`
+	// MaxCostEstimate limits the cost estimate in USD, e.g. "0.5000": a larger conservative estimate fails with
+	// ErrMaxCostEstimateExceeded before any work. The charge follows actual usage and can be above it. Empty: no limit.
+	MaxCostEstimate Money `json:"max_cost_estimate,omitempty"`
+	Extra           Extra `json:"-"`
 }
 
 func (p VideoCreateParams) MarshalJSON() ([]byte, error) {
@@ -231,10 +231,10 @@ type MessageParams struct {
 	Tools         []any            `json:"tools,omitempty"`
 	ToolChoice    any              `json:"tool_choice,omitempty"`
 	Metadata      map[string]any   `json:"metadata,omitempty"`
-	// MaxCost caps the charge in USD, e.g. "0.5000": a larger conservative estimate fails with
-	// ErrMaxCostExceeded before any work, and the charge never exceeds it. Empty: no cap.
-	MaxCost Money `json:"max_cost,omitempty"`
-	Extra   Extra `json:"-"`
+	// MaxCostEstimate limits the cost estimate in USD, e.g. "0.5000": a larger conservative estimate fails with
+	// ErrMaxCostEstimateExceeded before any work. The charge follows actual usage and can be above it. Empty: no limit.
+	MaxCostEstimate Money `json:"max_cost_estimate,omitempty"`
+	Extra           Extra `json:"-"`
 }
 
 func (p MessageParams) MarshalJSON() ([]byte, error) {
@@ -256,10 +256,10 @@ type ResponseParams struct {
 	Reasoning       map[string]any    `json:"reasoning,omitempty"`
 	Metadata        map[string]string `json:"metadata,omitempty"`
 	User            string            `json:"user,omitempty"`
-	// MaxCost caps the charge in USD, e.g. "0.5000": a larger conservative estimate fails with
-	// ErrMaxCostExceeded before any work, and the charge never exceeds it. Empty: no cap.
-	MaxCost Money `json:"max_cost,omitempty"`
-	Extra   Extra `json:"-"`
+	// MaxCostEstimate limits the cost estimate in USD, e.g. "0.5000": a larger conservative estimate fails with
+	// ErrMaxCostEstimateExceeded before any work. The charge follows actual usage and can be above it. Empty: no limit.
+	MaxCostEstimate Money `json:"max_cost_estimate,omitempty"`
+	Extra           Extra `json:"-"`
 }
 
 func (p ResponseParams) MarshalJSON() ([]byte, error) {

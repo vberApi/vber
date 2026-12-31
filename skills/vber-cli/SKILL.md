@@ -16,7 +16,7 @@ Reference: `vber --help`, `vber <command> --help` and the CLI guide, https://www
   command exits `2` without sending it — tell the user; never work around it by copying the key.
 - **Always add `--json`** (or set `VBER_OUTPUT=json`) and branch on the **exit code**, not on text:
   `0` ok, `1` unexpected error, `2` usage, `3` auth, `4` permission, `5` not found, `6` billing
-  (balance, spend limit or an estimate above `--max-cost`), `7` rate limit (or a full task queue),
+  (balance, spend limit or an estimate above `--max-cost-estimate`), `7` rate limit (or a full task queue),
   `8` invalid request, `9` content rejected, `10` conflict (request still running under the same
   idempotency key, or a task that has started or finished and can no longer be canceled), `11` server,
   `12` network, `13` canceled, `14` still queued or running at `--timeout`, `15` webhook signature
@@ -28,19 +28,21 @@ Reference: `vber --help`, `vber <command> --help` and the CLI guide, https://www
 
 ## Cost confirmation
 
-1. `vber quote <model> --input '<json>' --max-cost <usd> --json` (or the same `run` command with
+1. `vber quote <model> --input '<json>' --max-cost-estimate <usd> --json` (or the same `run` command with
    `--dry-run`) — validates exactly like the real call and returns `cost_estimate`, a conservative
    estimate, without charging. It is not a cap: the final charge follows actual usage, usually
-   lower, higher only when the model produced more than requested — unless the run has `--max-cost`.
+   lower, higher when the model used more than estimated — with or without `--max-cost-estimate`.
 2. Tell the user the amount; run only after they agree (or the amount is within what they
    pre-approved for this session).
-3. **Run with `--max-cost <usd>`** set to the amount the user agreed to (`VBER_MAX_COST` sets it
-   for a whole session). A run whose estimate is above it exits `6` with `max_cost_exceeded` before
-   anything runs or is charged; the charge never exceeds it. `--max-cost none` removes a cap set by
-   the variable or the profile.
+3. **Run with `--max-cost-estimate <usd>`** set to the estimate the user agreed to (`VBER_MAX_COST_ESTIMATE` sets it
+   for a whole session). A run whose estimate is above it exits `6` with `max_cost_estimate_exceeded` before
+   anything runs or is charged. It is a limit on the estimate, not on the charge: the charge of a run
+   that starts follows actual usage and can differ from the estimate. `--max-cost-estimate none` removes
+   a limit set by the variable or the profile.
 4. With `--json`, or without a terminal on stdin, the CLI never prompts. At a terminal it shows the
    estimate first and asks `[Y/n]` from `confirm_above` (default $0.10); a yes sends that amount as
-   the run's `max_cost`. `--yes` skips the question (and sets no cap: pass `--max-cost`).
+   the run's `max_cost_estimate`, so the run is refused if its estimate has risen above it. `--yes` skips
+   the question (and sets no limit: pass `--max-cost-estimate`).
 5. Give every paid run your own key: generate one (`uuidgen`) and pass `--idempotency-key <key>`.
    A retry is the identical command with the **same** key: you get the first result, never a second
    charge. This holds with local files too (an upload is reused while the API still has it). **Never
@@ -66,7 +68,7 @@ Reference: `vber --help`, `vber <command> --help` and the CLI guide, https://www
    When you gave no key, a failure whose outcome is open names the one it used
    (`error.idempotency_key`). A changed request needs a new key (the old one fails with exit `8`, `idempotency_key_reused`).
 6. Exit code `6` is money: report it and point the user to the console's billing page; do not retry.
-   For `max_cost_exceeded` make the request smaller or ask the user before raising `--max-cost`.
+   For `max_cost_estimate_exceeded` make the request smaller or ask the user before raising `--max-cost-estimate`.
 7. **`-o` never costs a second run.** With `vber run`, an existing `-o` file without `--force` exits `2` before
    anything is sent. `tasks wait`, `tasks download` and `files get` keep an existing file and exit `0`:
    standard error says `kept`, and `files[].skipped` is `true` in the `--json` of the two downloads. If saving fails after a paid run (exit `1` with `error.task_id` or
@@ -77,16 +79,16 @@ Reference: `vber --help`, `vber <command> --help` and the CLI guide, https://www
 
 ```sh
 vber models list --modality video --json
-vber models get <model> --json                      # input schema → flags; retires_at / replacement on a model being retired
-vber quote <model> --input @input.json --max-cost 1.00 --json
-vber run video <model> "prompt" --duration 5 --max-cost 1.00 --no-wait --json   # the queued task
+vber models get <model> --json                      # input schema → flags; retires_at / replacement on a model being retired; status "preview": callable before it is on sale, not in the list
+vber quote <model> --input @input.json --max-cost-estimate 1.00 --json
+vber run video <model> "prompt" --duration 5 --max-cost-estimate 1.00 --no-wait --json   # the queued task
 vber tasks wait <task_id> --timeout 10m -o ./out/ --json         # exit 14 = still queued or running
-vber run 3d <model> --image-url chair.png --max-cost 1.00 -o ./out/ --json   # several files: see below
+vber run 3d <model> --image-url chair.png --max-cost-estimate 1.00 -o ./out/ --json   # several files: see below
 vber tasks download <task_id> -o ./out/ --json   # every file; again: only what is missing
-vber run chat <model> "Summarise this" --file brief.pdf --max-cost 0.05 --json   # also --image, --video
+vber run chat <model> "Summarise this" --file brief.pdf --max-cost-estimate 0.05 --json   # also --image, --video
 vber tasks cancel <task_id> --json      # only while queued (free); exit 10 while it runs or once finished
-vber run chat <model> "question" --max-cost 0.05 --no-stream --json
-git diff | vber run chat <model> "Review this change:" --max-cost 0.05 --json -   # without the final "-" the pipe is ignored
+vber run chat <model> "question" --max-cost-estimate 0.05 --no-stream --json
+git diff | vber run chat <model> "Review this change:" --max-cost-estimate 0.05 --json -   # without the final "-" the pipe is ignored
 vber account --json; vber usage --json
 vber files upload ref.png --folder characters --tag reference --json   # asset library; then pass file_… to any media flag
 ```

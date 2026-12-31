@@ -28,7 +28,7 @@
       "cost_estimate": "0.0075",
       "currency": "USD",
       "charge_basis": "actual_usage",
-      "max_cost": null
+      "max_cost_estimate": null
     }
   }
 }

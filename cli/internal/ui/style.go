@@ -121,7 +121,7 @@ func (s Style) Status(status string) string {
 		return s.Dim(dot + " " + status)
 	case "processing":
 		return s.Accent(dot) + " " + status
-	case "queued", "pending":
+	case "queued", "pending", "preview":
 		return s.Info(dot) + " " + status
 	case "restricted":
 		return s.Warning(dot) + " " + status

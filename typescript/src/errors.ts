@@ -100,13 +100,13 @@ export class APIError extends VberError {
 export class BadRequestError extends APIError {}
 /** 401 `authentication_error`: the key is invalid or revoked. */
 export class AuthenticationError extends APIError {}
-/** 402 `billing_error`: insufficient balance, spend limit reached, max cost exceeded, account restricted. */
+/** 402 `billing_error`: insufficient balance, spend limit reached, estimate above max_cost_estimate, account restricted. */
 export class BillingError extends APIError {}
 /**
- * 402 `max_cost_exceeded`: the request's conservative estimate is above its `max_cost`. Nothing ran
- * and nothing was charged; raise `max_cost` or make the request smaller (fewer tokens, a shorter video).
+ * 402 `max_cost_estimate_exceeded`: the request's conservative estimate is above its `max_cost_estimate`. Nothing ran
+ * and nothing was charged; raise `max_cost_estimate` or make the request smaller (fewer tokens, a shorter video).
  */
-export class MaxCostExceededError extends BillingError {}
+export class MaxCostEstimateExceededError extends BillingError {}
 /** 403 `permission_error`: account suspended, IP not allowed, key scope insufficient. */
 export class PermissionDeniedError extends APIError {}
 /** 404 `not_found_error`: unknown model or resource (other accounts' resources look missing too). */
@@ -251,7 +251,7 @@ const BY_CODE: Record<string, APIErrorClass> = {
   revoked_api_key: AuthenticationError,
   insufficient_balance: BillingError,
   spend_limit_exceeded: BillingError,
-  max_cost_exceeded: MaxCostExceededError,
+  max_cost_estimate_exceeded: MaxCostEstimateExceededError,
   account_restricted: BillingError,
   account_suspended: PermissionDeniedError,
   ip_not_allowed: PermissionDeniedError,

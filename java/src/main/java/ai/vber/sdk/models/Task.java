@@ -7,7 +7,8 @@ import java.util.stream.Collectors;
 /**
  * A unified asynchronous task. cost() is set once the task is terminal; costEstimate(), the
  * conservative estimate it was quoted (not a cap), stays beside it so the two can be compared, and
- * maxCost() is the charge limit it runs under (null when none was set). While queued (waiting for a
+ * maxCostEstimate() is the limit on the estimate it was created under (null when none was set): cost()
+ * follows the actual usage and can be above it. While queued (waiting for a
  * free concurrency slot), queuePosition() is its place in its pool's queue (1 = next to start); null
  * in every other status.
  */
@@ -26,7 +27,7 @@ public final class Task extends ApiObject {
     private TaskError error;
     private String cost;
     private String costEstimate;
-    private String maxCost;
+    private String maxCostEstimate;
     private String currency;
     private Map<String, Object> usage;
     private long createdAt;
@@ -49,7 +50,7 @@ public final class Task extends ApiObject {
     public TaskError error() { return error; }
     public String cost() { return cost; }
     public String costEstimate() { return costEstimate; }
-    public String maxCost() { return maxCost; }
+    public String maxCostEstimate() { return maxCostEstimate; }
     public String currency() { return currency; }
     public Map<String, Object> usage() { return usage; }
     public long createdAt() { return createdAt; }

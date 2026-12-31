@@ -3,7 +3,7 @@ title: Python SDK
 description: 官方 Python 用戶端：同步與 asyncio 兩種介面、完整型別標註，以 httpx 為基礎。
 sdk: python
 package: vber
-version: 0.3.2
+version: 0.4.0
 install: pip install vber
 order: 2
 ---
@@ -132,22 +132,22 @@ quote.charge_basis   # "actual_usage": the charge is the price of what the model
 
 `chat.completions`、`embeddings`、`images`、`audio.speech`、`tasks`、`videos`、`messages` 與
 `responses` 都提供這個方法。報價並非上限：最終扣費依實際用量（token、圖片、輸出秒數……）計算，
-通常低於報價，只有在模型用量超過預估時才會高於報價——除非這次呼叫帶有 `max_cost`，扣費絕不超過它。
+通常低於報價，模型用量超過預估時則會高於報價——無論這次呼叫是否帶有 `max_cost_estimate`。
 
-## 費用上限
+## 預估上限
 
-每個計費呼叫都接受 `max_cost`，也就是這次呼叫最多可以扣多少美元（字串，最多四位小數）。預估高於它的
-請求會在任何工作開始之前引發 `MaxCostExceededError`（402）；串流會在下一段輸出將超過它時停止
-（finish reason 為 `length`）；扣費絕不超過它。由 Agent 或批次作業發出的每個呼叫都應設定它。
+每個計費呼叫都接受 `max_cost_estimate`，也就是這次呼叫的預估上限，單位為美元（字串，最多四位小數）。預估高於它的
+請求會在任何工作開始之前引發 `MaxCostEstimateExceededError`（402）；未帶 `max_tokens` 的聊天，其輸出長度限制會調低到它負擔得起的範圍（可能以 finish reason `length` 結束）。
+它只檢查預估：扣費依實際用量計算，可能高於它。由 Agent 或批次作業發出的每個呼叫都應設定它。
 
 ```python
 try:
-    task = client.tasks.run(model="seedance-2-5", input={"prompt": prompt, "duration": 10}, max_cost="3.0000")
-except vber.MaxCostExceededError as e:
+    task = client.tasks.run(model="seedance-2-5", input={"prompt": prompt, "duration": 10}, max_cost_estimate="3.0000")
+except vber.MaxCostEstimateExceededError as e:
     print(e.message)  # nothing ran, nothing was charged
 ```
 
-帶有 `max_cost` 的 `quote()` 會回傳設了上限之請求的報價（`quote.max_cost`）；預估高於上限時則引發同一個例外。
+帶有 `max_cost_estimate` 的 `quote()` 會回傳帶著這個預估上限送出之請求的報價（`quote.max_cost_estimate`）；預估高於它時則引發同一個例外。
 
 ## 影片與其他長時間任務
 
@@ -377,6 +377,9 @@ detail = client.models.retrieve("seedance-2-5")   # input_schema, output_schema,
 是它停止服務的時間：屆時模型會從清單移除，呼叫它在 90 天內會得到 `model_retired`，之後則是 `model_not_found`。`replacement` 是建議改用的模型 ID，
 有指定時才會出現。
 
+`status` 為 `"preview"` 的模型是你的帳戶可在上架前呼叫的模型：它不會出現在列表中，只有詳情會是這個狀態，
+參數與價格仍可能調整。對不能呼叫它的帳戶而言，這個名稱不存在（`model_not_found`）。
+
 ## 相容介面
 
 也提供 OpenAI Videos、Anthropic Messages 與 OpenAI Responses，方便沿用既有的程式碼：
@@ -404,7 +407,7 @@ response.output_text
 | `BadRequestError` | 400 | `invalid_parameter`、`missing_parameter`、`unsupported_parameter`、`invalid_json` |
 | `AuthenticationError` | 401 | `invalid_api_key`、`revoked_api_key` |
 | `BillingError` | 402 | `insufficient_balance`、`spend_limit_exceeded`、`account_restricted` |
-| `MaxCostExceededError` | 402 | `max_cost_exceeded` |
+| `MaxCostEstimateExceededError` | 402 | `max_cost_estimate_exceeded` |
 | `PermissionDeniedError` | 403 | `account_suspended`、`ip_not_allowed`、`scope_not_allowed` |
 | `NotFoundError` | 404 | `model_not_found`、`resource_not_found` |
 | `ModelRetiredError` | 404 | `model_retired` |
@@ -420,7 +423,7 @@ response.output_text
 | `ServiceUnavailableError` | 503 | `service_unavailable` |
 | `GatewayTimeoutError` | 504 | `timeout` |
 
-`MaxCostExceededError` 繼承 `BillingError`，422 類別繼承 `UnprocessableEntityError`，5xx 類別繼承
+`MaxCostEstimateExceededError` 繼承 `BillingError`，422 類別繼承 `UnprocessableEntityError`，5xx 類別繼承
 `ServerError`。用戶端這一側的失敗是 `APIConnectionError` 及其子類別 `APITimeoutError`、
 `WaitTimeoutError`、`TaskFailedError` 與 `FileRejectedError`（上傳的檔案未通過驗證）；以上全部都繼承
 `VberError`。

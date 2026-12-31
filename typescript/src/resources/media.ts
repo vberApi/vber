@@ -78,11 +78,11 @@ export interface TranscriptionCreateParams {
   temperature?: number;
   user?: string;
   /**
-   * Maximum charge in USD (4-decimal string, e.g. `"0.5000"`). A request whose conservative
-   * estimate is above it is refused with `MaxCostExceededError` before any work; the charge never
-   * exceeds it.
+   * Limit on the cost estimate in USD (4-decimal string, e.g. `"0.5000"`). A request whose conservative
+   * estimate is above it is refused with `MaxCostEstimateExceededError` before any work. It checks the
+   * estimate only: the charge follows actual usage and can be above it.
    */
-  max_cost?: Money;
+  max_cost_estimate?: Money;
   /** Further model parameters from the model `input_schema`. */
   [extra: string]: unknown;
 }

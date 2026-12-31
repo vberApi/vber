@@ -14,7 +14,7 @@ task needs it.
 `~/.claude/skills/` (every project) or `.claude/skills/` (one project). Other agents: see their
 documentation for where skills live.
 
-Every skill makes the same money habits non-negotiable: quote before paying, say the amount, cap
-each paid call with `max_cost`, stop at an approval, never split a request to stay under a limit,
+Every skill makes the same money habits non-negotiable: quote before paying, say the amount, send
+the agreed estimate as `max_cost_estimate` on each paid call, stop at an approval, never split a request to stay under a limit,
 retry only with the same idempotency key, and leave account changes to the human. The MCP server
 and the approval flow: https://www.vber.ai/developers/agents.

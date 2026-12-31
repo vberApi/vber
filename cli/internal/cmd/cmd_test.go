@@ -451,7 +451,7 @@ func TestTasksCommands(t *testing.T) {
 	// A finished task reads its charge against the estimate it was quoted.
 	d := h.run("tasks", "get", "task_01JF8ZQ3K6T9W2X4Y5Q7R8S0VD")
 	if d.code != 0 || !strings.Contains(d.stdout, "$0.6000") || !strings.Contains(d.stdout, "estimate") ||
-		strings.Contains(d.stdout, "max cost") {
+		strings.Contains(d.stdout, "estimate limit") {
 		t.Fatalf("get:\n%s", d.stdout)
 	}
 	nf := h.run("tasks", "get", "bogus")
@@ -903,6 +903,26 @@ func TestRunAudio(t *testing.T) {
 	}
 	if h.api.last("POST", "/v1/files") != nil {
 		t.Fatal("transcriptions send the bytes in the request, not through /v1/files")
+	}
+}
+
+// A model in preview says so in its detail, and its status passes through --json unchanged.
+func TestPreviewModel(t *testing.T) {
+	h := newHarness(t).loggedIn()
+	h.api.previewing = true
+
+	g := h.run("models", "get", "clip-1")
+	for _, want := range []string{"preview", "Preview", "not on sale yet"} {
+		if g.code != 0 || !strings.Contains(g.stdout, want) {
+			t.Errorf("detail misses %q: %d\n%s", want, g.code, g.stdout)
+		}
+	}
+	if j := h.run("models", "get", "clip-1", "--json"); mustJSON(t, j.stdout)["status"] != "preview" {
+		t.Fatalf("json passes the status through: %s", j.stdout)
+	}
+	h.api.previewing = false
+	if g := h.run("models", "get", "clip-1"); strings.Contains(g.stdout, "Preview") {
+		t.Fatalf("a model on sale is shown as a preview:\n%s", g.stdout)
 	}
 }
 

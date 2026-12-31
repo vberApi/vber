@@ -13,7 +13,7 @@ use Vber\Stream;
 final class Messages extends Resource
 {
     /**
-     * @param array<string, mixed> $params model, max_tokens, messages, system, tools, max_cost, …
+     * @param array<string, mixed> $params model, max_tokens, messages, system, tools, max_cost_estimate, …
      * @param array<string, mixed> $options
      */
     public function create(array $params, array $options = []): Message

@@ -53,7 +53,7 @@ func TestRecordedErrors(t *testing.T) {
 		{"error_400_library_full", vber.ErrBadRequest, 400, "invalid_parameter"},
 		{"error_400_library_not_open", vber.ErrBadRequest, 400, "invalid_parameter"},
 		{"error_400_library_not_eligible", vber.ErrBadRequest, 400, "invalid_parameter"},
-		{"error_402_max_cost", vber.ErrMaxCostExceeded, 402, "max_cost_exceeded"},
+		{"error_402_max_cost_estimate", vber.ErrMaxCostEstimateExceeded, 402, "max_cost_estimate_exceeded"},
 		{"error_429", vber.ErrRateLimit, 429, "concurrency_limit_exceeded"},
 		{"error_429_queue_full", vber.ErrQueueFull, 429, "queue_full"},
 		{"error_409_not_cancellable", vber.ErrTaskNotCancellable, 409, "task_not_cancellable"},
@@ -109,7 +109,7 @@ func TestEveryCatalogueCodeMaps(t *testing.T) {
 	byStatus := map[int]error{400: vber.ErrBadRequest, 401: vber.ErrAuthentication, 402: vber.ErrBilling, 403: vber.ErrPermissionDenied,
 		404: vber.ErrNotFound, 409: vber.ErrConflict, 422: vber.ErrUnprocessable, 429: vber.ErrRateLimit, 500: vber.ErrInternal,
 		502: vber.ErrGenerationFailed, 503: vber.ErrServiceUnavailable, 504: vber.ErrGatewayTimeout}
-	special := map[string]error{"max_cost_exceeded": vber.ErrMaxCostExceeded, "idempotency_key_reused": vber.ErrIdempotencyKeyReused, "content_rejected": vber.ErrContentRejected, "input_unprocessable": vber.ErrInputUnprocessable,
+	special := map[string]error{"max_cost_estimate_exceeded": vber.ErrMaxCostEstimateExceeded, "idempotency_key_reused": vber.ErrIdempotencyKeyReused, "content_rejected": vber.ErrContentRejected, "input_unprocessable": vber.ErrInputUnprocessable,
 		"task_not_cancellable": vber.ErrTaskNotCancellable, "queue_full": vber.ErrQueueFull, "model_retired": vber.ErrModelRetired}
 	n := 0
 	for _, row := range loadSpec(t).Catalog {
@@ -188,10 +188,10 @@ func TestModelsCoverSchemas(t *testing.T) {
 	}
 }
 
-// TestEveryBillableRequestTakesMaxCost maps every request schema of the contract that takes
-// max_cost to the params type the SDK sends it with: a new billable operation fails here until its
-// params carry MaxCost.
-func TestEveryBillableRequestTakesMaxCost(t *testing.T) {
+// TestEveryBillableRequestTakesMaxCostEstimate maps every request schema of the contract that takes
+// max_cost_estimate to the params type the SDK sends it with: a new billable operation fails here until its
+// params carry MaxCostEstimate.
+func TestEveryBillableRequestTakesMaxCostEstimate(t *testing.T) {
 	params := map[string]any{
 		"ChatCompletionRequest": vber.ChatCompletionParams{}, "EmbeddingsRequest": vber.EmbeddingParams{},
 		"ImageGenerationRequest": vber.ImageGenerateParams{}, "ImageEditRequest": vber.ImageEditParams{},
@@ -203,21 +203,21 @@ func TestEveryBillableRequestTakesMaxCost(t *testing.T) {
 		"VideoGenerationRequest": vber.TaskCreateParams{},
 	}
 	for name, schema := range loadSpec(t).Schemas {
-		if _, ok := schema.Properties["max_cost"]; !ok || !strings.HasSuffix(name, "Request") {
+		if _, ok := schema.Properties["max_cost_estimate"]; !ok || !strings.HasSuffix(name, "Request") {
 			continue
 		}
 		p, ok := params[name]
 		if !ok {
-			t.Errorf("request schema %s takes max_cost: map it to its params type", name)
+			t.Errorf("request schema %s takes max_cost_estimate: map it to its params type", name)
 			continue
 		}
-		f, ok := reflect.TypeOf(p).FieldByName("MaxCost")
+		f, ok := reflect.TypeOf(p).FieldByName("MaxCostEstimate")
 		if !ok || f.Type.Kind() != reflect.String {
-			t.Errorf("%T lacks MaxCost (%s)", p, name)
+			t.Errorf("%T lacks MaxCostEstimate (%s)", p, name)
 		}
 		delete(params, name)
 	}
 	for name := range params {
-		t.Errorf("%s no longer takes max_cost", name)
+		t.Errorf("%s no longer takes max_cost_estimate", name)
 	}
 }

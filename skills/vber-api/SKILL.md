@@ -1,6 +1,6 @@
 ---
 name: vber-api
-description: Write or run code that calls the vber.ai REST API (https://api.vber.ai/v1, OpenAI-compatible chat, images, audio, unified tasks for video and 3D) correctly and safely — authentication, money format, dry_run quotes, max_cost caps, idempotency, task polling and webhooks, error handling. Use when writing integrations, scripts or SDK code against vber.ai.
+description: Write or run code that calls the vber.ai REST API (https://api.vber.ai/v1, OpenAI-compatible chat, images, audio, unified tasks for video and 3D) correctly and safely — authentication, money format, dry_run quotes, max_cost_estimate limits on the estimate, idempotency, task polling and webhooks, error handling. Use when writing integrations, scripts or SDK code against vber.ai.
 ---
 
 # vber.ai REST API
@@ -30,23 +30,26 @@ Reference: `/llms-full.txt` on the vber.ai site (the whole API in plain text) an
   the `cost` of your own calls for a run's total.
 - **Models**: `GET /v1/models` (filter `modality`: `text`, `image`, `video`, `audio`, `3d`, `embedding`; `task_type`) and `GET /v1/models/{id}` (input
   JSON Schema, prices). Send only parameters the schema lists: in a task's `input` and in MCP tool calls any other member is refused with `unsupported_parameter` (`param` names it).
-  A model with `status: "deprecated"` still works; `retires_at` (Unix seconds, when set) is when it stops and calls fail with `model_retired` (for 90 days, then `model_not_found`), and `replacement` (when set) is the model ID to move to.
+  A model with `status: "deprecated"` still works; `retires_at` (Unix seconds, when set) is when it stops and calls fail with `model_retired` (for 90 days, then `model_not_found`), and `replacement` (when set) is the model ID to move to. `status: "preview"` (only on `GET /v1/models/{id}`, never in the list): the account may call the model before it is on sale; its parameters and prices may still change, so read the schema again before each run.
 - **Async models** (video, 3D and long jobs) use `POST /v1/tasks` with `{"model", "input"}`; the model's
   `endpoint` field says which path to call.
 
 ## Spend safely
 
 1. Quote before paying: add `"dry_run": true` to the same request body. The answer is
-   `{"object": "quote", "cost_estimate", "charge_basis": "actual_usage", "max_cost"}`; nothing runs,
+   `{"object": "quote", "cost_estimate", "charge_basis": "actual_usage", "max_cost_estimate"}`; nothing runs,
    nothing is charged. `cost_estimate` is a conservative estimate, not a cap: the final charge is the
    price of what the model actually used (tokens, images, output seconds …), usually lower, and can be
-   higher (a model that used more than estimated) unless the call carries `max_cost` (step 3).
+   higher (a model that used more than estimated), whether or not the call carries `max_cost_estimate`
+   (step 3).
 2. Show or check the amount before the real call (a budget check in code, or the user's confirmation).
-3. **Cap every paid call with `max_cost`** (USD, at most 4 decimals, e.g. `"max_cost": "0.5000"`; the
-   header `X-Max-Cost` does the same for OpenAI- or Anthropic-compatible clients, and both must agree
-   when both are sent). A request whose estimate is above it is refused with `402 max_cost_exceeded`
-   before anything runs; a stream ends with finish reason `length` where the next output would pass
-   it; the charge never exceeds it. Set it to what you or the user agreed to spend on that call.
+3. **Send `max_cost_estimate` on every paid call** (USD, at most 4 decimals, e.g. `"max_cost_estimate": "0.5000"`; the
+   header `X-Max-Cost-Estimate` does the same for OpenAI- or Anthropic-compatible clients, and both must agree
+   when both are sent). A request whose estimate is above it is refused with `402 max_cost_estimate_exceeded`
+   before anything runs; a chat sent without `max_tokens` has its output limit lowered to what it
+   affords (it may end with finish reason `length`). It is a limit on the estimate, not on the
+   charge: the charge follows actual usage and can be above it. Set it to the estimate you or the user
+   agreed to for that call, so the call is refused if its estimate has risen above that.
 4. Send `Idempotency-Key: <uuid>` on every paid request and reuse it on retries: the same key and body
    returns the first result instead of charging again (24 hours). A different body with a used key is
    `422 idempotency_key_reused`; a first request still running is `409 request_in_progress`.
@@ -168,7 +171,7 @@ curl https://api.vber.ai/v1/files -H "Authorization: Bearer $VBER_API_KEY" -H "C
 |---:|---|---|---|
 | 400 | `invalid_request_error` | `invalid_parameter`, `missing_parameter`, `unsupported_parameter`, `invalid_json` | Fix the request against the model's input schema (`param` names the field); do not resend it unchanged. |
 | 401 | `authentication_error` | `invalid_api_key`, `revoked_api_key` | Stop: the key is wrong or revoked. Ask the user for a valid key. |
-| 402 | `billing_error` | `insufficient_balance`, `spend_limit_exceeded`, `max_cost_exceeded`, `account_restricted` | Money: stop and tell the user (top up, raise the key's limit, settle the account). `max_cost_exceeded`: nothing ran; the request's estimate is above its `max_cost` — make it smaller or ask before raising the cap. |
+| 402 | `billing_error` | `insufficient_balance`, `spend_limit_exceeded`, `max_cost_estimate_exceeded`, `account_restricted` | Money: stop and tell the user (top up, raise the key's limit, settle the account). `max_cost_estimate_exceeded`: nothing ran; the request's estimate is above its `max_cost_estimate` — make it smaller or ask before raising the limit. |
 | 403 | `permission_error` | `account_suspended`, `ip_not_allowed`, `scope_not_allowed` | Stop and tell the user; the account or key settings must change. |
 | 404 | `not_found_error` | `model_not_found`, `model_retired`, `resource_not_found` | Check the id (`GET /v1/models` lists the current names). `model_retired`: the model was retired in the last 90 days (`details.retired_at`, Unix seconds); do not retry. Tell the user, then switch to `details.replacement` if they agree — read its input schema and price with `GET /v1/models/{id}` first, both can differ. When it is `null`, ask which model to use. |
 | 409 | `conflict_error` | `request_in_progress` | The first request with this key is still running: wait, then retry with the same key. |
@@ -187,6 +190,6 @@ curl https://api.vber.ai/v1/files -H "Authorization: Bearer $VBER_API_KEY" -H "C
 
 - Put a key in code, a URL, a log line or a front-end bundle.
 - Use an agent key (`/v1` refuses it; it is for the MCP server).
-- Loop paid calls without a budget (a `max_cost` on each call and a total you track), or treat a quote
-  as a charge or a cap (`cost_estimate` is an estimate; the charge is `cost`, and only `max_cost`
-  bounds it).
+- Loop paid calls without a budget (a `max_cost_estimate` on each call and a total you track), or treat a quote
+  as what will be charged (`cost_estimate` is an estimate; the charge is `cost`, follows actual usage,
+  and can be above both the estimate and `max_cost_estimate`).

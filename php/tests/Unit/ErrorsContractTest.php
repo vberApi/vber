@@ -25,7 +25,7 @@ final class ErrorsContractTest extends TestCase
             ['error_400_library_full', Exception\BadRequestException::class, 400, 'invalid_request_error', 'invalid_parameter'],
             ['error_400_library_not_open', Exception\BadRequestException::class, 400, 'invalid_request_error', 'invalid_parameter'],
             ['error_400_library_not_eligible', Exception\BadRequestException::class, 400, 'invalid_request_error', 'invalid_parameter'],
-            ['error_402_max_cost', Exception\MaxCostExceededException::class, 402, 'billing_error', 'max_cost_exceeded'],
+            ['error_402_max_cost_estimate', Exception\MaxCostEstimateExceededException::class, 402, 'billing_error', 'max_cost_estimate_exceeded'],
             ['error_429', Exception\RateLimitException::class, 429, 'rate_limit_error', 'concurrency_limit_exceeded'],
             ['error_429_queue_full', Exception\QueueFullException::class, 429, 'rate_limit_error', 'queue_full'],
             ['error_409_not_cancellable', Exception\TaskNotCancellableException::class, 409, 'conflict_error', 'task_not_cancellable'],
@@ -62,7 +62,7 @@ final class ErrorsContractTest extends TestCase
             503 => Exception\ServiceUnavailableException::class, 504 => Exception\GatewayTimeoutException::class,
         ];
         $special = [
-            'max_cost_exceeded' => Exception\MaxCostExceededException::class,
+            'max_cost_estimate_exceeded' => Exception\MaxCostEstimateExceededException::class,
             'idempotency_key_reused' => Exception\IdempotencyKeyReusedException::class,
             'content_rejected' => Exception\ContentRejectedException::class,
             'input_unprocessable' => Exception\InputUnprocessableException::class,

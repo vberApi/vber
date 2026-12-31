@@ -10,7 +10,7 @@ use Vber\Object\Quote;
 final class Embeddings extends Resource
 {
     /**
-     * @param array<string, mixed> $params model, input, encoding_format, dimensions, user, max_cost
+     * @param array<string, mixed> $params model, input, encoding_format, dimensions, user, max_cost_estimate
      * @param array<string, mixed> $options
      */
     public function create(array $params, array $options = []): EmbeddingsResponse

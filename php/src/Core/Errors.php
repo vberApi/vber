@@ -23,7 +23,7 @@ final class Errors
         'revoked_api_key' => Exception\AuthenticationException::class,
         'insufficient_balance' => Exception\BillingException::class,
         'spend_limit_exceeded' => Exception\BillingException::class,
-        'max_cost_exceeded' => Exception\MaxCostExceededException::class,
+        'max_cost_estimate_exceeded' => Exception\MaxCostEstimateExceededException::class,
         'account_restricted' => Exception\BillingException::class,
         'account_suspended' => Exception\PermissionDeniedException::class,
         'ip_not_allowed' => Exception\PermissionDeniedException::class,

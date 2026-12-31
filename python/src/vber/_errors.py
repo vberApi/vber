@@ -24,7 +24,7 @@ __all__ = [
     "TaskNotCancellableError",
     "UnprocessableEntityError",
     "IdempotencyKeyReusedError",
-    "MaxCostExceededError",
+    "MaxCostEstimateExceededError",
     "ContentRejectedError",
     "InputUnprocessableError",
     "RateLimitError",
@@ -129,13 +129,13 @@ class AuthenticationError(APIError):
 
 
 class BillingError(APIError):
-    """402 ``billing_error``: insufficient balance, spend limit reached, max cost exceeded, account restricted."""
+    """402 ``billing_error``: insufficient balance, spend limit reached, estimate above max_cost_estimate, account restricted."""
 
 
-class MaxCostExceededError(BillingError):
-    """402 ``max_cost_exceeded``: the request's conservative estimate is above its ``max_cost``.
+class MaxCostEstimateExceededError(BillingError):
+    """402 ``max_cost_estimate_exceeded``: the request's conservative estimate is above its ``max_cost_estimate``.
 
-    Nothing ran and nothing was charged; raise ``max_cost`` or make the request smaller.
+    Nothing ran and nothing was charged; raise ``max_cost_estimate`` or make the request smaller.
     """
 
 
@@ -301,7 +301,7 @@ _BY_CODE: Dict[str, Type[APIError]] = {
     "revoked_api_key": AuthenticationError,
     "insufficient_balance": BillingError,
     "spend_limit_exceeded": BillingError,
-    "max_cost_exceeded": MaxCostExceededError,
+    "max_cost_estimate_exceeded": MaxCostEstimateExceededError,
     "account_restricted": BillingError,
     "account_suspended": PermissionDeniedError,
     "ip_not_allowed": PermissionDeniedError,

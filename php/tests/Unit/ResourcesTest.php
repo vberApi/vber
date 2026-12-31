@@ -101,16 +101,16 @@ final class ResourcesTest extends TestCase
         }
     }
 
-    public function testQuoteStatesChargeBasisAndMaxCost(): void
+    public function testQuoteStatesChargeBasisAndMaxCostEstimate(): void
     {
         [$c, $m] = Support::client(fn (RequestInterface $r) => Support::respond(Support::fixture($r->getUri()->getPath() === '/v1/tasks' ? 'task_quote' : 'chat_quote')));
-        $q = $c->tasks->quote(['model' => 'v', 'input' => ['prompt' => 'x'], 'max_cost' => '5.0000']);
-        $this->assertSame(['5.0000', true], [$m->json(0)['max_cost'], $m->json(0)['dry_run']]);
-        $this->assertSame(['actual_usage', '5.0000'], [$q->charge_basis, $q->max_cost]);
-        $this->assertNull($c->chat->completions->quote(['model' => 'dev-chat', 'messages' => self::MSGS])->max_cost);
+        $q = $c->tasks->quote(['model' => 'v', 'input' => ['prompt' => 'x'], 'max_cost_estimate' => '5.0000']);
+        $this->assertSame(['5.0000', true], [$m->json(0)['max_cost_estimate'], $m->json(0)['dry_run']]);
+        $this->assertSame(['actual_usage', '5.0000'], [$q->charge_basis, $q->max_cost_estimate]);
+        $this->assertNull($c->chat->completions->quote(['model' => 'dev-chat', 'messages' => self::MSGS])->max_cost_estimate);
     }
 
-    public function testMaxCostReachesEveryBillableCall(): void
+    public function testMaxCostEstimateReachesEveryBillableCall(): void
     {
         [$c, $m] = Support::client(function (RequestInterface $r) {
             $stream = $r->getHeaderLine('Accept') === 'text/event-stream';
@@ -126,7 +126,7 @@ final class ResourcesTest extends TestCase
                 default => 'image_generation',
             }));
         });
-        $cap = ['max_cost' => '0.5000'];
+        $cap = ['max_cost_estimate' => '0.5000'];
         $c->chat->completions->create(['model' => 'm', 'messages' => self::MSGS] + $cap);
         $c->chat->completions->stream(['model' => 'm', 'messages' => self::MSGS] + $cap)->finalCompletion();
         $c->embeddings->create(['model' => 'e', 'input' => 'x'] + $cap);
@@ -143,22 +143,22 @@ final class ResourcesTest extends TestCase
         $this->assertCount(13, $m->calls);
         foreach ($m->calls as $i => $r) {
             if (str_starts_with($r->getHeaderLine('Content-Type'), 'multipart/form-data')) {
-                $this->assertStringContainsString("name=\"max_cost\"\r\n\r\n0.5000\r\n", $m->bodies[$i], $r->getUri()->getPath());
+                $this->assertStringContainsString("name=\"max_cost_estimate\"\r\n\r\n0.5000\r\n", $m->bodies[$i], $r->getUri()->getPath());
             } else {
-                $this->assertSame('0.5000', $m->json($i)['max_cost'], $r->getUri()->getPath());
+                $this->assertSame('0.5000', $m->json($i)['max_cost_estimate'], $r->getUri()->getPath());
             }
         }
     }
 
-    public function testMaxCostExceededIsTypedAndNotRetried(): void
+    public function testMaxCostEstimateExceededIsTypedAndNotRetried(): void
     {
-        [$c, $m] = Support::client(fn () => Support::respond(Support::fixture('error_402_max_cost')), ['max_retries' => 2]);
+        [$c, $m] = Support::client(fn () => Support::respond(Support::fixture('error_402_max_cost_estimate')), ['max_retries' => 2]);
         try {
-            $c->images->generate(['model' => 'i', 'prompt' => 'x', 'max_cost' => '0.0001']);
+            $c->images->generate(['model' => 'i', 'prompt' => 'x', 'max_cost_estimate' => '0.0001']);
             $this->fail('no exception');
-        } catch (Exception\MaxCostExceededException $e) {
+        } catch (Exception\MaxCostEstimateExceededException $e) {
             $this->assertInstanceOf(Exception\BillingException::class, $e);
-            $this->assertSame([402, 'max_cost_exceeded', 'max_cost'], [$e->status, $e->errorCode, $e->param]);
+            $this->assertSame([402, 'max_cost_estimate_exceeded', 'max_cost_estimate'], [$e->status, $e->errorCode, $e->param]);
         }
         $this->assertCount(1, $m->calls);
     }
@@ -289,12 +289,12 @@ final class ResourcesTest extends TestCase
         $this->assertSame('succeeded', $t->status);
         $this->assertCount(3, $m->calls);
         $this->assertCount(2, $sleeps);
-        // The quote stays beside the charge once the task is terminal; no max_cost was set.
+        // The quote stays beside the charge once the task is terminal; no max_cost_estimate was set.
         // It is an estimate, not a cap, so the charge may differ from it.
         $this->assertNotNull($t->cost);
         $this->assertNotNull($t->cost_estimate);
-        $this->assertNull($t->max_cost);
-        $this->assertSame('0.5000', Task::from(['max_cost' => '0.5000'] + $done)->max_cost);
+        $this->assertNull($t->max_cost_estimate);
+        $this->assertSame('0.5000', Task::from(['max_cost_estimate' => '0.5000'] + $done)->max_cost_estimate);
 
         $failed = ['status' => 'failed', 'output' => null, 'cost' => '0.0000', 'error' => ['type' => 'api_error', 'code' => 'generation_failed', 'message' => 'Generation failed.']] + $done;
         [$c, $m] = Support::client(fn () => Support::json(200, $failed));

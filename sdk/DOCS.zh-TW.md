@@ -3,7 +3,7 @@ title: Go SDK
 description: 官方 Go 用戶端：只用標準函式庫、支援 context、以迭代器處理分頁。
 sdk: go
 package: go.vber.ai/sdk
-version: 0.3.2
+version: 0.4.0
 install: go get go.vber.ai/sdk
 order: 3
 ---
@@ -126,23 +126,24 @@ fmt.Println(q.ChargeBasis)  // "actual_usage": the charge is the price of what t
 
 `Chat.Completions`、`Embeddings`、`Images`、`Audio.Speech`、`Tasks`、`Videos`、`Messages` 與
 `Responses` 都提供這個方法。報價並非上限：最終扣費依實際用量（token、圖片、輸出秒數……）計算，
-通常低於報價，只有在模型用量超過預估時才會高於報價——除非這次呼叫帶有 `max_cost`，扣費絕不超過它。
+通常低於報價，模型用量超過預估時則會高於報價——無論這次呼叫是否帶有 `max_cost_estimate`。
 
-## 費用上限
+## 預估上限
 
-每個計費的 params struct 都有 `MaxCost`，也就是這次呼叫最多可以扣多少美元（字串，最多四位小數；
-空字串代表不設上限）。預估高於它的請求會在任何工作開始之前以 `ErrMaxCostExceeded`（402，同時符合
-`ErrBilling`）失敗；串流會在下一段輸出將超過它時停止（finish reason 為 `length`）；扣費絕不超過它。
+每個計費的 params struct 都有 `MaxCostEstimate`，也就是這次呼叫的預估上限，單位為美元（字串，最多四位小數；
+空字串代表不設上限）。預估高於它的請求會在任何工作開始之前以 `ErrMaxCostEstimateExceeded`（402，同時符合
+`ErrBilling`）失敗；未帶 `max_tokens` 的聊天，其輸出長度限制會調低到它負擔得起的範圍（可能以 finish reason `length` 結束）。
+它只檢查預估：扣費依實際用量計算，可能高於它。
 由 Agent 或批次作業發出的每個呼叫都應設定它。
 
 ```go
-task, err := client.Tasks.Run(ctx, vber.TaskCreateParams{Model: "seedance-2-5", Input: input, MaxCost: "1.5000"}, vber.WaitOptions{})
-if errors.Is(err, vber.ErrMaxCostExceeded) {
+task, err := client.Tasks.Run(ctx, vber.TaskCreateParams{Model: "seedance-2-5", Input: input, MaxCostEstimate: "1.5000"}, vber.WaitOptions{})
+if errors.Is(err, vber.ErrMaxCostEstimateExceeded) {
 	// nothing ran, nothing was charged
 }
 ```
 
-帶有 `MaxCost` 的 `Quote` 會回傳設了上限之請求的報價（`q.MaxCost`）；預估高於上限時則回傳同一個錯誤。
+帶有 `MaxCostEstimate` 的 `Quote` 會回傳帶著這個預估上限送出之請求的報價（`q.MaxCostEstimate`）；預估高於它時則回傳同一個錯誤。
 
 ## 影片與其他長時間任務
 
@@ -405,6 +406,9 @@ detail, err := client.Models.Get(ctx, "seedance-2-5", "") // InputSchema, Output
 是它停止服務的時間：屆時模型會從清單移除，呼叫它在 90 天內會得到 `model_retired`，之後則是 `model_not_found`。`Replacement` 是建議改用的模型 ID，
 有指定時才會出現。
 
+`Status` 為 `"preview"` 的模型是你的帳戶可在上架前呼叫的模型：它不會出現在列表中，只有詳情會是這個狀態，
+參數與價格仍可能調整。對不能呼叫它的帳戶而言，這個名稱不存在（`model_not_found`）。
+
 ## 相容介面
 
 也提供 OpenAI Videos、Anthropic Messages 與 OpenAI Responses，方便沿用既有的程式碼：
@@ -430,7 +434,7 @@ API 錯誤是 `*vber.APIError`（`Status`、`Type`、`Code`、`Message`、`Param
 | `ErrBadRequest` | 400 | `invalid_parameter`、`missing_parameter`、`unsupported_parameter`、`invalid_json` |
 | `ErrAuthentication` | 401 | `invalid_api_key`、`revoked_api_key` |
 | `ErrBilling` | 402 | `insufficient_balance`、`spend_limit_exceeded`、`account_restricted` |
-| `ErrMaxCostExceeded` | 402 | `max_cost_exceeded` |
+| `ErrMaxCostEstimateExceeded` | 402 | `max_cost_estimate_exceeded` |
 | `ErrPermissionDenied` | 403 | `account_suspended`、`ip_not_allowed`、`scope_not_allowed` |
 | `ErrNotFound` | 404 | `model_not_found`、`resource_not_found` |
 | `ErrModelRetired` | 404 | `model_retired` |
@@ -448,7 +452,7 @@ API 錯誤是 `*vber.APIError`（`Status`、`Type`、`Code`、`Message`、`Param
 
 部分類別同時符合較廣的類別：
 
-- `ErrMaxCostExceeded` 符合 `ErrBilling`。
+- `ErrMaxCostEstimateExceeded` 符合 `ErrBilling`。
 - `ErrTaskNotCancellable` 符合 `ErrConflict`，`ErrQueueFull` 符合 `ErrRateLimit`。
 - 三個 422 類別（`ErrIdempotencyKeyReused`、`ErrContentRejected`、`ErrInputUnprocessable`）
   符合 `ErrUnprocessable`。

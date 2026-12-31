@@ -452,7 +452,7 @@ export type paths = {
         put?: never;
         /**
          * Create a video generation task
-         * @description Alias of `POST /v1/tasks` for video models that also accepts a flat body: without an `input` object, every member other than `model`, `webhook_url`, `metadata`, `user`, `max_cost` and `dry_run` is the model input, and one the model's `input_schema` does not list is refused with `400 unsupported_parameter`. `stream` and `stream_options` are accepted and ignored (a task is never streamed). Returns the `Task`, readable here, on `GET /v1/videos/tasks/{id}` and on `GET /v1/tasks/{id}`.
+         * @description Alias of `POST /v1/tasks` for video models that also accepts a flat body: without an `input` object, every member other than `model`, `webhook_url`, `metadata`, `user`, `max_cost_estimate` and `dry_run` is the model input, and one the model's `input_schema` does not list is refused with `400 unsupported_parameter`. `stream` and `stream_options` are accepted and ignored (a task is never streamed). Returns the `Task`, readable here, on `GET /v1/videos/tasks/{id}` and on `GET /v1/tasks/{id}`.
          */
         post: operations["createVideoGeneration"];
         delete?: never;
@@ -760,10 +760,10 @@ export type components = {
             /** @description Alias of `max_tokens`; takes precedence when both are sent. */
             max_completion_tokens?: number;
             /**
-             * @description Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.
+             * @description Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.
              * @example 0.5000
              */
-            max_cost?: string;
+            max_cost_estimate?: string;
             /** @description Maximum output tokens. When omitted the gateway injects the smallest of the model output limit, the platform default and what the available balance can afford; the authorization is sized on that cap. */
             max_tokens?: number;
             messages: components["schemas"]["ChatMessage"][];
@@ -997,10 +997,10 @@ export type components = {
             /** @description Text or list of texts to embed. */
             input: string | string[];
             /**
-             * @description Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.
+             * @description Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.
              * @example 0.5000
              */
-            max_cost?: string;
+            max_cost_estimate?: string;
             /**
              * @description Model ID as listed by `GET /v1/models`.
              * @example <embedding-model-id>
@@ -1091,7 +1091,7 @@ export type components = {
          * @description Fixed error code vocabulary.
          * @enum {string}
          */
-        ErrorCode: "invalid_parameter" | "missing_parameter" | "unsupported_parameter" | "invalid_json" | "invalid_api_key" | "revoked_api_key" | "insufficient_balance" | "spend_limit_exceeded" | "max_cost_exceeded" | "account_restricted" | "account_suspended" | "ip_not_allowed" | "scope_not_allowed" | "model_not_found" | "model_retired" | "resource_not_found" | "request_in_progress" | "task_not_cancellable" | "idempotency_key_reused" | "content_rejected" | "input_unprocessable" | "concurrency_limit_exceeded" | "rate_limit_exceeded" | "rejection_rate_exceeded" | "queue_full" | "queue_timeout" | "internal_error" | "generation_failed" | "service_unavailable" | "timeout";
+        ErrorCode: "invalid_parameter" | "missing_parameter" | "unsupported_parameter" | "invalid_json" | "invalid_api_key" | "revoked_api_key" | "insufficient_balance" | "spend_limit_exceeded" | "max_cost_estimate_exceeded" | "account_restricted" | "account_suspended" | "ip_not_allowed" | "scope_not_allowed" | "model_not_found" | "model_retired" | "resource_not_found" | "request_in_progress" | "task_not_cancellable" | "idempotency_key_reused" | "content_rejected" | "input_unprocessable" | "concurrency_limit_exceeded" | "rate_limit_exceeded" | "rejection_rate_exceeded" | "queue_full" | "queue_timeout" | "internal_error" | "generation_failed" | "service_unavailable" | "timeout";
         /** @description Error envelope returned with every non-2xx response. */
         ErrorResponse: {
             error: components["schemas"]["Error"];
@@ -1273,10 +1273,10 @@ export type components = {
              */
             mask?: string;
             /**
-             * @description Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.
+             * @description Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.
              * @example 0.5000
              */
-            max_cost?: string;
+            max_cost_estimate?: string;
             /**
              * @description Model ID as listed by `GET /v1/models`.
              * @example <image-edit-model-id>
@@ -1306,10 +1306,10 @@ export type components = {
             /** @description Mask image. HTTPS URL, `data:` URI or a file URL from `POST /v1/files`. */
             mask?: string;
             /**
-             * @description Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.
+             * @description Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.
              * @example 0.5000
              */
-            max_cost?: string;
+            max_cost_estimate?: string;
             /**
              * @description Model ID as listed by `GET /v1/models`.
              * @example <image-edit-model-id>
@@ -1343,10 +1343,10 @@ export type components = {
              */
             dry_run?: boolean;
             /**
-             * @description Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.
+             * @description Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.
              * @example 0.5000
              */
-            max_cost?: string;
+            max_cost_estimate?: string;
             /**
              * @description Model ID as listed by `GET /v1/models`.
              * @example seedream-5-5
@@ -1457,10 +1457,10 @@ export type components = {
              */
             dry_run?: boolean;
             /**
-             * @description Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.
+             * @description Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.
              * @example 0.5000
              */
-            max_cost?: string;
+            max_cost_estimate?: string;
             /** @description Maximum output tokens. The authorization is sized on it. */
             max_tokens: number;
             messages: components["schemas"]["MessageParam"][];
@@ -1721,10 +1721,10 @@ export type components = {
              */
             retires_at?: number;
             /**
-             * @description `deprecated`: the model still works and is being retired; see `retires_at`.
+             * @description `deprecated`: the model still works and is being retired; see `retires_at`. `preview`: never in the list; only the detail of a model your account may call before it is on sale has it.
              * @enum {string}
              */
-            status: "active" | "deprecated";
+            status: "active" | "deprecated" | "preview";
             tags: string[];
             /**
              * @example [
@@ -1795,10 +1795,10 @@ export type components = {
              */
             retires_at?: number;
             /**
-             * @description `deprecated`: the model still works and is being retired; see `retires_at`.
+             * @description `deprecated`: the model still works and is being retired; see `retires_at`. `preview`: the model is not on sale yet and your account is one of those that may already call it; it is not in the model list, and its parameters and prices may still change.
              * @enum {string}
              */
-            status: "active" | "deprecated";
+            status: "active" | "deprecated" | "preview";
             tags: string[];
             /**
              * @example [
@@ -1903,11 +1903,11 @@ export type components = {
              * @enum {string}
              */
             charge_basis: "actual_usage";
-            /** @description The conservative estimate of this request, sized from the request; not a cap. The final charge follows the actual usage (tokens, images, output seconds … the model really produced) and is usually lower; it can be higher when the model used more than estimated, unless `max_cost` is set, which the charge never exceeds. */
+            /** @description The conservative estimate of this request, sized from the request; not a cap. The final charge follows the actual usage (tokens, images, output seconds … the model really produced) and is usually lower; it can be higher when the model used more than estimated, whether or not `max_cost_estimate` is set. */
             cost_estimate: components["schemas"]["Money"];
             currency: components["schemas"]["Currency"];
-            /** @description The `max_cost` of the request (body member or `X-Max-Cost` header); `null` when none was set. */
-            max_cost: components["schemas"]["Money"] | null;
+            /** @description The `max_cost_estimate` of the request (body member or `X-Max-Cost-Estimate` header); `null` when none was set. */
+            max_cost_estimate: components["schemas"]["Money"] | null;
             /** @enum {string} */
             object: "quote";
         };
@@ -1971,10 +1971,10 @@ export type components = {
             /** @description System instructions, placed before `input`. */
             instructions?: string;
             /**
-             * @description Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.
+             * @description Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.
              * @example 0.5000
              */
-            max_cost?: string;
+            max_cost_estimate?: string;
             /** @description Maximum output tokens. When omitted the cap is chosen as for `max_tokens` of chat completions. */
             max_output_tokens?: number;
             metadata?: components["schemas"]["Metadata"];
@@ -2203,10 +2203,10 @@ export type components = {
             /** @description Text to synthesise. */
             input: string;
             /**
-             * @description Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.
+             * @description Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.
              * @example 0.5000
              */
-            max_cost?: string;
+            max_cost_estimate?: string;
             /**
              * @description Model ID as listed by `GET /v1/models`.
              * @example <speech-model-id>
@@ -2256,8 +2256,8 @@ export type components = {
              * @example task_0193f3a1c7e87b3e9d0a5c2f4b6d8e1a
              */
             id: string;
-            /** @description The charge limit the task runs under, the `max_cost` it was created with (for an agent key, the lower amount its spend policy or approval accepted); `cost` never exceeds it. `null` when none was set. */
-            max_cost: components["schemas"]["Money"] | null;
+            /** @description The limit on the estimate the task was created under, its `max_cost_estimate` (for an agent key, the lower amount its spend policy or approval accepted). `cost` follows the actual usage and can be above it. `null` when none was set. */
+            max_cost_estimate: components["schemas"]["Money"] | null;
             metadata: components["schemas"]["Metadata"];
             /**
              * @description Model ID as listed by `GET /v1/models`.
@@ -2319,10 +2319,10 @@ export type components = {
                 [key: string]: unknown;
             };
             /**
-             * @description Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.
+             * @description Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.
              * @example 0.5000
              */
-            max_cost?: string;
+            max_cost_estimate?: string;
             metadata?: components["schemas"]["Metadata"];
             /**
              * @description Model ID as listed by `GET /v1/models`.
@@ -2394,10 +2394,10 @@ export type components = {
             /** @description ISO-639-1 language hint. */
             language?: string;
             /**
-             * @description Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.
+             * @description Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.
              * @example 0.5000
              */
-            max_cost?: string;
+            max_cost_estimate?: string;
             /**
              * @description Model ID as listed by `GET /v1/models`.
              * @example <transcription-model-id>
@@ -2528,10 +2528,10 @@ export type components = {
             /** @description Reference image: the image file (PNG, JPEG, WebP or GIF, one part, within the image upload limit), stored in your account like an upload from `POST /v1/files`; or its URL as in the JSON form. The reference object is sent as the fields `input_reference[image_url]` or `input_reference[file_id]`. Goes to the model image input. */
             input_reference?: string;
             /**
-             * @description Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.
+             * @description Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.
              * @example 0.5000
              */
-            max_cost?: string;
+            max_cost_estimate?: string;
             /** @description The `metadata` object as JSON text. */
             metadata?: string;
             /**
@@ -2570,10 +2570,10 @@ export type components = {
             /** @description Reference image: its URL (an HTTPS URL or the `url` of a file from `POST /v1/files`), or the OpenAI reference object. Goes to the model image input. */
             input_reference?: string | components["schemas"]["VideoReference"];
             /**
-             * @description Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.
+             * @description Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.
              * @example 0.5000
              */
-            max_cost?: string;
+            max_cost_estimate?: string;
             metadata?: components["schemas"]["Metadata"];
             /**
              * @description Model ID of a video model as listed by `GET /v1/models`.
@@ -2608,7 +2608,7 @@ export type components = {
             object: "video.deleted";
         };
         /**
-         * @description A `TaskCreateRequest`, or a flat body whose members other than `model`, `webhook_url`, `metadata`, `user`, `max_cost` and `dry_run` are the model input; `stream` and `stream_options` are accepted and ignored.
+         * @description A `TaskCreateRequest`, or a flat body whose members other than `model`, `webhook_url`, `metadata`, `user`, `max_cost_estimate` and `dry_run` are the model input; `stream` and `stream_options` are accepted and ignored.
          * @example {
          *       "model": "seedance-2-5",
          *       "prompt": "A red fox running through snow",
@@ -2627,10 +2627,10 @@ export type components = {
                 [key: string]: unknown;
             };
             /**
-             * @description Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.
+             * @description Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.
              * @example 0.5000
              */
-            max_cost?: string;
+            max_cost_estimate?: string;
             metadata?: components["schemas"]["Metadata"];
             /**
              * @description Model ID of a video model as listed by `GET /v1/models`.
@@ -2780,7 +2780,7 @@ export type components = {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
-        /** @description Billing error. `billing_error`: `insufficient_balance`, `spend_limit_exceeded`, `max_cost_exceeded`, `account_restricted`. */
+        /** @description Billing error. `billing_error`: `insufficient_balance`, `spend_limit_exceeded`, `max_cost_estimate_exceeded`, `account_restricted`. */
         PaymentRequired: {
             headers: {
                 "X-Request-Id": components["headers"]["X-Request-Id"];
@@ -2871,8 +2871,8 @@ export type components = {
         IdempotencyKey: string;
         /** @description Page size. */
         Limit: number;
-        /** @description Optional maximum charge for this request, in USD — the header form of the body member `max_cost` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
-        MaxCost: string;
+        /** @description Optional limit on the cost estimate of this request, in USD — the header form of the body member `max_cost_estimate` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
+        MaxCostEstimate: string;
         /** @description `wait=N`: block up to N seconds for the task to finish. At most 60: a larger N is applied as 60, and `Preference-Applied` tells the seconds applied. */
         PreferWait: string;
         /** @description Task ID. */
@@ -3061,8 +3061,8 @@ export interface operations {
             header?: {
                 /** @description Unique key (a UUID is recommended) that makes the request safe to retry for 24 hours. */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
-                /** @description Optional maximum charge for this request, in USD — the header form of the body member `max_cost` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
-                "X-Max-Cost"?: components["parameters"]["MaxCost"];
+                /** @description Optional limit on the cost estimate of this request, in USD — the header form of the body member `max_cost_estimate` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
+                "X-Max-Cost-Estimate"?: components["parameters"]["MaxCostEstimate"];
             };
             path?: never;
             cookie?: never;
@@ -3099,7 +3099,7 @@ export interface operations {
                      *       "cost_estimate": "0.0012",
                      *       "currency": "USD",
                      *       "charge_basis": "actual_usage",
-                     *       "max_cost": null
+                     *       "max_cost_estimate": null
                      *     }
                      */
                     "application/json": components["schemas"]["Quote"];
@@ -3131,8 +3131,8 @@ export interface operations {
             header?: {
                 /** @description Unique key (a UUID is recommended) that makes the request safe to retry for 24 hours. */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
-                /** @description Optional maximum charge for this request, in USD — the header form of the body member `max_cost` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
-                "X-Max-Cost"?: components["parameters"]["MaxCost"];
+                /** @description Optional limit on the cost estimate of this request, in USD — the header form of the body member `max_cost_estimate` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
+                "X-Max-Cost-Estimate"?: components["parameters"]["MaxCostEstimate"];
             };
             path?: never;
             cookie?: never;
@@ -3200,8 +3200,8 @@ export interface operations {
             header?: {
                 /** @description Unique key (a UUID is recommended) that makes the request safe to retry for 24 hours. */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
-                /** @description Optional maximum charge for this request, in USD — the header form of the body member `max_cost` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
-                "X-Max-Cost"?: components["parameters"]["MaxCost"];
+                /** @description Optional limit on the cost estimate of this request, in USD — the header form of the body member `max_cost_estimate` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
+                "X-Max-Cost-Estimate"?: components["parameters"]["MaxCostEstimate"];
             };
             path?: never;
             cookie?: never;
@@ -3289,8 +3289,8 @@ export interface operations {
             header?: {
                 /** @description Unique key (a UUID is recommended) that makes the request safe to retry for 24 hours. */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
-                /** @description Optional maximum charge for this request, in USD — the header form of the body member `max_cost` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
-                "X-Max-Cost"?: components["parameters"]["MaxCost"];
+                /** @description Optional limit on the cost estimate of this request, in USD — the header form of the body member `max_cost_estimate` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
+                "X-Max-Cost-Estimate"?: components["parameters"]["MaxCostEstimate"];
             };
             path?: never;
             cookie?: never;
@@ -3785,8 +3785,8 @@ export interface operations {
             header?: {
                 /** @description Unique key (a UUID is recommended) that makes the request safe to retry for 24 hours. */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
-                /** @description Optional maximum charge for this request, in USD — the header form of the body member `max_cost` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
-                "X-Max-Cost"?: components["parameters"]["MaxCost"];
+                /** @description Optional limit on the cost estimate of this request, in USD — the header form of the body member `max_cost_estimate` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
+                "X-Max-Cost-Estimate"?: components["parameters"]["MaxCostEstimate"];
             };
             path?: never;
             cookie?: never;
@@ -3856,8 +3856,8 @@ export interface operations {
             header?: {
                 /** @description Unique key (a UUID is recommended) that makes the request safe to retry for 24 hours. */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
-                /** @description Optional maximum charge for this request, in USD — the header form of the body member `max_cost` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
-                "X-Max-Cost"?: components["parameters"]["MaxCost"];
+                /** @description Optional limit on the cost estimate of this request, in USD — the header form of the body member `max_cost_estimate` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
+                "X-Max-Cost-Estimate"?: components["parameters"]["MaxCostEstimate"];
             };
             path?: never;
             cookie?: never;
@@ -3925,8 +3925,8 @@ export interface operations {
             header?: {
                 /** @description Unique key (a UUID is recommended) that makes the request safe to retry for 24 hours. */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
-                /** @description Optional maximum charge for this request, in USD — the header form of the body member `max_cost` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
-                "X-Max-Cost"?: components["parameters"]["MaxCost"];
+                /** @description Optional limit on the cost estimate of this request, in USD — the header form of the body member `max_cost_estimate` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
+                "X-Max-Cost-Estimate"?: components["parameters"]["MaxCostEstimate"];
             };
             path?: never;
             cookie?: never;
@@ -4323,8 +4323,8 @@ export interface operations {
             header?: {
                 /** @description Unique key (a UUID is recommended) that makes the request safe to retry for 24 hours. */
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
-                /** @description Optional maximum charge for this request, in USD — the header form of the body member `max_cost` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
-                "X-Max-Cost"?: components["parameters"]["MaxCost"];
+                /** @description Optional limit on the cost estimate of this request, in USD — the header form of the body member `max_cost_estimate` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
+                "X-Max-Cost-Estimate"?: components["parameters"]["MaxCostEstimate"];
             };
             path?: never;
             cookie?: never;
@@ -4470,7 +4470,7 @@ export interface operations {
                      *           "error": null,
                      *           "cost": "1.4071",
                      *           "cost_estimate": "1.4071",
-                     *           "max_cost": null,
+                     *           "max_cost_estimate": null,
                      *           "currency": "USD",
                      *           "usage": {
                      *             "output_seconds": 5
@@ -4505,8 +4505,8 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
                 /** @description `wait=N`: block up to N seconds for the task to finish. At most 60: a larger N is applied as 60, and `Preference-Applied` tells the seconds applied. */
                 Prefer?: components["parameters"]["PreferWait"];
-                /** @description Optional maximum charge for this request, in USD — the header form of the body member `max_cost` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
-                "X-Max-Cost"?: components["parameters"]["MaxCost"];
+                /** @description Optional limit on the cost estimate of this request, in USD — the header form of the body member `max_cost_estimate` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
+                "X-Max-Cost-Estimate"?: components["parameters"]["MaxCostEstimate"];
             };
             path?: never;
             cookie?: never;
@@ -4541,7 +4541,7 @@ export interface operations {
                      *       "error": null,
                      *       "cost": null,
                      *       "cost_estimate": "1.4071",
-                     *       "max_cost": null,
+                     *       "max_cost_estimate": null,
                      *       "currency": "USD",
                      *       "usage": null,
                      *       "created_at": 1797000000,
@@ -4604,7 +4604,7 @@ export interface operations {
                      *       "error": null,
                      *       "cost": "1.4071",
                      *       "cost_estimate": "1.4071",
-                     *       "max_cost": null,
+                     *       "max_cost_estimate": null,
                      *       "currency": "USD",
                      *       "usage": {
                      *         "output_seconds": 5
@@ -4663,7 +4663,7 @@ export interface operations {
                      *       "error": null,
                      *       "cost": "0.0000",
                      *       "cost_estimate": "1.4071",
-                     *       "max_cost": null,
+                     *       "max_cost_estimate": null,
                      *       "currency": "USD",
                      *       "usage": null,
                      *       "created_at": 1797000000,
@@ -4758,8 +4758,8 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
                 /** @description `wait=N`: block up to N seconds for the task to finish. At most 60: a larger N is applied as 60, and `Preference-Applied` tells the seconds applied. */
                 Prefer?: components["parameters"]["PreferWait"];
-                /** @description Optional maximum charge for this request, in USD — the header form of the body member `max_cost` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
-                "X-Max-Cost"?: components["parameters"]["MaxCost"];
+                /** @description Optional limit on the cost estimate of this request, in USD — the header form of the body member `max_cost_estimate` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
+                "X-Max-Cost-Estimate"?: components["parameters"]["MaxCostEstimate"];
             };
             path?: never;
             cookie?: never;
@@ -4955,8 +4955,8 @@ export interface operations {
                 "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
                 /** @description `wait=N`: block up to N seconds for the task to finish. At most 60: a larger N is applied as 60, and `Preference-Applied` tells the seconds applied. */
                 Prefer?: components["parameters"]["PreferWait"];
-                /** @description Optional maximum charge for this request, in USD — the header form of the body member `max_cost` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
-                "X-Max-Cost"?: components["parameters"]["MaxCost"];
+                /** @description Optional limit on the cost estimate of this request, in USD — the header form of the body member `max_cost_estimate` for clients that cannot add body members (OpenAI- and Anthropic-compatible SDKs). When both are sent they must be equal. */
+                "X-Max-Cost-Estimate"?: components["parameters"]["MaxCostEstimate"];
             };
             path?: never;
             cookie?: never;
@@ -4991,7 +4991,7 @@ export interface operations {
                      *       "error": null,
                      *       "cost": null,
                      *       "cost_estimate": "1.4071",
-                     *       "max_cost": null,
+                     *       "max_cost_estimate": null,
                      *       "currency": "USD",
                      *       "usage": null,
                      *       "created_at": 1797000000,
@@ -5054,7 +5054,7 @@ export interface operations {
                      *       "error": null,
                      *       "cost": "1.4071",
                      *       "cost_estimate": "1.4071",
-                     *       "max_cost": null,
+                     *       "max_cost_estimate": null,
                      *       "currency": "USD",
                      *       "usage": {
                      *         "output_seconds": 5
@@ -5151,7 +5151,7 @@ export interface operations {
                  *         "error": null,
                  *         "cost": "0.0000",
                  *         "cost_estimate": "1.4071",
-                 *         "max_cost": null,
+                 *         "max_cost_estimate": null,
                  *         "currency": "USD",
                  *         "usage": null,
                  *         "created_at": 1797000000,
@@ -5212,7 +5212,7 @@ export interface operations {
                  *         },
                  *         "cost": "0.0000",
                  *         "cost_estimate": "1.4071",
-                 *         "max_cost": null,
+                 *         "max_cost_estimate": null,
                  *         "currency": "USD",
                  *         "usage": null,
                  *         "created_at": 1797000000,
@@ -5271,7 +5271,7 @@ export interface operations {
                  *         "error": null,
                  *         "cost": "1.4071",
                  *         "cost_estimate": "1.4071",
-                 *         "max_cost": null,
+                 *         "max_cost_estimate": null,
                  *         "currency": "USD",
                  *         "usage": {
                  *           "output_seconds": 5

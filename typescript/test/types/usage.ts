@@ -26,17 +26,17 @@ export async function usage(client: Vber): Promise<void> {
   assertType<Equal<typeof sync, WithMeta<ChatCompletion>>>();
   const stream = await client.chat.completions.create({ model: 'm', messages: [], stream: true });
   assertType<Equal<typeof stream, ChatCompletionStream>>();
-  const quote = await client.tasks.quote({ model: 'v', input: {}, max_cost: '0.5000' });
+  const quote = await client.tasks.quote({ model: 'v', input: {}, max_cost_estimate: '0.5000' });
   assertType<Equal<typeof quote, WithMeta<Quote>>>();
   assertType<Equal<typeof quote.charge_basis, 'actual_usage'>>();
-  const cap: string | null = quote.max_cost;
+  const cap: string | null = quote.max_cost_estimate;
   void cap;
-  // max_cost is a 4-decimal USD string on every billable call, never a float.
-  await client.chat.completions.create({ model: 'm', messages: [], max_cost: '0.0100' });
-  await client.audio.transcriptions.create({ file: new Uint8Array(), model: 't', max_cost: '0.0100' });
-  await client.videos.create({ model: 'v', prompt: 'p', max_cost: '1.0000' });
-  // @ts-expect-error max_cost is a decimal string
-  await client.images.generate({ model: 'i', prompt: 'p', max_cost: 0.5 });
+  // max_cost_estimate is a 4-decimal USD string on every billable call, never a float.
+  await client.chat.completions.create({ model: 'm', messages: [], max_cost_estimate: '0.0100' });
+  await client.audio.transcriptions.create({ file: new Uint8Array(), model: 't', max_cost_estimate: '0.0100' });
+  await client.videos.create({ model: 'v', prompt: 'p', max_cost_estimate: '1.0000' });
+  // @ts-expect-error max_cost_estimate is a decimal string
+  await client.images.generate({ model: 'i', prompt: 'p', max_cost_estimate: 0.5 });
   const task: Task = await client.tasks.run({ model: 'v', input: { prompt: 'x' } }, { maxWait: 60_000 });
   const status: 'queued' | 'processing' | 'succeeded' | 'failed' | 'canceled' = task.status;
   void status;

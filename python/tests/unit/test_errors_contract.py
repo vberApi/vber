@@ -20,7 +20,7 @@ CASES = [
     ("error_404_model_retired_no_replacement", vber.ModelRetiredError, 404, "not_found_error", "model_retired"),
     ("error_404_task", vber.NotFoundError, 404, "not_found_error", "resource_not_found"),
     ("error_400", vber.BadRequestError, 400, "invalid_request_error", "invalid_parameter"),
-    ("error_402_max_cost", vber.MaxCostExceededError, 402, "billing_error", "max_cost_exceeded"),
+    ("error_402_max_cost_estimate", vber.MaxCostEstimateExceededError, 402, "billing_error", "max_cost_estimate_exceeded"),
     ("error_429", vber.RateLimitError, 429, "rate_limit_error", "concurrency_limit_exceeded"),
     ("error_429_queue_full", vber.QueueFullError, 429, "rate_limit_error", "queue_full"),
     ("error_409_not_cancellable", vber.TaskNotCancellableError, 409, "conflict_error", "task_not_cancellable"),
@@ -43,7 +43,7 @@ def test_recorded_errors(make_client, name: str, cls: type, status: int, type_: 
 
 SPECIAL = {
     "idempotency_key_reused": vber.IdempotencyKeyReusedError,
-    "max_cost_exceeded": vber.MaxCostExceededError,
+    "max_cost_estimate_exceeded": vber.MaxCostEstimateExceededError,
     "content_rejected": vber.ContentRejectedError,
     "input_unprocessable": vber.InputUnprocessableError,
     "task_not_cancellable": vber.TaskNotCancellableError,
@@ -137,7 +137,7 @@ def test_model_covers_schema(schema: str, cls: Any) -> None:
 
 
 # Request schema -> the params type of the SDK method that sends it. Every schema of the contract
-# that takes `max_cost` must be listed, so a new billable operation fails here until it carries it.
+# that takes `max_cost_estimate` must be listed, so a new billable operation fails here until it carries it.
 BILLABLE_PARAMS: Dict[str, Any] = {
     "ChatCompletionRequest": _t.ChatCompletionCreateParams,
     "EmbeddingsRequest": _t.EmbeddingCreateParams,
@@ -156,12 +156,12 @@ BILLABLE_PARAMS: Dict[str, Any] = {
 }
 
 
-def test_every_billable_request_takes_max_cost() -> None:
+def test_every_billable_request_takes_max_cost_estimate() -> None:
     schemas = json.loads(SPEC.read_text())["schemas"]
-    billable = {name for name, s in schemas.items() if "max_cost" in s.get("properties", {}) and name.endswith("Request")}
+    billable = {name for name, s in schemas.items() if "max_cost_estimate" in s.get("properties", {}) and name.endswith("Request")}
     assert billable == set(BILLABLE_PARAMS), f"map these request schemas to their params: {sorted(billable ^ set(BILLABLE_PARAMS))}"
     for name, params in BILLABLE_PARAMS.items():
-        assert typing.get_type_hints(params).get("max_cost") is str, f"{params.__name__} lacks max_cost ({name})"
+        assert typing.get_type_hints(params).get("max_cost_estimate") is str, f"{params.__name__} lacks max_cost_estimate ({name})"
 
 
 def test_library_full_names_the_size_parameter(make_client) -> None:

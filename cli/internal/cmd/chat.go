@@ -33,7 +33,7 @@ type chatOpts struct {
 	dryRun      bool
 	idemKey     string
 	spend       spendOpts
-	cap         spendCap // resolved max_cost
+	limit       estimateLimit // resolved max_cost_estimate
 }
 
 func newRunChatCmd(a *App) *cobra.Command {
@@ -47,7 +47,7 @@ prompt. Beside a prompt, piped input is only read with a trailing "-", which app
 		Example: `
 vber models list --modality text      # the chat model IDs and their prices
 vber run chat <chat-model-id> "Write a haiku about a mosaic"
-git diff | vber run chat <chat-model-id> "Review this change:" --max-tokens 800 --max-cost 0.05 -
+git diff | vber run chat <chat-model-id> "Review this change:" --max-tokens 800 --max-cost-estimate 0.05 -
 vber run chat <chat-model-id> --image ./chart.png "What does this chart show?"
 vber run chat <chat-model-id> --file ./report.pdf "Summarise this report"
 vber run chat <chat-model-id> "Summarise" --messages @history.json --json`,
@@ -86,7 +86,7 @@ func (a *App) runChat(cmd *cobra.Command, model string, words []string, o *chatO
 	if err != nil {
 		return err
 	}
-	if o.cap, err = a.resolveCap(o.spend.maxCost); err != nil {
+	if o.limit, err = a.resolveLimit(o.spend.maxCostEstimate); err != nil {
 		return err
 	}
 	var history []any
@@ -233,8 +233,8 @@ func (o *chatOpts) body(model string, msgs []any, stream bool) map[string]any {
 	if o.effort != "" {
 		b["reasoning_effort"] = o.effort
 	}
-	if o.cap.usd != "" {
-		b["max_cost"] = o.cap.usd
+	if o.limit.usd != "" {
+		b["max_cost_estimate"] = o.limit.usd
 	}
 	if o.dryRun {
 		b["dry_run"] = true
@@ -253,12 +253,12 @@ func (a *App) chatTurn(ctx context.Context, client *api.Client, model string, ms
 			return "", err
 		}
 		estimate = chk.note
-		if chk.bound != "" {
-			// This turn is capped at the amount confirmed for it; the next turn is priced anew.
-			prev, prevApp := o.cap, a.cap
-			o.cap = chk.cap(o.cap)
-			a.cap = o.cap
-			defer func() { o.cap, a.cap = prev, prevApp }()
+		if chk.confirmed != "" {
+			// This turn is sent with the estimate confirmed for it as its limit; the next turn is priced anew.
+			prev, prevApp := o.limit, a.limit
+			o.limit = chk.limit(o.limit)
+			a.limit = o.limit
+			defer func() { o.limit, a.limit = prev, prevApp }()
 		}
 	}
 	// Chosen here so that every failure after the request was sent can name it.
@@ -296,7 +296,7 @@ func (a *App) chatTurn(ctx context.Context, client *api.Client, model string, ms
 			}
 		}
 		fmt.Fprintln(a.Stdout, a.text(text))
-		a.chatFooter(cc.Usage, res.RequestID, finishOf(cc), o.cap.usd != "", repl)
+		a.chatFooter(cc.Usage, res.RequestID, finishOf(cc), o.limit.usd != "", repl)
 		return text, nil
 	}
 
@@ -393,7 +393,7 @@ func (a *App) chatTurn(ctx context.Context, client *api.Client, model string, ms
 	if started && !strings.HasSuffix(text.String(), "\n") {
 		fmt.Fprintln(a.Stdout)
 	}
-	a.chatFooter(usage, reqID, finish, o.cap.usd != "", repl)
+	a.chatFooter(usage, reqID, finish, o.limit.usd != "", repl)
 	return text.String(), nil
 }
 
@@ -404,9 +404,10 @@ func finishOf(cc api.ChatCompletion) string {
 	return ""
 }
 
-// chatFooter prints tokens and cost on stderr (people only; never in pipes). With a max_cost the
-// API also ends a stream with finish reason "length" where the next output would pass the cap.
-func (a *App) chatFooter(u *api.ChatUsage, reqID, finish string, capped, repl bool) {
+// chatFooter prints tokens and cost on stderr (people only; never in pipes). A chat sent with a
+// max_cost_estimate and no max_tokens has its output limit lowered to what the amount affords, so it
+// can end with finish reason "length" for that reason too.
+func (a *App) chatFooter(u *api.ChatUsage, reqID, finish string, limited, repl bool) {
 	if !a.Term.StderrTTY || a.opts.quiet {
 		return
 	}
@@ -422,8 +423,8 @@ func (a *App) chatFooter(u *api.ChatUsage, reqID, finish string, capped, repl bo
 		}
 	}
 	if finish == "length" {
-		if capped {
-			parts = append(parts, st.Warning("cut at the token or cost limit"))
+		if limited {
+			parts = append(parts, st.Warning("cut at the token limit (max-tokens, or what the estimate limit affords)"))
 		} else {
 			parts = append(parts, st.Warning("cut at the token limit"))
 		}

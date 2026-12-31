@@ -38,7 +38,7 @@ final class Tasks extends Resource
      * Prefer: wait=N: the call returns as soon as the task finishes, or its current state after N
      * seconds.
      *
-     * @param array<string, mixed> $params model, input, webhook_url, metadata, user, max_cost
+     * @param array<string, mixed> $params model, input, webhook_url, metadata, user, max_cost_estimate
      * @param array<string, mixed> $options idempotency_key, max_retries, headers, wait
      */
     public function create(array $params, array $options = []): Task

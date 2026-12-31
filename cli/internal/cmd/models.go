@@ -171,6 +171,9 @@ func (a *App) renderModel(m *api.ModelDetail) error {
 	if m.RetiresAt > 0 {
 		kv.Add("Retires", retiresAt(m.RetiresAt, true))
 	}
+	if m.Status == "preview" {
+		kv.Add("Preview", "not on sale yet; parameters and prices may change")
+	}
 	kv.Add("Replacement", a.text(m.Replacement))
 	if err := kv.Render(w, st, "  "); err != nil {
 		return err

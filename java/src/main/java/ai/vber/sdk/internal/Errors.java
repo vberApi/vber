@@ -12,7 +12,7 @@ import ai.vber.sdk.errors.GenerationFailedException;
 import ai.vber.sdk.errors.IdempotencyKeyReusedException;
 import ai.vber.sdk.errors.InputUnprocessableException;
 import ai.vber.sdk.errors.InternalServerException;
-import ai.vber.sdk.errors.MaxCostExceededException;
+import ai.vber.sdk.errors.MaxCostEstimateExceededException;
 import ai.vber.sdk.errors.ModelRetiredException;
 import ai.vber.sdk.errors.NotFoundException;
 import ai.vber.sdk.errors.PermissionDeniedException;
@@ -47,7 +47,7 @@ public final class Errors {
             Map.entry("revoked_api_key", AuthenticationException::new),
             Map.entry("insufficient_balance", BillingException::new),
             Map.entry("spend_limit_exceeded", BillingException::new),
-            Map.entry("max_cost_exceeded", MaxCostExceededException::new),
+            Map.entry("max_cost_estimate_exceeded", MaxCostEstimateExceededException::new),
             Map.entry("account_restricted", BillingException::new),
             Map.entry("account_suspended", PermissionDeniedException::new),
             Map.entry("ip_not_allowed", PermissionDeniedException::new),

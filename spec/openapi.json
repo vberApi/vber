@@ -646,8 +646,8 @@
      "minimum": 1,
      "type": "integer"
     },
-    "max_cost": {
-     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+    "max_cost_estimate": {
+     "description": "Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.",
      "examples": [
       "0.5000"
      ],
@@ -1399,8 +1399,8 @@
       }
      ]
     },
-    "max_cost": {
-     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+    "max_cost_estimate": {
+     "description": "Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.",
      "examples": [
       "0.5000"
      ],
@@ -1632,7 +1632,7 @@
     "revoked_api_key",
     "insufficient_balance",
     "spend_limit_exceeded",
-    "max_cost_exceeded",
+    "max_cost_estimate_exceeded",
     "account_restricted",
     "account_suspended",
     "ip_not_allowed",
@@ -2096,8 +2096,8 @@
      "format": "binary",
      "type": "string"
     },
-    "max_cost": {
-     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+    "max_cost_estimate": {
+     "description": "Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.",
      "examples": [
       "0.5000"
      ],
@@ -2174,8 +2174,8 @@
      "description": "Mask image. HTTPS URL, `data:` URI or a file URL from `POST /v1/files`.",
      "type": "string"
     },
-    "max_cost": {
-     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+    "max_cost_estimate": {
+     "description": "Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.",
      "examples": [
       "0.5000"
      ],
@@ -2236,8 +2236,8 @@
      "description": "When `true`, validate and price the request without executing or charging it. The response is a `Quote` object.",
      "type": "boolean"
     },
-    "max_cost": {
-     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+    "max_cost_estimate": {
+     "description": "Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.",
      "examples": [
       "0.5000"
      ],
@@ -2548,8 +2548,8 @@
      "description": "When `true`, validate and price the request without executing or charging it. The response is a `Quote` object.",
      "type": "boolean"
     },
-    "max_cost": {
-     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+    "max_cost_estimate": {
+     "description": "Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.",
      "examples": [
       "0.5000"
      ],
@@ -3337,10 +3337,11 @@
      "type": "integer"
     },
     "status": {
-     "description": "`deprecated`: the model still works and is being retired; see `retires_at`.",
+     "description": "`deprecated`: the model still works and is being retired; see `retires_at`. `preview`: never in the list; only the detail of a model your account may call before it is on sale has it.",
      "enum": [
       "active",
-      "deprecated"
+      "deprecated",
+      "preview"
      ],
      "type": "string"
     },
@@ -3486,10 +3487,11 @@
      "type": "integer"
     },
     "status": {
-     "description": "`deprecated`: the model still works and is being retired; see `retires_at`.",
+     "description": "`deprecated`: the model still works and is being retired; see `retires_at`. `preview`: the model is not on sale yet and your account is one of those that may already call it; it is not in the model list, and its parameters and prices may still change.",
      "enum": [
       "active",
-      "deprecated"
+      "deprecated",
+      "preview"
      ],
      "type": "string"
     },
@@ -3748,12 +3750,12 @@
     },
     "cost_estimate": {
      "$ref": "#/components/schemas/Money",
-     "description": "The conservative estimate of this request, sized from the request; not a cap. The final charge follows the actual usage (tokens, images, output seconds … the model really produced) and is usually lower; it can be higher when the model used more than estimated, unless `max_cost` is set, which the charge never exceeds."
+     "description": "The conservative estimate of this request, sized from the request; not a cap. The final charge follows the actual usage (tokens, images, output seconds … the model really produced) and is usually lower; it can be higher when the model used more than estimated, whether or not `max_cost_estimate` is set."
     },
     "currency": {
      "$ref": "#/components/schemas/Currency"
     },
-    "max_cost": {
+    "max_cost_estimate": {
      "anyOf": [
       {
        "$ref": "#/components/schemas/Money"
@@ -3762,7 +3764,7 @@
        "type": "null"
       }
      ],
-     "description": "The `max_cost` of the request (body member or `X-Max-Cost` header); `null` when none was set."
+     "description": "The `max_cost_estimate` of the request (body member or `X-Max-Cost-Estimate` header); `null` when none was set."
     },
     "object": {
      "enum": [
@@ -3776,7 +3778,7 @@
     "cost_estimate",
     "currency",
     "charge_basis",
-    "max_cost"
+    "max_cost_estimate"
    ],
    "type": "object"
   },
@@ -4011,8 +4013,8 @@
      "description": "System instructions, placed before `input`.",
      "type": "string"
     },
-    "max_cost": {
-     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+    "max_cost_estimate": {
+     "description": "Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.",
      "examples": [
       "0.5000"
      ],
@@ -4799,8 +4801,8 @@
      "maxLength": 100000,
      "type": "string"
     },
-    "max_cost": {
-     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+    "max_cost_estimate": {
+     "description": "Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.",
      "examples": [
       "0.5000"
      ],
@@ -4921,7 +4923,7 @@
      "pattern": "^task_[0-9A-Za-z]{22,36}$",
      "type": "string"
     },
-    "max_cost": {
+    "max_cost_estimate": {
      "anyOf": [
       {
        "$ref": "#/components/schemas/Money"
@@ -4930,7 +4932,7 @@
        "type": "null"
       }
      ],
-     "description": "The charge limit the task runs under, the `max_cost` it was created with (for an agent key, the lower amount its spend policy or approval accepted); `cost` never exceeds it. `null` when none was set."
+     "description": "The limit on the estimate the task was created under, its `max_cost_estimate` (for an agent key, the lower amount its spend policy or approval accepted). `cost` follows the actual usage and can be above it. `null` when none was set."
     },
     "metadata": {
      "$ref": "#/components/schemas/Metadata"
@@ -5031,7 +5033,7 @@
     "error",
     "cost",
     "cost_estimate",
-    "max_cost",
+    "max_cost_estimate",
     "currency",
     "usage",
     "created_at",
@@ -5064,8 +5066,8 @@
      ],
      "type": "object"
     },
-    "max_cost": {
-     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+    "max_cost_estimate": {
+     "description": "Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.",
      "examples": [
       "0.5000"
      ],
@@ -5230,8 +5232,8 @@
      "description": "ISO-639-1 language hint.",
      "type": "string"
     },
-    "max_cost": {
-     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+    "max_cost_estimate": {
+     "description": "Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.",
      "examples": [
       "0.5000"
      ],
@@ -5572,8 +5574,8 @@
      ],
      "description": "Reference image: the image file (PNG, JPEG, WebP or GIF, one part, within the image upload limit), stored in your account like an upload from `POST /v1/files`; or its URL as in the JSON form. The reference object is sent as the fields `input_reference[image_url]` or `input_reference[file_id]`. Goes to the model image input."
     },
-    "max_cost": {
-     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+    "max_cost_estimate": {
+     "description": "Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.",
      "examples": [
       "0.5000"
      ],
@@ -5647,8 +5649,8 @@
       }
      ]
     },
-    "max_cost": {
-     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+    "max_cost_estimate": {
+     "description": "Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.",
      "examples": [
       "0.5000"
      ],
@@ -5731,7 +5733,7 @@
   },
   "VideoGenerationRequest": {
    "additionalProperties": true,
-   "description": "A `TaskCreateRequest`, or a flat body whose members other than `model`, `webhook_url`, `metadata`, `user`, `max_cost` and `dry_run` are the model input; `stream` and `stream_options` are accepted and ignored.",
+   "description": "A `TaskCreateRequest`, or a flat body whose members other than `model`, `webhook_url`, `metadata`, `user`, `max_cost_estimate` and `dry_run` are the model input; `stream` and `stream_options` are accepted and ignored.",
    "examples": [
     {
      "duration": 5,
@@ -5751,8 +5753,8 @@
      "description": "Model input. When present, the body is read as a `TaskCreateRequest`.",
      "type": "object"
     },
-    "max_cost": {
-     "description": "Optional maximum charge for this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_exceeded` before any work is done; a stream stops generating (finish reason `length`) where the next output would take the charge past it; the charge never exceeds it. The `X-Max-Cost` header is the same control; when both are sent they must be equal.",
+    "max_cost_estimate": {
+     "description": "Optional limit on the cost estimate of this request, in USD (above 0, at most 4 decimals). A request whose conservative estimate is above it is refused with `402 max_cost_estimate_exceeded` before any work is done; a chat sent without `max_tokens` has its output limit lowered to what it affords. It is a check on the estimate, not a limit on the charge; the charge always follows the actual usage and can be above it. The `X-Max-Cost-Estimate` header is the same control; when both are sent they must be equal.",
      "examples": [
       "0.5000"
      ],
@@ -5937,10 +5939,10 @@
    "codes": [
     "insufficient_balance",
     "spend_limit_exceeded",
-    "max_cost_exceeded",
+    "max_cost_estimate_exceeded",
     "account_restricted"
    ],
-   "meaning": "Insufficient balance; key or account spend limit reached; the request's conservative estimate is above its max_cost; account in debt or under dispute.",
+   "meaning": "Insufficient balance; key or account spend limit reached; the request's conservative estimate is above its max_cost_estimate; account in debt or under dispute.",
    "status": 402,
    "type": "billing_error"
   },

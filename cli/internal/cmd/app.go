@@ -51,8 +51,8 @@ type App struct {
 	// keyClient is the client of the last key the command used: an error names no key, so a
 	// scope_not_allowed hint asks this one what it is (errors.go scopeHint).
 	keyClient *api.Client
-	// cap is the max_cost of the command's requests (spend.go), named by a max_cost_exceeded hint.
-	cap spendCap
+	// limit is the max_cost_estimate of the command's requests (spend.go), named by a max_cost_estimate_exceeded hint.
+	limit estimateLimit
 	// stdin buffers standard input for prompts and the chat REPL alike (spend.go stdinReader).
 	stdin *bufio.Reader
 }

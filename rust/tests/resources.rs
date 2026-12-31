@@ -227,7 +227,7 @@ async fn quotes_send_dry_run() {
 }
 
 #[tokio::test]
-async fn quote_charge_basis_and_max_cost() {
+async fn quote_charge_basis_and_max_cost_estimate() {
     let s = Server::start(|r, _| {
         Reply::fixture(if r.path == "/v1/tasks" {
             "task_quote"
@@ -242,16 +242,16 @@ async fn quote_charge_basis_and_max_cost() {
         .quote(TaskCreateParams {
             model: "v".into(),
             input: json!({"prompt": "x"}),
-            max_cost: Some("5.0000".into()),
+            max_cost_estimate: Some("5.0000".into()),
             ..Default::default()
         })
         .await
         .unwrap();
     assert_eq!(q.charge_basis, "actual_usage");
-    assert_eq!(q.max_cost.as_deref(), Some("5.0000"));
+    assert_eq!(q.max_cost_estimate.as_deref(), Some("5.0000"));
     let sent = s.call(0).json();
     assert_eq!(
-        (sent["max_cost"].clone(), sent["dry_run"].clone()),
+        (sent["max_cost_estimate"].clone(), sent["dry_run"].clone()),
         (json!("5.0000"), json!(true))
     );
     let q = c
@@ -264,15 +264,15 @@ async fn quote_charge_basis_and_max_cost() {
         })
         .await
         .unwrap();
-    assert!(q.max_cost.is_none());
+    assert!(q.max_cost_estimate.is_none());
     assert!(
-        s.call(1).json().get("max_cost").is_none(),
-        "an unset max_cost is not sent"
+        s.call(1).json().get("max_cost_estimate").is_none(),
+        "an unset max_cost_estimate is not sent"
     );
 }
 
 #[tokio::test]
-async fn max_cost_reaches_every_billable_call() {
+async fn max_cost_estimate_reaches_every_billable_call() {
     let s = Server::start(|r, _| {
         let stream = r.header("accept") == "text/event-stream";
         Reply::fixture(match r.path.as_str() {
@@ -295,7 +295,7 @@ async fn max_cost_reaches_every_billable_call() {
     let chat = || ChatCompletionParams {
         model: "m".into(),
         messages: msgs(),
-        max_cost: cap(),
+        max_cost_estimate: cap(),
         ..Default::default()
     };
     c.chat().completions().create(chat()).await.unwrap();
@@ -311,7 +311,7 @@ async fn max_cost_reaches_every_billable_call() {
         .create(EmbeddingParams {
             model: "e".into(),
             input: json!("x"),
-            max_cost: cap(),
+            max_cost_estimate: cap(),
             ..Default::default()
         })
         .await
@@ -320,7 +320,7 @@ async fn max_cost_reaches_every_billable_call() {
         .generate(ImageGenerateParams {
             model: "i".into(),
             prompt: "x".into(),
-            max_cost: cap(),
+            max_cost_estimate: cap(),
             ..Default::default()
         })
         .await
@@ -329,7 +329,7 @@ async fn max_cost_reaches_every_billable_call() {
         model: "i".into(),
         prompt: "x".into(),
         image: vec!["https://example.com/a.png".into()],
-        max_cost: cap(),
+        max_cost_estimate: cap(),
         ..Default::default()
     };
     c.images().edit(edit).await.unwrap();
@@ -338,7 +338,7 @@ async fn max_cost_reaches_every_billable_call() {
             model: "i".into(),
             prompt: "x".into(),
             image_files: vec![file()],
-            max_cost: cap(),
+            max_cost_estimate: cap(),
             ..Default::default()
         })
         .await
@@ -350,7 +350,7 @@ async fn max_cost_reaches_every_billable_call() {
             model: "s".into(),
             input: "x".into(),
             voice: "v".into(),
-            max_cost: cap(),
+            max_cost_estimate: cap(),
             ..Default::default()
         })
         .await
@@ -361,7 +361,7 @@ async fn max_cost_reaches_every_billable_call() {
         .create(TranscriptionParams {
             model: "t".into(),
             file: file(),
-            max_cost: cap(),
+            max_cost_estimate: cap(),
             ..Default::default()
         })
         .await
@@ -370,7 +370,7 @@ async fn max_cost_reaches_every_billable_call() {
         .create(TaskCreateParams {
             model: "v".into(),
             input: json!({"prompt": "x"}),
-            max_cost: cap(),
+            max_cost_estimate: cap(),
             ..Default::default()
         })
         .await
@@ -379,7 +379,7 @@ async fn max_cost_reaches_every_billable_call() {
         .create(VideoCreateParams {
             model: "v".into(),
             prompt: Some("x".into()),
-            max_cost: cap(),
+            max_cost_estimate: cap(),
             ..Default::default()
         })
         .await
@@ -388,7 +388,7 @@ async fn max_cost_reaches_every_billable_call() {
         model: "v".into(),
         prompt: Some("x".into()),
         input_reference_file: Some(file()),
-        max_cost: cap(),
+        max_cost_estimate: cap(),
         ..Default::default()
     };
     c.videos().create(video).await.unwrap();
@@ -396,7 +396,7 @@ async fn max_cost_reaches_every_billable_call() {
         model: "m".into(),
         max_tokens: 8,
         messages: vec![json!({"role": "user", "content": "x"})],
-        max_cost: cap(),
+        max_cost_estimate: cap(),
         ..Default::default()
     };
     c.messages().create(message).await.unwrap();
@@ -404,7 +404,7 @@ async fn max_cost_reaches_every_billable_call() {
         .create(ResponseParams {
             model: "m".into(),
             input: json!("x"),
-            max_cost: cap(),
+            max_cost_estimate: cap(),
             ..Default::default()
         })
         .await
@@ -418,15 +418,15 @@ async fn max_cost_reaches_every_billable_call() {
         {
             assert!(
                 call.body_text()
-                    .contains("name=\"max_cost\"\r\n\r\n0.5000\r\n"),
-                "{} multipart lacks max_cost",
+                    .contains("name=\"max_cost_estimate\"\r\n\r\n0.5000\r\n"),
+                "{} multipart lacks max_cost_estimate",
                 call.path
             );
         } else {
             assert_eq!(
-                call.json()["max_cost"],
+                call.json()["max_cost_estimate"],
                 json!("0.5000"),
-                "{} JSON lacks max_cost",
+                "{} JSON lacks max_cost_estimate",
                 call.path
             );
         }
@@ -434,24 +434,24 @@ async fn max_cost_reaches_every_billable_call() {
 }
 
 #[tokio::test]
-async fn max_cost_exceeded_is_typed_and_not_retried() {
-    let s = Server::fixture("error_402_max_cost").await;
+async fn max_cost_estimate_exceeded_is_typed_and_not_retried() {
+    let s = Server::fixture("error_402_max_cost_estimate").await;
     let c = s.client().max_retries(2).build().unwrap();
     let err = c
         .images()
         .generate(ImageGenerateParams {
             model: "i".into(),
             prompt: "x".into(),
-            max_cost: Some("0.0001".into()),
+            max_cost_estimate: Some("0.0001".into()),
             ..Default::default()
         })
         .await
         .unwrap_err();
     let e = err.api().unwrap();
-    assert!(e.is(ErrorKind::MaxCostExceeded) && e.is(ErrorKind::Billing));
+    assert!(e.is(ErrorKind::MaxCostEstimateExceeded) && e.is(ErrorKind::Billing));
     assert_eq!(
         (e.status, e.code.as_str(), e.param.as_deref()),
-        (402, "max_cost_exceeded", Some("max_cost"))
+        (402, "max_cost_estimate_exceeded", Some("max_cost_estimate"))
     );
     assert_eq!(s.count(), 1);
 }
@@ -803,9 +803,11 @@ async fn wait_polls_and_run_fails() {
     assert_eq!(task.status, TaskStatus::Succeeded);
     assert_eq!(s.count(), 3);
     // The quote stays beside the charge once the task is terminal; it is an estimate, not a cap.
-    assert!(task.cost.is_some() && task.cost_estimate.is_some() && task.max_cost.is_none());
+    assert!(
+        task.cost.is_some() && task.cost_estimate.is_some() && task.max_cost_estimate.is_none()
+    );
 
-    let capped = with(&done, json!({"max_cost": "0.5000"}));
+    let capped = with(&done, json!({"max_cost_estimate": "0.5000"}));
     let m = Server::start(move |_, _| Reply::json(200, &capped)).await;
     assert_eq!(
         m.client()
@@ -815,7 +817,7 @@ async fn wait_polls_and_run_fails() {
             .get("task_1")
             .await
             .unwrap()
-            .max_cost
+            .max_cost_estimate
             .as_deref(),
         Some("0.5000")
     );

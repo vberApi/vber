@@ -50,10 +50,10 @@ async fn recorded_errors() {
         ),
         ("error_400", ErrorKind::BadRequest, 400, "invalid_parameter"),
         (
-            "error_402_max_cost",
-            ErrorKind::MaxCostExceeded,
+            "error_402_max_cost_estimate",
+            ErrorKind::MaxCostEstimateExceeded,
             402,
-            "max_cost_exceeded",
+            "max_cost_estimate_exceeded",
         ),
         (
             "error_429",
@@ -156,7 +156,7 @@ fn every_catalogue_code_maps() {
         (504, GatewayTimeout),
     ]);
     let special = BTreeMap::from([
-        ("max_cost_exceeded", MaxCostExceeded),
+        ("max_cost_estimate_exceeded", MaxCostEstimateExceeded),
         ("idempotency_key_reused", IdempotencyKeyReused),
         ("content_rejected", ContentRejected),
         ("input_unprocessable", InputUnprocessable),
@@ -222,7 +222,7 @@ fn models_cover_schemas() {
         webhook_url: Some(s("https://example.com/hook")),
         metadata: BTreeMap::from([(s("k"), s("v"))]),
         user: Some(s("u")),
-        max_cost: Some(s("1.0000")),
+        max_cost_estimate: Some(s("1.0000")),
         extra: Extra::new(),
     };
     let video_create = VideoCreateParams {
@@ -235,7 +235,7 @@ fn models_cover_schemas() {
         webhook_url: Some(s("https://example.com/hook")),
         metadata: BTreeMap::from([(s("k"), s("v"))]),
         user: Some(s("u")),
-        max_cost: Some(s("1.0000")),
+        max_cost_estimate: Some(s("1.0000")),
         extra: Extra::new(),
     };
     let file_create = FileCreateParams {
@@ -390,11 +390,11 @@ async fn enable_is_refused_until_enough_was_paid() {
     assert!(e.message.contains("$10.0000 in total"), "{}", e.message);
 }
 
-/// Every request schema of the contract that takes `max_cost` is sent by a params type with a
-/// `max_cost` field: a new billable operation fails here until it is mapped (and the mapping only
+/// Every request schema of the contract that takes `max_cost_estimate` is sent by a params type with a
+/// `max_cost_estimate` field: a new billable operation fails here until it is mapped (and the mapping only
 /// compiles when its params type has the field).
 #[test]
-fn every_billable_request_takes_max_cost() {
+fn every_billable_request_takes_max_cost_estimate() {
     fn cap<T>(set: impl Fn(&mut T), mut p: T) -> T {
         set(&mut p);
         p
@@ -404,113 +404,119 @@ fn every_billable_request_takes_max_cost() {
         (
             "ChatCompletionRequest",
             cap(
-                |p: &mut ChatCompletionParams| p.max_cost = m(),
+                |p: &mut ChatCompletionParams| p.max_cost_estimate = m(),
                 Default::default(),
             )
-            .max_cost
+            .max_cost_estimate
             .is_some(),
         ),
         (
             "EmbeddingsRequest",
             cap(
-                |p: &mut EmbeddingParams| p.max_cost = m(),
+                |p: &mut EmbeddingParams| p.max_cost_estimate = m(),
                 Default::default(),
             )
-            .max_cost
+            .max_cost_estimate
             .is_some(),
         ),
         (
             "ImageGenerationRequest",
             cap(
-                |p: &mut ImageGenerateParams| p.max_cost = m(),
+                |p: &mut ImageGenerateParams| p.max_cost_estimate = m(),
                 Default::default(),
             )
-            .max_cost
+            .max_cost_estimate
             .is_some(),
         ),
         (
             "ImageEditRequest",
             cap(
-                |p: &mut ImageEditParams| p.max_cost = m(),
+                |p: &mut ImageEditParams| p.max_cost_estimate = m(),
                 Default::default(),
             )
-            .max_cost
+            .max_cost_estimate
             .is_some(),
         ),
         (
             "ImageEditMultipartRequest",
             cap(
-                |p: &mut ImageEditParams| p.max_cost = m(),
+                |p: &mut ImageEditParams| p.max_cost_estimate = m(),
                 Default::default(),
             )
-            .max_cost
+            .max_cost_estimate
             .is_some(),
         ),
         (
             "SpeechRequest",
-            cap(|p: &mut SpeechParams| p.max_cost = m(), Default::default())
-                .max_cost
-                .is_some(),
+            cap(
+                |p: &mut SpeechParams| p.max_cost_estimate = m(),
+                Default::default(),
+            )
+            .max_cost_estimate
+            .is_some(),
         ),
         (
             "TranscriptionRequest",
             cap(
-                |p: &mut TranscriptionParams| p.max_cost = m(),
+                |p: &mut TranscriptionParams| p.max_cost_estimate = m(),
                 Default::default(),
             )
-            .max_cost
+            .max_cost_estimate
             .is_some(),
         ),
         (
             "TaskCreateRequest",
             cap(
-                |p: &mut TaskCreateParams| p.max_cost = m(),
+                |p: &mut TaskCreateParams| p.max_cost_estimate = m(),
                 Default::default(),
             )
-            .max_cost
+            .max_cost_estimate
             .is_some(),
         ),
         (
             "MessageCreateRequest",
-            cap(|p: &mut MessageParams| p.max_cost = m(), Default::default())
-                .max_cost
-                .is_some(),
+            cap(
+                |p: &mut MessageParams| p.max_cost_estimate = m(),
+                Default::default(),
+            )
+            .max_cost_estimate
+            .is_some(),
         ),
         (
             "ResponseCreateRequest",
             cap(
-                |p: &mut ResponseParams| p.max_cost = m(),
+                |p: &mut ResponseParams| p.max_cost_estimate = m(),
                 Default::default(),
             )
-            .max_cost
+            .max_cost_estimate
             .is_some(),
         ),
         (
             "VideoCreateRequest",
             cap(
-                |p: &mut VideoCreateParams| p.max_cost = m(),
+                |p: &mut VideoCreateParams| p.max_cost_estimate = m(),
                 Default::default(),
             )
-            .max_cost
+            .max_cost_estimate
             .is_some(),
         ),
         (
             "VideoCreateMultipartRequest",
             cap(
-                |p: &mut VideoCreateParams| p.max_cost = m(),
+                |p: &mut VideoCreateParams| p.max_cost_estimate = m(),
                 Default::default(),
             )
-            .max_cost
+            .max_cost_estimate
             .is_some(),
         ),
         // POST /v1/videos/generations is an alias of POST /v1/tasks; the SDK sends tasks().create.
         (
             "VideoGenerationRequest",
             cap(
-                |p: &mut TaskCreateParams| p.max_cost = m(),
+                |p: &mut TaskCreateParams| p.max_cost_estimate = m(),
                 Default::default(),
             )
-            .max_cost
+            .max_cost_estimate
             .is_some(),
         ),
     ]);
@@ -519,12 +525,14 @@ fn every_billable_request_takes_max_cost() {
         .as_object()
         .unwrap()
         .iter()
-        .filter(|(name, s)| name.ends_with("Request") && s["properties"].get("max_cost").is_some())
+        .filter(|(name, s)| {
+            name.ends_with("Request") && s["properties"].get("max_cost_estimate").is_some()
+        })
         .map(|(name, _)| name.as_str())
         .collect();
     let known: BTreeSet<&str> = mapped.keys().copied().collect();
     assert_eq!(
         billable, known,
-        "request schemas taking max_cost vs the params types mapped here"
+        "request schemas taking max_cost_estimate vs the params types mapped here"
     );
 }

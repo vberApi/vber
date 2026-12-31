@@ -15,7 +15,7 @@ use crate::types::{File, Money, Task, TaskStatus};
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// The classes of the platform's error table. A class matches itself and the classes above it
-/// with [`ErrorKind::is`]: `MaxCostExceeded` is also `Billing`, `QueueFull` is also `RateLimit`,
+/// with [`ErrorKind::is`]: `MaxCostEstimateExceeded` is also `Billing`, `QueueFull` is also `RateLimit`,
 /// `ModelRetired` is also `NotFound`, `ContentRejected` is also `Unprocessable`, every 5xx class is also `Server`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -26,9 +26,9 @@ pub enum ErrorKind {
     Authentication,
     /// 402: balance, spend limit or account restriction.
     Billing,
-    /// 402 `max_cost_exceeded`: the estimate is above the request's `max_cost`; nothing ran or was
+    /// 402 `max_cost_estimate_exceeded`: the estimate is above the request's `max_cost_estimate`; nothing ran or was
     /// charged.
-    MaxCostExceeded,
+    MaxCostEstimateExceeded,
     /// 403.
     PermissionDenied,
     /// 404.
@@ -71,7 +71,7 @@ impl ErrorKind {
     pub fn parent(self) -> Option<ErrorKind> {
         use ErrorKind::*;
         match self {
-            MaxCostExceeded => Some(Billing),
+            MaxCostEstimateExceeded => Some(Billing),
             TaskNotCancellable => Some(Conflict),
             QueueFull => Some(RateLimit),
             ModelRetired => Some(NotFound),
@@ -102,7 +102,7 @@ impl ErrorKind {
             | "invalid_json" => BadRequest,
             "invalid_api_key" | "revoked_api_key" => Authentication,
             "insufficient_balance" | "spend_limit_exceeded" | "account_restricted" => Billing,
-            "max_cost_exceeded" => MaxCostExceeded,
+            "max_cost_estimate_exceeded" => MaxCostEstimateExceeded,
             "account_suspended" | "ip_not_allowed" | "scope_not_allowed" => PermissionDenied,
             "model_not_found" | "resource_not_found" => NotFound,
             "model_retired" => ModelRetired,

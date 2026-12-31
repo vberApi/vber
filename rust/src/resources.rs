@@ -302,7 +302,7 @@ impl Images<'_> {
             opt("size", p.size.map(Value::from));
             opt("response_format", p.response_format.map(Value::from));
             opt("user", p.user.map(Value::from));
-            opt("max_cost", p.max_cost.map(Value::from));
+            opt("max_cost_estimate", p.max_cost_estimate.map(Value::from));
             for (k, v) in p.extra {
                 body.entry(k).or_insert(v);
             }
@@ -318,7 +318,7 @@ impl Images<'_> {
             ("size", p.size),
             ("response_format", p.response_format),
             ("user", p.user),
-            ("max_cost", p.max_cost),
+            ("max_cost_estimate", p.max_cost_estimate),
         ]);
         let mut files = BTreeMap::from([("image", p.image_files.iter().collect::<Vec<_>>())]);
         if let Some(m) = &p.mask_file {
@@ -370,7 +370,7 @@ fn transcription_call(p: &TranscriptionParams) -> Call {
         ("response_format", p.response_format.clone()),
         ("temperature", p.temperature.map(|t| t.to_string())),
         ("user", p.user.clone()),
-        ("max_cost", p.max_cost.clone()),
+        ("max_cost_estimate", p.max_cost_estimate.clone()),
     ]);
     let (body, ctype) = multipart::encode(
         &fields,
@@ -901,7 +901,7 @@ impl<'a> Videos<'a> {
             ("size", p.size.clone()),
             ("webhook_url", p.webhook_url.clone()),
             ("user", p.user.clone()),
-            ("max_cost", p.max_cost.clone()),
+            ("max_cost_estimate", p.max_cost_estimate.clone()),
         ]);
         let mut extra = p.extra.clone();
         if !p.metadata.is_empty() {

@@ -74,15 +74,15 @@ def test_quotes_send_dry_run(make_client) -> None:
     assert [r.url.path for r in rec.calls] == ["/v1/chat/completions", "/v1/tasks", "/v1/images/generations", "/v1/embeddings", "/v1/audio/speech", "/v1/videos", "/v1/messages", "/v1/responses"]
 
 
-def test_quote_states_charge_basis_and_max_cost(make_client) -> None:
+def test_quote_states_charge_basis_and_max_cost_estimate(make_client) -> None:
     c, rec = make_client(lambda r, i: respond(fixture("task_quote" if r.url.path == "/v1/tasks" else "chat_quote")))
-    q = c.tasks.quote(model="v", input={"prompt": "x"}, max_cost="5.0000")
-    assert rec.json(0)["max_cost"] == "5.0000" and rec.json(0)["dry_run"] is True
-    assert q.charge_basis == "actual_usage" and q.max_cost == "5.0000"
-    assert c.chat.completions.quote(model="dev-chat", messages=MSGS).max_cost is None
+    q = c.tasks.quote(model="v", input={"prompt": "x"}, max_cost_estimate="5.0000")
+    assert rec.json(0)["max_cost_estimate"] == "5.0000" and rec.json(0)["dry_run"] is True
+    assert q.charge_basis == "actual_usage" and q.max_cost_estimate == "5.0000"
+    assert c.chat.completions.quote(model="dev-chat", messages=MSGS).max_cost_estimate is None
 
 
-def test_max_cost_reaches_every_billable_call(make_client, tmp_path: Path) -> None:
+def test_max_cost_estimate_reaches_every_billable_call(make_client, tmp_path: Path) -> None:
     def handler(r: httpx.Request, i: int) -> httpx.Response:
         p = r.url.path
         stream = r.headers.get("accept") == "text/event-stream"
@@ -94,34 +94,34 @@ def test_max_cost_reaches_every_billable_call(make_client, tmp_path: Path) -> No
 
     c, rec = make_client(handler)
     cap = "0.5000"
-    c.chat.completions.create(model="dev-chat", messages=MSGS, max_cost=cap)
-    c.chat.completions.stream(model="dev-chat", messages=MSGS, max_cost=cap).final_completion()
-    c.embeddings.create(model="e", input="x", max_cost=cap)
-    c.images.generate(model="i", prompt="x", max_cost=cap)
-    c.images.edit(model="i", prompt="x", image="https://example.com/a.png", max_cost=cap)
-    c.images.edit(model="i", prompt="x", image=b"\x01", max_cost=cap)
-    c.audio.speech.create(model="s", input="x", voice="v", max_cost=cap)
-    c.audio.transcriptions.create(file=b"\x01", model="t", max_cost=cap)
-    c.tasks.create(model="v", input={"prompt": "x"}, max_cost=cap)
-    c.videos.create(model="v", prompt="x", max_cost=cap)
-    c.videos.create(model="v", prompt="x", input_reference=b"\x01", max_cost=cap)
-    c.messages.create(model="dev-chat", max_tokens=8, messages=MSGS, max_cost=cap)
-    c.responses.create(model="dev-chat", input="x", max_cost=cap)
+    c.chat.completions.create(model="dev-chat", messages=MSGS, max_cost_estimate=cap)
+    c.chat.completions.stream(model="dev-chat", messages=MSGS, max_cost_estimate=cap).final_completion()
+    c.embeddings.create(model="e", input="x", max_cost_estimate=cap)
+    c.images.generate(model="i", prompt="x", max_cost_estimate=cap)
+    c.images.edit(model="i", prompt="x", image="https://example.com/a.png", max_cost_estimate=cap)
+    c.images.edit(model="i", prompt="x", image=b"\x01", max_cost_estimate=cap)
+    c.audio.speech.create(model="s", input="x", voice="v", max_cost_estimate=cap)
+    c.audio.transcriptions.create(file=b"\x01", model="t", max_cost_estimate=cap)
+    c.tasks.create(model="v", input={"prompt": "x"}, max_cost_estimate=cap)
+    c.videos.create(model="v", prompt="x", max_cost_estimate=cap)
+    c.videos.create(model="v", prompt="x", input_reference=b"\x01", max_cost_estimate=cap)
+    c.messages.create(model="dev-chat", max_tokens=8, messages=MSGS, max_cost_estimate=cap)
+    c.responses.create(model="dev-chat", input="x", max_cost_estimate=cap)
     assert len(rec.calls) == 13
     for i, call in enumerate(rec.calls):
         if call.headers["content-type"].startswith("multipart/form-data"):
-            assert b'name="max_cost"\r\n\r\n0.5000\r\n' in call.content, call.url.path
+            assert b'name="max_cost_estimate"\r\n\r\n0.5000\r\n' in call.content, call.url.path
         else:
-            assert rec.json(i)["max_cost"] == cap, call.url.path
+            assert rec.json(i)["max_cost_estimate"] == cap, call.url.path
 
 
-def test_max_cost_exceeded_is_typed_and_not_retried(make_client) -> None:
-    c, rec = make_client(lambda r, i: respond(fixture("error_402_max_cost")), max_retries=2)
-    with pytest.raises(vber.MaxCostExceededError) as ei:
-        c.images.generate(model="i", prompt="x", max_cost="0.0001")
+def test_max_cost_estimate_exceeded_is_typed_and_not_retried(make_client) -> None:
+    c, rec = make_client(lambda r, i: respond(fixture("error_402_max_cost_estimate")), max_retries=2)
+    with pytest.raises(vber.MaxCostEstimateExceededError) as ei:
+        c.images.generate(model="i", prompt="x", max_cost_estimate="0.0001")
     e = ei.value
     assert isinstance(e, vber.BillingError)
-    assert (e.status, e.code, e.param) == (402, "max_cost_exceeded", "max_cost")
+    assert (e.status, e.code, e.param) == (402, "max_cost_estimate_exceeded", "max_cost_estimate")
     assert len(rec.calls) == 1
 
 
@@ -189,10 +189,10 @@ def test_wait_polls_and_run_raises(make_client) -> None:
     c, rec = make_client(h)
     t = c.tasks.wait(queued["id"], poll_interval=0.01)
     assert t.status == "succeeded" and polls["n"] == 3
-    # The quote stays beside the charge once the task is terminal; no max_cost was set.
+    # The quote stays beside the charge once the task is terminal; no max_cost_estimate was set.
     # It is an estimate, not a cap, so the charge may differ from it.
-    assert t.cost is not None and t.cost_estimate is not None and t.max_cost is None
-    assert vber.Task.from_dict({**done, "max_cost": "0.5000"}).max_cost == "0.5000"
+    assert t.cost is not None and t.cost_estimate is not None and t.max_cost_estimate is None
+    assert vber.Task.from_dict({**done, "max_cost_estimate": "0.5000"}).max_cost_estimate == "0.5000"
 
     failed = {**done, "status": "failed", "output": None, "cost": "0.0000", "error": {"type": "api_error", "code": "generation_failed", "message": "Generation failed."}}
     c, rec = make_client(lambda r, i: httpx.Response(200, json=failed))

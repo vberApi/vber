@@ -13,7 +13,7 @@ final class Transcriptions extends Resource
     /**
      * Transcribes audio. `file` is a FileInput; text, srt and vtt formats return the plain text.
      *
-     * @param array<string, mixed> $params file, model, language, prompt, response_format, temperature, max_cost
+     * @param array<string, mixed> $params file, model, language, prompt, response_format, temperature, max_cost_estimate
      * @param array<string, mixed> $options
      */
     public function create(array $params, array $options = []): TranscriptionResponse|string

@@ -3,7 +3,7 @@ title: Rust SDK
 description: 官方 Rust 用戶端：以 tokio 非同步執行、有型別的請求與回應，預設使用 rustls。
 sdk: rust
 package: vber
-version: 0.3.2
+version: 0.4.0
 install: cargo add vber
 order: 6
 ---
@@ -21,7 +21,7 @@ cargo add tokio --features macros,rt-multi-thread
 cargo add serde_json  # the json! macro for model inputs
 ```
 
-預設使用 rustls 處理 TLS；`vber = { version = "0.3", default-features = false, features = ["native-tls"] }`
+預設使用 rustls 處理 TLS；`vber = { version = "0.4", default-features = false, features = ["native-tls"] }`
 則改用作業系統的 TLS。
 
 使用 Rust 1.85 至 1.87 且專案為 edition 2021 時，請先在 `Cargo.toml` 的 `[package]`（或 `[workspace]`）加上
@@ -207,30 +207,31 @@ q.charge_basis;  // "actual_usage": the charge is the price of what the model ac
 
 `chat().completions()`、`embeddings()`、`images()`、`audio().speech()`、`tasks()`、`videos()`、
 `messages()` 與 `responses()` 都提供這個方法。報價並非上限：最終扣費依實際用量（token、圖片、輸出秒數……）
-計算，通常低於報價，只有在模型用量超過預估時才會高於報價——除非這次呼叫帶有 `max_cost`，扣費絕不超過它。
+計算，通常低於報價，模型用量超過預估時則會高於報價——無論這次呼叫是否帶有 `max_cost_estimate`。
 
-## 費用上限
+## 預估上限
 
-每個計費的 params struct 都有 `max_cost`，也就是這次呼叫最多可以扣多少美元（字串，最多四位小數；
-`None` 代表不設上限）。預估高於它的請求會在任何工作開始之前以 `ErrorKind::MaxCostExceeded`（402，同時符合
-`ErrorKind::Billing`）失敗；串流會在下一段輸出將超過它時停止（finish reason 為 `length`）；扣費絕不超過它。
+每個計費的 params struct 都有 `max_cost_estimate`，也就是這次呼叫的預估上限，單位為美元（字串，最多四位小數；
+`None` 代表不設上限）。預估高於它的請求會在任何工作開始之前以 `ErrorKind::MaxCostEstimateExceeded`（402，同時符合
+`ErrorKind::Billing`）失敗；未帶 `max_tokens` 的聊天，其輸出長度限制會調低到它負擔得起的範圍（可能以 finish reason `length` 結束）。
+它只檢查預估：扣費依實際用量計算，可能高於它。
 由 Agent 或批次作業發出的每個呼叫都應設定它。
 
 ```rust
 let params = TaskCreateParams {
     model: "seedance-2-5".into(),
     input: input.clone(),
-    max_cost: Some("1.5000".into()),
+    max_cost_estimate: Some("1.5000".into()),
     ..Default::default()
 };
 match client.tasks().run(params, WaitOptions::new()).await {
     Ok(task) => println!("{} {:?}", task.id, task.cost),
-    Err(err) if err.is(ErrorKind::MaxCostExceeded) => {} // nothing ran, nothing was charged
+    Err(err) if err.is(ErrorKind::MaxCostEstimateExceeded) => {} // nothing ran, nothing was charged
     Err(err) => return Err(err),
 }
 ```
 
-帶有 `max_cost` 的 `quote` 會回傳設了上限之請求的報價（`q.max_cost`）；預估高於上限時則回傳同一個錯誤。
+帶有 `max_cost_estimate` 的 `quote` 會回傳帶著這個預估上限送出之請求的報價（`q.max_cost_estimate`）；預估高於它時則回傳同一個錯誤。
 
 ## 影片與其他長時間任務
 
@@ -549,6 +550,9 @@ let detail = client.models().get("seedance-2-5", None).await?; // input_schema, 
 是它停止服務的時間：屆時模型會從清單移除，呼叫它在 90 天內會得到 `model_retired`，之後則是 `model_not_found`。`replacement` 是建議改用的模型 ID，
 有指定時才會出現。
 
+`status` 為 `"preview"` 的模型是你的帳戶可在上架前呼叫的模型：它不會出現在列表中，只有詳情會是這個狀態，
+參數與價格仍可能調整。對不能呼叫它的帳戶而言，這個名稱不存在（`model_not_found`）。
+
 ## 相容介面
 
 也提供 OpenAI Videos、Anthropic Messages 與 OpenAI Responses，方便沿用既有的程式碼：
@@ -592,7 +596,7 @@ resp.output_text();
 | `BadRequest` | 400 | `invalid_parameter`、`missing_parameter`、`unsupported_parameter`、`invalid_json` |
 | `Authentication` | 401 | `invalid_api_key`、`revoked_api_key` |
 | `Billing` | 402 | `insufficient_balance`、`spend_limit_exceeded`、`account_restricted` |
-| `MaxCostExceeded` | 402 | `max_cost_exceeded` |
+| `MaxCostEstimateExceeded` | 402 | `max_cost_estimate_exceeded` |
 | `PermissionDenied` | 403 | `account_suspended`、`ip_not_allowed`、`scope_not_allowed` |
 | `NotFound` | 404 | `model_not_found`、`resource_not_found` |
 | `ModelRetired` | 404 | `model_retired` |
@@ -608,7 +612,7 @@ resp.output_text();
 | `ServiceUnavailable` | 503 | `service_unavailable` |
 | `GatewayTimeout` | 504 | `timeout` |
 
-`MaxCostExceeded` 同時符合 `Billing`，422 類別符合 `Unprocessable`，5xx 類別符合 `Server`。傳輸層的失敗
+`MaxCostEstimateExceeded` 同時符合 `Billing`，422 類別符合 `Unprocessable`，5xx 類別符合 `Server`。傳輸層的失敗
 是 `Error::Connection`（`err.is_connection()`；逾時則另外符合 `err.is_timeout()`）。
 
 `TaskNotCancellable` 同時符合 `Conflict`，`QueueFull` 同時符合 `RateLimit`。呼叫本身從不回傳

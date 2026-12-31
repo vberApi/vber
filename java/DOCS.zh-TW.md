@@ -3,8 +3,8 @@ title: Java SDK
 description: 官方 Java 用戶端：支援 Java 11+，以 java.net.http 實作，透過 Maven 發布。
 sdk: java
 package: ai.vber:vber-sdk
-version: 0.3.2
-install: Maven dependency ai.vber:vber-sdk:0.3.2
+version: 0.4.0
+install: Maven dependency ai.vber:vber-sdk:0.4.0
 order: 5
 ---
 
@@ -20,11 +20,11 @@ English: [`DOCS.md`](DOCS.md)。
 <dependency>
   <groupId>ai.vber</groupId>
   <artifactId>vber-sdk</artifactId>
-  <version>0.3.2</version>
+  <version>0.4.0</version>
 </dependency>
 ```
 
-Gradle：`implementation("ai.vber:vber-sdk:0.3.2")`。
+Gradle：`implementation("ai.vber:vber-sdk:0.4.0")`。
 
 範例中的模型 ID 僅供參考，目前上架的模型請見[模型頁面](https://www.vber.ai/zh-TW/models)。
 
@@ -130,24 +130,23 @@ quote.costEstimate(); // "1.4071": a conservative estimate, not a cap
 quote.chargeBasis();  // "actual_usage": the charge is the price of what the model actually used
 ```
 
-報價並非上限：最終扣費依實際用量（token、圖片、輸出秒數……）計算，通常低於報價，只有在模型用量超過
-預估時才會高於報價——除非這次呼叫帶有 `max_cost`，扣費絕不超過它。
+報價並非上限：最終扣費依實際用量（token、圖片、輸出秒數……）計算，通常低於報價，模型用量超過預估時則會高於報價——無論這次呼叫是否帶有 `max_cost_estimate`。
 
-## 費用上限
+## 預估上限
 
-每個計費的參數 builder 都有 `maxCost(String)`，也就是這次呼叫最多可以扣多少美元（最多四位小數）。
-預估高於它的請求會在任何工作開始之前拋出 `MaxCostExceededException`（402）；串流會在下一段輸出將超過它時
-停止（finish reason 為 `length`）；扣費絕不超過它。由 Agent 或批次作業發出的每個呼叫都應設定它。
+每個計費的參數 builder 都有 `maxCostEstimate(String)`，也就是這次呼叫的預估上限，單位為美元（最多四位小數）。
+預估高於它的請求會在任何工作開始之前拋出 `MaxCostEstimateExceededException`（402）；未帶 `max_tokens` 的聊天，其輸出長度限制會調低到它負擔得起的範圍（可能以 finish reason `length` 結束）。
+它只檢查預估：扣費依實際用量計算，可能高於它。由 Agent 或批次作業發出的每個呼叫都應設定它。
 
 ```java
 try {
-    Task task = client.tasks().run(TaskCreateParams.of("seedance-2-5", Map.of("prompt", prompt, "duration", 10)).maxCost("3.0000"), null);
-} catch (MaxCostExceededException e) {
+    Task task = client.tasks().run(TaskCreateParams.of("seedance-2-5", Map.of("prompt", prompt, "duration", 10)).maxCostEstimate("3.0000"), null);
+} catch (MaxCostEstimateExceededException e) {
     System.out.println(e.getMessage()); // nothing ran, nothing was charged
 }
 ```
 
-帶有 `maxCost` 的 `quote()` 會回傳設了上限之請求的報價（`quote.maxCost()`）；預估高於上限時則拋出同一個例外。
+帶有 `maxCostEstimate` 的 `quote()` 會回傳帶著這個預估上限送出之請求的報價（`quote.maxCostEstimate()`）；預估高於它時則拋出同一個例外。
 
 ## 影片與其他長時間任務
 
@@ -386,6 +385,9 @@ ModelDetail detail = client.models().retrieve("seedance-2-5"); // inputSchema(),
 是它停止服務的時間：屆時模型會從清單移除，呼叫它在 90 天內會得到 `model_retired`，之後則是 `model_not_found`。`replacement()` 是建議改用的模型 ID，
 有指定時才會出現。
 
+`status()` 為 `"preview"` 的模型是你的帳戶可在上架前呼叫的模型：它不會出現在列表中，只有詳情會是這個狀態，
+參數與價格仍可能調整。對不能呼叫它的帳戶而言，這個名稱不存在（`model_not_found`）。
+
 ## 相容介面
 
 也提供 OpenAI Videos、Anthropic Messages 與 OpenAI Responses，方便沿用既有的程式碼：
@@ -416,7 +418,7 @@ API 錯誤是 `ApiException`（`status()`、`type()`、`code()`、`param()`、`r
 | `BadRequestException` | 400 | `invalid_parameter`、`missing_parameter`、`unsupported_parameter`、`invalid_json` |
 | `AuthenticationException` | 401 | `invalid_api_key`、`revoked_api_key` |
 | `BillingException` | 402 | `insufficient_balance`、`spend_limit_exceeded`、`account_restricted` |
-| `MaxCostExceededException` | 402 | `max_cost_exceeded` |
+| `MaxCostEstimateExceededException` | 402 | `max_cost_estimate_exceeded` |
 | `PermissionDeniedException` | 403 | `account_suspended`、`ip_not_allowed`、`scope_not_allowed` |
 | `NotFoundException` | 404 | `model_not_found`、`resource_not_found` |
 | `ModelRetiredException` | 404 | `model_retired` |
@@ -432,7 +434,7 @@ API 錯誤是 `ApiException`（`status()`、`type()`、`code()`、`param()`、`r
 | `ServiceUnavailableException` | 503 | `service_unavailable` |
 | `GatewayTimeoutException` | 504 | `timeout` |
 
-`MaxCostExceededException` 繼承 `BillingException`，422 類別繼承 `UnprocessableEntityException`，5xx
+`MaxCostEstimateExceededException` 繼承 `BillingException`，422 類別繼承 `UnprocessableEntityException`，5xx
 類別繼承 `ServerException`。傳輸層的失敗是 `ConnectionException` 與繼承它的 `ApiTimeoutException`，讀取回應主體
 或串流途中斷線時也一樣；以上全部都繼承 `VberException`。
 

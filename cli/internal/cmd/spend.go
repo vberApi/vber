@@ -19,33 +19,41 @@ import (
 
 // spendOpts are the spending controls of every command that runs a model.
 type spendOpts struct {
-	maxCost string // --max-cost as typed ("" when not given)
-	yes     bool   // --yes: run without the confirmation prompt
+	maxCostEstimate string // --max-cost-estimate as typed ("" when not given)
+	yes             bool   // --yes: run without the confirmation prompt
 }
 
 func (s *spendOpts) flags(fs *pflag.FlagSet, confirm bool) {
-	fs.StringVar(&s.maxCost, "max-cost", "", "never charge more than this many `usd`, e.g. 0.50 (refused before running when the estimate is higher; none: no cap)")
+	fs.StringVar(&s.maxCostEstimate, "max-cost-estimate", "", "refuse the request when its cost estimate is above this many `usd`, e.g. 0.50 (a limit on the estimate: the charge follows actual usage; none: no limit)")
 	if confirm {
 		fs.BoolVarP(&s.yes, "yes", "y", false, "run without asking, whatever the estimate")
 	}
 }
 
-// spendCap is the max_cost a request is sent with and where it came from ("" when uncapped).
-type spendCap struct {
+// estimateLimit is the max_cost_estimate a request is sent with and where it came from ("" when none).
+// It limits the estimate, not the charge: the API refuses a request whose estimate is above it, and
+// the charge follows actual usage.
+type estimateLimit struct {
 	usd    string // 4 decimals, e.g. "0.5000"
-	source string // "--max-cost", "VBER_MAX_COST", "profile" or capConfirmed
+	source string // "--max-cost-estimate", "VBER_MAX_COST_ESTIMATE", "profile" or limitConfirmed
 }
 
-// capConfirmed is the source of a cap set by answering yes to "Up to $X": the confirmed estimate.
-const capConfirmed = "confirmed"
+// limitConfirmed is the source of a limit set by answering yes to "Estimate $X": the confirmed estimate.
+const limitConfirmed = "confirmed"
 
-// resolveCap picks the request's max_cost: --max-cost, else VBER_MAX_COST, else the profile's
-// max_cost. "none" (flag or variable) removes a cap set further down for this command.
-func (a *App) resolveCap(flag string) (spendCap, error) {
+// resolveLimit picks the request's max_cost_estimate: --max-cost-estimate, else VBER_MAX_COST_ESTIMATE, else the profile's
+// max_cost_estimate. "none" (flag or variable) removes a limit set further down for this command.
+func (a *App) resolveLimit(flag string) (estimateLimit, error) {
+	// surface:former-name — the variable's former name is said out loud, never dropped, or a limit
+	// someone relies on would stop refusing requests without a word.
+	if strings.TrimSpace(a.env("MAX_COST")) != "" {
+		return estimateLimit{}, usageErr(brand.EnvPrefix + "MAX_COST was renamed " + brand.EnvPrefix +
+			"MAX_COST_ESTIMATE: it limits the cost estimate, not the charge, which follows actual usage")
+	}
 	sources := []struct{ value, name string }{
-		{flag, "--max-cost"},
-		{a.env("MAX_COST"), brand.EnvPrefix + "MAX_COST"},
-		{a.profile().MaxCost, "profile"},
+		{flag, "--max-cost-estimate"},
+		{a.env("MAX_COST_ESTIMATE"), brand.EnvPrefix + "MAX_COST_ESTIMATE"},
+		{a.profile().MaxCostEstimate, "profile"},
 	}
 	for _, s := range sources {
 		v := strings.TrimSpace(s.value)
@@ -53,38 +61,38 @@ func (a *App) resolveCap(flag string) (spendCap, error) {
 			continue
 		}
 		if strings.EqualFold(v, "none") {
-			a.cap = spendCap{}
-			return a.cap, nil
+			a.limit = estimateLimit{}
+			return a.limit, nil
 		}
 		usd, n, err := ui.ParseLimit(v)
 		if err != nil {
-			return spendCap{}, usageErr(s.name + ": " + err.Error())
+			return estimateLimit{}, usageErr(s.name + ": " + err.Error())
 		}
 		if n <= 0 {
-			return spendCap{}, usageErr(s.name + " must be above 0 (none removes the cap)")
+			return estimateLimit{}, usageErr(s.name + " must be above 0 (none removes the limit)")
 		}
-		a.cap = spendCap{usd: usd, source: s.name}
-		return a.cap, nil
+		a.limit = estimateLimit{usd: usd, source: s.name}
+		return a.limit, nil
 	}
-	a.cap = spendCap{}
-	return a.cap, nil
+	a.limit = estimateLimit{}
+	return a.limit, nil
 }
 
-// capHint says how to raise the cap that refused a request (max_cost_exceeded).
-func (a *App) capHint() string {
+// limitHint says how to raise the limit that refused a request (max_cost_estimate_exceeded).
+func (a *App) limitHint() string {
 	bin := brand.Binary
 	smaller := "or make the request smaller (fewer output tokens, a shorter or lower-resolution video …)"
-	switch a.cap.source {
-	case capConfirmed:
+	switch a.limit.source {
+	case limitConfirmed:
 		// The estimate rose between the confirmation and the run (the price changed, or the media
 		// were measured): nothing ran; a new run shows the new estimate before asking again.
-		return "the estimate is now above the " + ui.Money(a.cap.usd) + " you confirmed; run it again to see the new price"
-	case brand.EnvPrefix + "MAX_COST":
-		return "raise " + brand.EnvPrefix + "MAX_COST (now " + a.cap.usd + ") " + smaller
+		return "the estimate is now above the " + ui.Money(a.limit.usd) + " you confirmed; run it again to see the new price"
+	case brand.EnvPrefix + "MAX_COST_ESTIMATE":
+		return "raise " + brand.EnvPrefix + "MAX_COST_ESTIMATE (now " + a.limit.usd + ") " + smaller
 	case "profile":
-		return "raise the profile's cap (" + bin + " config set max_cost <usd>, now " + a.cap.usd + ") or pass --max-cost, " + smaller
+		return "raise the profile's limit (" + bin + " config set max_cost_estimate <usd>, now " + a.limit.usd + ") or pass --max-cost-estimate, " + smaller
 	}
-	return "raise --max-cost " + smaller
+	return "raise --max-cost-estimate " + smaller
 }
 
 // canAsk reports whether a person can answer a prompt: standard input and error are terminals and
@@ -108,26 +116,28 @@ func (a *App) confirmAbove() ui.Nano {
 
 // spendCheck is what confirmSpend learnt before a run.
 type spendCheck struct {
-	note string // for the status line: "estimate $0.0360", or "up to $1.3955" once confirmed
-	// bound is the confirmed estimate (4 decimals): the run is sent with it as max_cost, so the
-	// amount the person agreed to is the most it can be charged. "" when nothing was confirmed.
-	bound string
+	note string // for the status line: "estimate $0.0360"
+	// confirmed is the estimate the person agreed to (4 decimals): the run is sent with it as
+	// max_cost_estimate, so the request is refused if its estimate has risen above what they agreed
+	// to. It does not limit the charge, which follows actual usage. "" when nothing was confirmed.
+	confirmed string
 }
 
-// cap is the max_cost the run goes out with: the confirmed amount, else the resolved cap.
-func (c spendCheck) cap(resolved spendCap) spendCap {
-	if c.bound == "" {
+// limit is the max_cost_estimate the run goes out with: the confirmed estimate, else the resolved one.
+func (c spendCheck) limit(resolved estimateLimit) estimateLimit {
+	if c.confirmed == "" {
 		return resolved
 	}
-	return spendCap{usd: c.bound, source: capConfirmed}
+	return estimateLimit{usd: c.confirmed, source: limitConfirmed}
 }
 
 // confirmSpend prices a run before it starts when a person is at the terminal. An estimate at or
-// above confirm_above is shown as "Up to $X" and must be confirmed; a yes binds it: the run is sent
-// with max_cost = X (never above a cap already set, since a higher estimate was refused), because
-// the charge follows actual usage and could otherwise exceed the amount agreed to. A smaller
-// estimate is not asked about and comes back as a note for the status line ("estimate $0.0360").
-// Scripts, pipes, --json and --yes skip the dry run: max_cost still bounds what they can be charged.
+// above confirm_above is shown as "Estimate $X" and must be confirmed; after a yes the run is sent
+// with max_cost_estimate = X (at or below a limit already set, since a higher estimate was refused),
+// so it is refused if its estimate has risen above what the person agreed to. The charge still
+// follows actual usage and can differ from the estimate. A smaller estimate is not asked about and
+// comes back as a note for the status line ("estimate $0.0360"). Scripts, pipes, --json and --yes
+// skip the dry run: a max_cost_estimate they set still refuses a request whose estimate is above it.
 // The dry run goes out under its own idempotency key, so the run that follows keeps the caller's.
 func (a *App) confirmSpend(ctx context.Context, client *api.Client, model, path string, quoteBody any, yes bool) (spendCheck, error) {
 	if yes || !a.canAsk() {
@@ -143,7 +153,7 @@ func (a *App) confirmSpend(ctx context.Context, client *api.Client, model, path 
 	if err := json.Unmarshal(res.Body, &q); err != nil || q.Object != "quote" {
 		return spendCheck{}, errors.New("unexpected answer to the dry run")
 	}
-	bound, est, err := ui.ParseLimit(q.CostEstimate) // 4 decimals: the max_cost form
+	confirmed, est, err := ui.ParseLimit(q.CostEstimate) // 4 decimals: the max_cost_estimate form
 	if err != nil {
 		return spendCheck{}, fmt.Errorf("unexpected estimate %q", q.CostEstimate)
 	}
@@ -151,7 +161,7 @@ func (a *App) confirmSpend(ctx context.Context, client *api.Client, model, path 
 		return spendCheck{note: "estimate " + ui.Money(q.CostEstimate)}, nil
 	}
 	st := a.errs()
-	parts := []string{st.Dim("Up to ") + st.AccentBold(ui.Money(q.CostEstimate)), st.Dim("charged on actual usage")}
+	parts := []string{st.Dim("Estimate ") + st.AccentBold(ui.Money(q.CostEstimate)), st.Dim("charged on actual usage")}
 	fmt.Fprintln(a.Stderr, "  "+strings.Join(parts, "  "+st.Dim(ui.GlyphDot)+"  "))
 	ok, err := a.ask(ctx, "Run "+model+"?")
 	if err != nil {
@@ -161,9 +171,9 @@ func (a *App) confirmSpend(ctx context.Context, client *api.Client, model, path 
 		return spendCheck{}, errDeclined
 	}
 	if est == 0 {
-		bound = "" // a free request: max_cost must be above 0, and there is nothing to bound
+		confirmed = "" // a free request: max_cost_estimate must be above 0, and there is nothing to check
 	}
-	return spendCheck{note: "up to " + ui.Money(q.CostEstimate), bound: bound}, nil
+	return spendCheck{note: "estimate " + ui.Money(q.CostEstimate), confirmed: confirmed}, nil
 }
 
 // withNote appends a dim note to a status line ("Generating with m · estimate $0.0360").

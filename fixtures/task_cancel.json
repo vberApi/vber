@@ -26,7 +26,7 @@
       "error": null,
       "cost": "0.0000",
       "cost_estimate": "0.0472",
-      "max_cost": null,
+      "max_cost_estimate": null,
       "currency": "USD",
       "usage": null,
       "created_at": 1797816792,

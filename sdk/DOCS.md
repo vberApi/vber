@@ -3,7 +3,7 @@ title: Go SDK
 description: The official Go client — standard library only, context-aware, iterators for pagination.
 sdk: go
 package: go.vber.ai/sdk
-version: 0.3.2
+version: 0.4.0
 install: go get go.vber.ai/sdk
 order: 3
 ---
@@ -128,25 +128,26 @@ fmt.Println(q.ChargeBasis)  // "actual_usage": the charge is the price of what t
 
 Available on `Chat.Completions`, `Embeddings`, `Images`, `Audio.Speech`, `Tasks`, `Videos`,
 `Messages` and `Responses`. The quote is not a cap: the final charge follows the actual usage
-(tokens, images, output seconds …), usually below the quote, and above it only when the model used
-more than estimated — unless the call carries `max_cost`, which the charge never exceeds.
+(tokens, images, output seconds …), usually below the quote, and above it when the model used more than estimated, whether or not the call carries `max_cost_estimate`.
 
-## Max cost
+## Estimate limit
 
-Every billable params struct has `MaxCost`, the most the call may charge in USD (a string with at
-most 4 decimals; empty means no cap). A request whose estimate is above it fails with
-`ErrMaxCostExceeded` (402, also `ErrBilling`) before any work; a stream stops where the next output
-would pass it (finish reason `length`); the charge never exceeds it. Set it on every call an agent or
-a batch job makes.
+Every billable params struct has `MaxCostEstimate`, a limit on the cost estimate of the call in USD
+(a string with at most 4 decimals; empty means no limit). A request whose estimate is above it fails
+with `ErrMaxCostEstimateExceeded` (402, also `ErrBilling`) before any work; a chat sent without
+`max_tokens` has its output limit lowered to what it affords (it may end with finish reason
+`length`). It checks the estimate only: the charge follows the actual usage and can be above it. Set
+it on every call an agent or a batch job makes, so a call whose estimate is higher than expected
+does not start.
 
 ```go
-task, err := client.Tasks.Run(ctx, vber.TaskCreateParams{Model: "seedance-2-5", Input: input, MaxCost: "1.5000"}, vber.WaitOptions{})
-if errors.Is(err, vber.ErrMaxCostExceeded) {
+task, err := client.Tasks.Run(ctx, vber.TaskCreateParams{Model: "seedance-2-5", Input: input, MaxCostEstimate: "1.5000"}, vber.WaitOptions{})
+if errors.Is(err, vber.ErrMaxCostEstimateExceeded) {
 	// nothing ran, nothing was charged
 }
 ```
 
-`Quote` with `MaxCost` returns the quote of the capped request (`q.MaxCost`), or the same error when
+`Quote` with `MaxCostEstimate` returns the quote of the request sent with it (`q.MaxCostEstimate`), or the same error when
 the estimate is above it.
 
 ## Video and other long-running tasks
@@ -435,6 +436,10 @@ A model being retired has `Status` `"deprecated"` and keeps working. `RetiresAt`
 end time is set) is when it stops: from then on it leaves the list and calls to it fail with
 `model_retired` for 90 days, then with `model_not_found`. `Replacement` is the ID of the model to move to, when one is named.
 
+A model with `Status` `"preview"` is one your account may call before it is on sale: it is never in the list, only
+its detail has that status, and its parameters and prices may still change. To an account that may
+not call it the name does not exist (`model_not_found`).
+
 ## Compatibility surfaces
 
 OpenAI Videos, Anthropic Messages and OpenAI Responses are available too, for code that already speaks them:
@@ -460,7 +465,7 @@ API errors are `*vber.APIError` (`Status`, `Type`, `Code`, `Message`, `Param`, `
 | `ErrBadRequest` | 400 | `invalid_parameter`, `missing_parameter`, `unsupported_parameter`, `invalid_json` |
 | `ErrAuthentication` | 401 | `invalid_api_key`, `revoked_api_key` |
 | `ErrBilling` | 402 | `insufficient_balance`, `spend_limit_exceeded`, `account_restricted` |
-| `ErrMaxCostExceeded` | 402 | `max_cost_exceeded` |
+| `ErrMaxCostEstimateExceeded` | 402 | `max_cost_estimate_exceeded` |
 | `ErrPermissionDenied` | 403 | `account_suspended`, `ip_not_allowed`, `scope_not_allowed` |
 | `ErrNotFound` | 404 | `model_not_found`, `resource_not_found` |
 | `ErrModelRetired` | 404 | `model_retired` |
@@ -478,7 +483,7 @@ API errors are `*vber.APIError` (`Status`, `Type`, `Code`, `Message`, `Param`, `
 
 Some classes also match a broader one:
 
-- `ErrMaxCostExceeded` matches `ErrBilling`.
+- `ErrMaxCostEstimateExceeded` matches `ErrBilling`.
 - `ErrTaskNotCancellable` matches `ErrConflict`, and `ErrQueueFull` matches `ErrRateLimit`.
 - The three 422 classes (`ErrIdempotencyKeyReused`, `ErrContentRejected`, `ErrInputUnprocessable`)
   match `ErrUnprocessable`.

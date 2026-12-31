@@ -134,7 +134,7 @@ func groupThousands(v int64) string {
 }
 
 // ParseLimit parses a spending limit a person typed ("0.5", "$2", "0.0100"): a plain USD amount
-// with at most 7 integer digits and 4 decimals (the API's max_cost form). It returns the amount with
+// with at most 7 integer digits and 4 decimals (the API's max_cost_estimate form). It returns the amount with
 // exactly 4 decimals ("0.5000") and in nano-dollars.
 func ParseLimit(s string) (string, Nano, error) {
 	t := strings.TrimPrefix(strings.TrimSpace(s), "$")

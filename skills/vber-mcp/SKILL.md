@@ -16,22 +16,25 @@ floats. Treat each paid call as a purchase you make on the user's behalf.
 
 1. **Quote first.** Before `generate_chat`, `generate_image`, `generate_speech`,
    `generate_embeddings`, `create_task` or `create_video_task`,
-   call `estimate_cost` with the same `model`, `input` and `max_cost`. It is free and runs nothing.
+   call `estimate_cost` with the same `model`, `input` and `max_cost_estimate`. It is free and runs nothing.
    `cost_estimate` is a conservative estimate, not a cap: the final charge is the price of what the
    model actually used (`charge_basis: actual_usage`), usually lower, but higher when the model
-   produced more than requested — unless the call carries `max_cost` (rule 3).
-2. **Say the amount.** Tell the user what a call will cost before you make it, unless they already
+   used more than estimated — whether or not the call carries `max_cost_estimate` (rule 3).
+2. **Say the amount.** Tell the user what a call is estimated to cost before you make it, unless they already
    agreed to that kind of spend in this conversation. Several calls: give the total.
-3. **Cap every paid call.** Pass `max_cost` (USD, e.g. `"0.5000"`) to every spending tool, set to
-   what the user agreed to for that call. A call whose estimate is above it is refused with
-   `max_cost_exceeded` before anything runs; a chat stops where the next output would pass it; the
-   charge never exceeds it. Never raise it on your own: ask the user.
+3. **Send the agreed estimate with every paid call.** Pass `max_cost_estimate` (USD, e.g. `"0.5000"`) to
+   every spending tool, set to the estimate the user agreed to for that call. A call whose estimate is
+   above it is refused with `max_cost_estimate_exceeded` before anything runs, so the call does not start
+   if its estimate has risen above what the user agreed to; a chat sent without `max_tokens` has its
+   output limit lowered to what the amount affords. It is a limit on the estimate, not on the charge:
+   the charge follows actual usage and can be above it, so report the `cost` of the result. Never raise
+   it on your own: ask the user.
 4. **Stop at an approval.** When `estimate_cost` answers `would_be_refused`, an approval would not help:
    tell the user what blocks the call (its `code`) and offer the link of rule 7. A spending tool may return `"status": "approval_required"`. Nothing ran
    and nothing was charged. Give the user `approve_url`, explain `reason` and `cost_estimate`, and
    wait. When they say it is approved (or `get_approval` says `approved`), repeat **exactly** the same
    call with `"approval_id"` added. The approval covers that request — the tool and every argument it
-   sends to the API (`model`, `input`, `max_cost`, `webhook_url`, `metadata` …): a call that changes
+   sends to the API (`model`, `input`, `max_cost_estimate`, `webhook_url`, `metadata` …): a call that changes
    any of them is refused. Only `wait_seconds` may differ; `idempotency_key` follows rule 6.
 5. **Never work around a limit.** Do not split a request, lower quality without asking, switch keys
    or call again in a loop to get under `per_call_limit` or `daily_limit`. Ask the user, and offer
@@ -50,9 +53,9 @@ floats. Treat each paid call as a purchase you make on the user's behalf.
 ## Choosing a model
 
 - `list_models` (filter `modality`: `video`, `image`, `audio`, `3d`, `text`, `embedding`) gives IDs,
-  endpoints, the `tool` that runs each model (`null`: none here, only the API does) and the account's prices. `get_model` gives the input JSON Schema: use only parameters
+  endpoints, the `tool` that runs each model (`null`: none here, only the API does) and the account's prices. `get_model` gives the input JSON Schema (and `status`: `preview` means a model the account may call before it is on sale, absent from `list_models`, whose parameters and prices may still change): use only parameters
   it lists, with values from its enums and ranges. Never put `dry_run`, `stream`, `stream_options`,
-  `model` or `max_cost` inside `parameters` or `input`: they are refused, as is an argument of the tool
+  `model` or `max_cost_estimate` inside `parameters` or `input`: they are refused, as is an argument of the tool
   repeated in `parameters` with another value. `estimate_cost` is the dry run.
 - `generate_image` answers at once for fast models; slower ones start a task — continue with
   `wait_task`. A result that carries a `task` says `status: task_created` while the task waits or
@@ -104,9 +107,10 @@ floats. Treat each paid call as a purchase you make on the user's behalf.
   manage what it holds. `list_files` with `folder: ""` lists only the files in no folder; add
   `recursive: true`, or leave `folder` out, for all of them. `delete_file` is permanent: ask first.
 - Successful generation results carry `cost` (the final charge). Tasks carry `cost_estimate` while
-  running and `cost` when finished. With an agent key a call is bound to the amount the policy or
-  the user accepted — its quote — so a task's `max_cost` shows that amount, even when you sent a
-  higher cap or none. A failed task is refunded. A task canceled while it was queued costs nothing
+  running and `cost` when finished. With an agent key the amount the policy or the user accepted is
+  the estimate of the call — its quote — so a task's `max_cost_estimate` shows that amount, even when you
+  sent a higher limit or none; it decides whether the call starts, while `cost` follows actual usage
+  and can be above it. A failed task is refunded. A task canceled while it was queued costs nothing
   (`cost` `"0.0000"`); a task support stopped after it started can carry a charge. Always report
   the task's `cost`, never assume a canceled task was free.
 - `files` of a finished task lists every result file once, the result itself first: `url`, `type`
@@ -123,9 +127,9 @@ floats. Treat each paid call as a purchase you make on the user's behalf.
 - Errors come back with `isError: true` and `structuredContent.error.code`. Act on the code:
   `insufficient_balance` → tell the user and offer `request_account_action` (`top_up`);
   `spend_limit_exceeded` → a spending limit (the key's, or the account's monthly one): tell the
-  user and offer `request_account_action` (`raise_key_limits` for the key's); `max_cost_exceeded` →
-  nothing ran, the estimate is above your `max_cost`: make the call smaller or ask the user about a
-  higher cap; `invalid_parameter`, `missing_parameter`, `unsupported_parameter` → fix what `param`
+  user and offer `request_account_action` (`raise_key_limits` for the key's); `max_cost_estimate_exceeded` →
+  nothing ran, the estimate is above your `max_cost_estimate`: make the call smaller or ask the user about a
+  higher limit; `invalid_parameter`, `missing_parameter`, `unsupported_parameter` → fix what `param`
   names: a tool argument, or the input against `get_model`; `input_unprocessable` → a file could not be
   read or is outside the model's limits (`message` says why): `upload_file` it, or ask for another;
   `rate_limit_exceeded` / `concurrency_limit_exceeded` / `queue_full` / `service_unavailable` /

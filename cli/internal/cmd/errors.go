@@ -510,8 +510,8 @@ func (a *App) hintFor(ctx context.Context, e *api.Error) string {
 		return a.topUpHint()
 	case "spend_limit_exceeded":
 		return "check your limits: " + bin + " usage"
-	case "max_cost_exceeded":
-		return a.capHint()
+	case "max_cost_estimate_exceeded":
+		return a.limitHint()
 	case "concurrency_limit_exceeded":
 		d := e.Details
 		switch {

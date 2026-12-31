@@ -5,7 +5,7 @@ import {
   BadRequestError,
   BillingError,
   ChatCompletionStream,
-  MaxCostExceededError,
+  MaxCostEstimateExceededError,
   NotFoundError,
   PermissionDeniedError,
   TaskFailedError,
@@ -105,17 +105,17 @@ test('quote helpers send dry_run and return a Quote', async () => {
   );
 });
 
-test('a quote states the charge basis and the max_cost it was given', async () => {
+test('a quote states the charge basis and the max_cost_estimate it was given', async () => {
   const f = mockFetch(() => respond(fixture('task_quote')));
-  const q = await client(f).tasks.quote({ model: 'v', input: { prompt: 'x' }, max_cost: '5.0000' });
-  assert.equal(f.calls[0].json.max_cost, '5.0000');
+  const q = await client(f).tasks.quote({ model: 'v', input: { prompt: 'x' }, max_cost_estimate: '5.0000' });
+  assert.equal(f.calls[0].json.max_cost_estimate, '5.0000');
   assert.equal(q.charge_basis, 'actual_usage');
-  assert.equal(q.max_cost, '5.0000');
+  assert.equal(q.max_cost_estimate, '5.0000');
   const none = await client(mockFetch(() => respond(fixture('chat_quote')))).chat.completions.quote({ model: 'dev-chat', messages: msgs });
-  assert.equal(none.max_cost, null);
+  assert.equal(none.max_cost_estimate, null);
 });
 
-test('max_cost reaches the API on every billable call, JSON and multipart', async () => {
+test('max_cost_estimate reaches the API on every billable call, JSON and multipart', async () => {
   const f = mockFetch((req) => {
     const p = req.url.pathname;
     if (p === '/v1/audio/speech') return respond(fixture('speech'));
@@ -129,35 +129,35 @@ test('max_cost reaches the API on every billable call, JSON and multipart', asyn
     return respond(fixture('image_generation'));
   });
   const c = client(f);
-  const max_cost = '0.5000';
-  await c.chat.completions.create({ model: 'dev-chat', messages: msgs, max_cost });
-  await (await c.chat.completions.stream({ model: 'dev-chat', messages: msgs, max_cost })).finalCompletion();
-  await c.embeddings.create({ model: 'e', input: 'x', max_cost });
-  await c.images.generate({ model: 'i', prompt: 'x', max_cost });
-  await c.images.edit({ model: 'i', prompt: 'x', image: 'https://example.com/a.png', max_cost });
-  await c.images.edit({ model: 'i', prompt: 'x', image: new Uint8Array([1]), max_cost });
-  await (await c.audio.speech.create({ model: 's', input: 'x', voice: 'v', max_cost })).bytes();
-  await c.audio.transcriptions.create({ file: new Uint8Array([1]), model: 't', max_cost });
-  await c.tasks.create({ model: 'v', input: { prompt: 'x' }, max_cost });
-  await c.videos.create({ model: 'v', prompt: 'x', max_cost });
-  await c.videos.create({ model: 'v', prompt: 'x', input_reference: new Uint8Array([1]), max_cost });
-  await c.messages.create({ model: 'dev-chat', max_tokens: 8, messages: msgs, max_cost });
-  await c.responses.create({ model: 'dev-chat', input: 'x', max_cost });
+  const max_cost_estimate = '0.5000';
+  await c.chat.completions.create({ model: 'dev-chat', messages: msgs, max_cost_estimate });
+  await (await c.chat.completions.stream({ model: 'dev-chat', messages: msgs, max_cost_estimate })).finalCompletion();
+  await c.embeddings.create({ model: 'e', input: 'x', max_cost_estimate });
+  await c.images.generate({ model: 'i', prompt: 'x', max_cost_estimate });
+  await c.images.edit({ model: 'i', prompt: 'x', image: 'https://example.com/a.png', max_cost_estimate });
+  await c.images.edit({ model: 'i', prompt: 'x', image: new Uint8Array([1]), max_cost_estimate });
+  await (await c.audio.speech.create({ model: 's', input: 'x', voice: 'v', max_cost_estimate })).bytes();
+  await c.audio.transcriptions.create({ file: new Uint8Array([1]), model: 't', max_cost_estimate });
+  await c.tasks.create({ model: 'v', input: { prompt: 'x' }, max_cost_estimate });
+  await c.videos.create({ model: 'v', prompt: 'x', max_cost_estimate });
+  await c.videos.create({ model: 'v', prompt: 'x', input_reference: new Uint8Array([1]), max_cost_estimate });
+  await c.messages.create({ model: 'dev-chat', max_tokens: 8, messages: msgs, max_cost_estimate });
+  await c.responses.create({ model: 'dev-chat', input: 'x', max_cost_estimate });
   assert.equal(f.calls.length, 13);
   for (const r of f.calls) {
-    const sent = r.form ? r.form.get('max_cost') : r.json.max_cost;
-    assert.equal(sent, max_cost, `${r.url.pathname} ${r.form ? 'multipart' : 'JSON'}`);
+    const sent = r.form ? r.form.get('max_cost_estimate') : r.json.max_cost_estimate;
+    assert.equal(sent, max_cost_estimate, `${r.url.pathname} ${r.form ? 'multipart' : 'JSON'}`);
   }
 });
 
-test('max_cost_exceeded is a MaxCostExceededError (a BillingError) and is not retried', async () => {
-  const f = mockFetch(() => respond(fixture('error_402_max_cost')));
+test('max_cost_estimate_exceeded is a MaxCostEstimateExceededError (a BillingError) and is not retried', async () => {
+  const f = mockFetch(() => respond(fixture('error_402_max_cost_estimate')));
   const c = new Vber({ apiKey: KEY, baseURL: 'http://api.test', fetch: f, maxRetries: 2 });
-  await assert.rejects(c.images.generate({ model: 'i', prompt: 'x', max_cost: '0.0001' }), (e) => {
-    assert.ok(e instanceof MaxCostExceededError && e instanceof BillingError);
+  await assert.rejects(c.images.generate({ model: 'i', prompt: 'x', max_cost_estimate: '0.0001' }), (e) => {
+    assert.ok(e instanceof MaxCostEstimateExceededError && e instanceof BillingError);
     assert.equal(e.status, 402);
-    assert.equal(e.code, 'max_cost_exceeded');
-    assert.equal(e.param, 'max_cost');
+    assert.equal(e.code, 'max_cost_estimate_exceeded');
+    assert.equal(e.param, 'max_cost_estimate');
     return true;
   });
   assert.equal(f.calls.length, 1);
@@ -264,10 +264,10 @@ test('tasks.wait polls until terminal; run() throws TaskFailedError for a failur
   const t = await c.tasks.wait(queued.id, { pollInterval: 10 });
   assert.equal(t.status, 'succeeded');
   assert.equal(polls, 3);
-  // The quote stays beside the charge once the task is terminal; no max_cost was set.
+  // The quote stays beside the charge once the task is terminal; no max_cost_estimate was set.
   // It is an estimate, not a cap, so the charge may differ from it.
   assert.ok(t.cost !== null && t.cost_estimate !== null);
-  assert.equal(t.max_cost, null);
+  assert.equal(t.max_cost_estimate, null);
   assert.ok(f.calls.every((r) => r.url.pathname === `/v1/tasks/${queued.id}`));
 
   const failed = { ...done, status: 'failed', output: null, cost: '0.0000', error: { type: 'api_error', code: 'generation_failed', message: 'Generation failed.' } };

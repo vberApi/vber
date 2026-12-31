@@ -66,11 +66,11 @@ type ModelList struct {
 
 // Quote is the dry_run answer.
 type Quote struct {
-	Object       string  `json:"object"`
-	CostEstimate string  `json:"cost_estimate"` // conservative estimate, not a cap (only max_cost bounds the charge)
-	Currency     string  `json:"currency"`
-	ChargeBasis  string  `json:"charge_basis"` // "actual_usage": the charge follows what the model consumed
-	MaxCost      *string `json:"max_cost"`     // the request's max_cost; nil when none was set
+	Object          string  `json:"object"`
+	CostEstimate    string  `json:"cost_estimate"` // conservative estimate, not a cap: the charge follows actual usage
+	Currency        string  `json:"currency"`
+	ChargeBasis     string  `json:"charge_basis"`      // "actual_usage": the charge follows what the model consumed
+	MaxCostEstimate *string `json:"max_cost_estimate"` // the request's max_cost_estimate; nil when none was set
 }
 
 // Task is the unified task object.
@@ -80,22 +80,22 @@ type Task struct {
 	Status string `json:"status"`
 	// QueuePosition is the task's place in its concurrency pool's queue while queued (1 = next to
 	// start); nil in every other status.
-	QueuePosition *int               `json:"queue_position"`
-	Progress      int                `json:"progress"`
-	Output        map[string]any     `json:"output"`
-	OutputExpired bool               `json:"output_expired"` // the result files are gone: Output has no URLs
-	Error         *TaskError         `json:"error"`
-	Cost          *string            `json:"cost"`
-	CostEstimate  *string            `json:"cost_estimate"` // the quote; kept once terminal (not a cap)
-	MaxCost       *string            `json:"max_cost"`      // the charge limit it runs under; nil = none
-	Currency      string             `json:"currency"`
-	Usage         map[string]float64 `json:"usage"`
-	CreatedAt     int64              `json:"created_at"`
-	QueuedAt      *int64             `json:"queued_at"` // when it began waiting; nil when it started at once
-	StartedAt     *int64             `json:"started_at"`
-	CompletedAt   *int64             `json:"completed_at"`
-	ExpiresAt     int64              `json:"expires_at"`
-	Metadata      map[string]string  `json:"metadata"`
+	QueuePosition   *int               `json:"queue_position"`
+	Progress        int                `json:"progress"`
+	Output          map[string]any     `json:"output"`
+	OutputExpired   bool               `json:"output_expired"` // the result files are gone: Output has no URLs
+	Error           *TaskError         `json:"error"`
+	Cost            *string            `json:"cost"`
+	CostEstimate    *string            `json:"cost_estimate"`     // the quote; kept once terminal (not a cap)
+	MaxCostEstimate *string            `json:"max_cost_estimate"` // the limit on its estimate; nil = none
+	Currency        string             `json:"currency"`
+	Usage           map[string]float64 `json:"usage"`
+	CreatedAt       int64              `json:"created_at"`
+	QueuedAt        *int64             `json:"queued_at"` // when it began waiting; nil when it started at once
+	StartedAt       *int64             `json:"started_at"`
+	CompletedAt     *int64             `json:"completed_at"`
+	ExpiresAt       int64              `json:"expires_at"`
+	Metadata        map[string]string  `json:"metadata"`
 }
 
 // Terminal reports whether the task can no longer change.

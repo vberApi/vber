@@ -60,7 +60,7 @@ func (a *App) embedInput(input map[string]any, words []string, stdinUsed bool) e
 // thousands of numbers.
 func (a *App) runEmbed(ctx context.Context, client *api.Client, m *api.ModelDetail, input map[string]any, o *runOpts) error {
 	live := a.live(a.withNote("Embedding with "+m.ID, o.estimate))
-	res, err := client.Generate(ctx, m.Endpoint, requestBody(m, input, "", nil, o.cap.usd, o.dryRun), o.idemKey)
+	res, err := client.Generate(ctx, m.Endpoint, requestBody(m, input, "", nil, o.limit.usd, o.dryRun), o.idemKey)
 	live.Stop()
 	if err != nil {
 		return err

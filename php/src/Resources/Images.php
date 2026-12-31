@@ -14,7 +14,7 @@ final class Images extends Resource
     /**
      * Generates images synchronously; URLs point to the platform CDN.
      *
-     * @param array<string, mixed> $params model, prompt, n, size, response_format, max_cost, … (model parameters pass through)
+     * @param array<string, mixed> $params model, prompt, n, size, response_format, max_cost_estimate, … (model parameters pass through)
      * @param array<string, mixed> $options
      */
     public function generate(array $params, array $options = []): ImagesResponse
@@ -34,7 +34,7 @@ final class Images extends Resource
     /**
      * Edits images. `image` / `mask` as URL strings go as JSON; FileInput values go as multipart.
      *
-     * @param array<string, mixed> $params model, prompt, image, mask, n, size, response_format, max_cost
+     * @param array<string, mixed> $params model, prompt, image, mask, n, size, response_format, max_cost_estimate
      * @param array<string, mixed> $options
      */
     public function edit(array $params, array $options = []): ImagesResponse

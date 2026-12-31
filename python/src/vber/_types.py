@@ -52,10 +52,11 @@ class RequestOptions(TypedDict, total=False):
 class BillableParams(RequestOptions, total=False):
     """Members every billable call accepts besides its own parameters."""
 
-    max_cost: str
-    """Maximum charge in USD as a decimal string with at most 4 places, e.g. ``"0.5000"``. A request
-    whose conservative estimate is above it raises :class:`MaxCostExceededError` before any work; a
-    stream stops where the next output would pass it; the charge never exceeds it."""
+    max_cost_estimate: str
+    """Limit on the cost estimate in USD, a decimal string with at most 4 places, e.g. ``"0.5000"``. A
+    request whose conservative estimate is above it raises :class:`MaxCostEstimateExceededError` before any
+    work; a chat sent without ``max_tokens`` has its output limit lowered to what the amount affords. It
+    checks the estimate only: the charge follows actual usage and can be above it."""
 
 
 class ChatMessageParam(TypedDict, total=False):

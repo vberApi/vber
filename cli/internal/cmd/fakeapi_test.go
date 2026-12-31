@@ -35,6 +35,7 @@ type fakeAPI struct {
 	canceled    map[string]bool
 	description string
 	retiring    bool // clip-1 is deprecated with an end time and a replacement
+	previewing  bool // clip-1 is a model in preview
 	failTask    bool
 	inlineImage string          // the b64_json of a generated image ("" = a PNG)
 	fileSeq     int             // POST /v1/files issues file_1, file_2, …
@@ -178,12 +179,16 @@ func audioModel(id, endpoint string) map[string]any {
 
 // video is clip-1, as a model on its way out when retiring is set.
 func (f *fakeAPI) video() map[string]any {
-	if !f.retiring {
+	if !f.retiring && !f.previewing {
 		return videoModel
 	}
 	out := map[string]any{}
 	for k, v := range videoModel {
 		out[k] = v
+	}
+	if f.previewing {
+		out["status"] = "preview"
+		return out
 	}
 	out["status"], out["retires_at"], out["replacement"] = "deprecated", int64(1799625600), "clip-2"
 	return out
@@ -202,23 +207,23 @@ func withDetail(m map[string]any, schema map[string]any, desc string) map[string
 }
 
 // priced does what the gateway does before any work: a request whose estimate is above its
-// max_cost is refused (402 max_cost_exceeded) and a dry run is answered with the quote. It reports
+// max_cost_estimate is refused (402 max_cost_estimate_exceeded) and a dry run is answered with the quote. It reports
 // whether it answered.
 func priced(w http.ResponseWriter, req map[string]any, estimate string) bool {
 	var capUSD any
-	if mc, _ := req["max_cost"].(string); mc != "" {
+	if mc, _ := req["max_cost_estimate"].(string); mc != "" {
 		est, _ := ui.ParseNano(estimate)
 		limit, _ := ui.ParseNano(mc)
 		if est > limit {
-			writeJSON(w, 402, map[string]any{"error": map[string]any{"type": "billing_error", "code": "max_cost_exceeded", "param": "max_cost",
-				"message":    fmt.Sprintf("The estimated cost of this request (%s) exceeds max_cost (%s). Nothing was charged.", estimate, mc),
+			writeJSON(w, 402, map[string]any{"error": map[string]any{"type": "billing_error", "code": "max_cost_estimate_exceeded", "param": "max_cost_estimate",
+				"message":    fmt.Sprintf("The estimated cost of this request (%s) exceeds max_cost_estimate (%s). Nothing was charged.", estimate, mc),
 				"request_id": "req_err000000000000000000000002"}})
 			return true
 		}
 		capUSD = mc
 	}
 	if req["dry_run"] == true {
-		writeJSON(w, 200, map[string]any{"object": "quote", "cost_estimate": estimate, "currency": "USD", "charge_basis": "actual_usage", "max_cost": capUSD})
+		writeJSON(w, 200, map[string]any{"object": "quote", "cost_estimate": estimate, "currency": "USD", "charge_basis": "actual_usage", "max_cost_estimate": capUSD})
 		return true
 	}
 	return false
@@ -227,7 +232,7 @@ func priced(w http.ResponseWriter, req map[string]any, estimate string) bool {
 func (f *fakeAPI) task(id, status string, progress int) map[string]any {
 	t := map[string]any{
 		"id": id, "object": "task", "model": "clip-1", "status": status, "progress": progress, "output": nil, "error": nil,
-		"cost": nil, "cost_estimate": "0.6000", "max_cost": nil, "currency": "USD", "usage": nil, "created_at": 1797000000,
+		"cost": nil, "cost_estimate": "0.6000", "max_cost_estimate": nil, "currency": "USD", "usage": nil, "created_at": 1797000000,
 		"queue_position": nil, "queued_at": nil, "started_at": nil, "completed_at": nil, "expires_at": 1797604800, "metadata": map[string]any{},
 	}
 	switch status {
@@ -347,7 +352,7 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 			apiErr(w, 400, "invalid_request_error", "invalid_parameter", err.Error())
 			return
 		}
-		if priced(w, map[string]any{"max_cost": r.FormValue("max_cost"), "dry_run": r.FormValue("dry_run") == "true"}, "0.0010") {
+		if priced(w, map[string]any{"max_cost_estimate": r.FormValue("max_cost_estimate"), "dry_run": r.FormValue("dry_run") == "true"}, "0.0010") {
 			return
 		}
 		f, hdr, err := r.FormFile("file")
@@ -725,9 +730,10 @@ func (f *fakeAPI) serveChat(w http.ResponseWriter, body []byte) {
 	if priced(w, req, "0.0075") {
 		return
 	}
-	// With a max_cost the gateway ends the stream where the next output would pass it.
+	// With a max_cost_estimate and no max_tokens the gateway lowers the output limit to what the amount
+	// affords, so the stream can end with finish reason "length".
 	finish := `"stop"`
-	if req["max_cost"] != nil {
+	if req["max_cost_estimate"] != nil {
 		finish = `"length"`
 	}
 	if req["stream"] != true {

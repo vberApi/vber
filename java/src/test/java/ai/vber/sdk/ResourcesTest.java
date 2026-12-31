@@ -13,7 +13,7 @@ import ai.vber.sdk.errors.ApiTimeoutException;
 import ai.vber.sdk.errors.BillingException;
 import ai.vber.sdk.errors.FileRejectedException;
 import ai.vber.sdk.errors.GenerationFailedException;
-import ai.vber.sdk.errors.MaxCostExceededException;
+import ai.vber.sdk.errors.MaxCostEstimateExceededException;
 import ai.vber.sdk.errors.NotFoundException;
 import ai.vber.sdk.errors.PermissionDeniedException;
 import ai.vber.sdk.errors.TaskFailedException;
@@ -147,20 +147,20 @@ class ResourcesTest {
     }
 
     @Test
-    void quoteStatesChargeBasisAndMaxCost() {
+    void quoteStatesChargeBasisAndMaxCostEstimate() {
         try (Server s = new Server((r, i) -> Reply.of(r.path.equals("/v1/tasks") ? "task_quote" : "chat_quote"))) {
             VberClient c = Support.client(s);
-            Quote q = c.tasks().quote(TaskCreateParams.of("v", Map.of("prompt", "x")).maxCost("5.0000"));
-            assertEquals("5.0000", s.call(0).json().get("max_cost"));
+            Quote q = c.tasks().quote(TaskCreateParams.of("v", Map.of("prompt", "x")).maxCostEstimate("5.0000"));
+            assertEquals("5.0000", s.call(0).json().get("max_cost_estimate"));
             assertEquals(true, s.call(0).json().get("dry_run"));
             assertEquals("actual_usage", q.chargeBasis());
-            assertEquals("5.0000", q.maxCost());
-            assertNull(c.chat().completions().quote(chat()).maxCost());
+            assertEquals("5.0000", q.maxCostEstimate());
+            assertNull(c.chat().completions().quote(chat()).maxCostEstimate());
         }
     }
 
     @Test
-    void maxCostReachesEveryBillableCall() {
+    void maxCostEstimateReachesEveryBillableCall() {
         Map<String, String> names = Map.of("/v1/audio/speech", "speech", "/v1/audio/transcriptions", "transcription", "/v1/embeddings", "embeddings",
                 "/v1/tasks", "task_create", "/v1/videos", "video_create", "/v1/responses", "responses_create", "/v1/messages", "messages_create");
         try (Server s = new Server((r, i) -> Reply.of(r.path.equals("/v1/chat/completions") ? (r.text().contains("\"stream\":true") ? "chat_stream" : "chat_completion")
@@ -168,43 +168,43 @@ class ResourcesTest {
             VberClient c = Support.client(s);
             String cap = "0.5000";
             FileInput png = new FileInput(new byte[] {1}, "a.png", "image/png");
-            c.chat().completions().create(chat().maxCost(cap));
-            try (ChatCompletionStream st = c.chat().completions().stream(chat().maxCost(cap))) {
+            c.chat().completions().create(chat().maxCostEstimate(cap));
+            try (ChatCompletionStream st = c.chat().completions().stream(chat().maxCostEstimate(cap))) {
                 st.finalCompletion();
             }
-            c.embeddings().create(EmbeddingParams.of("e", "x").maxCost(cap));
-            c.images().generate(ImageGenerateParams.of("i", "x").maxCost(cap));
-            c.images().edit(ImageEditParams.of("i", "x").image("https://example.com/a.png").maxCost(cap));
-            c.images().edit(ImageEditParams.of("i", "x").image(png).maxCost(cap));
-            c.audio().speech().create(SpeechParams.of("s", "x", "v").maxCost(cap)).bytes();
-            c.audio().transcriptions().create(TranscriptionParams.of("t", new FileInput(new byte[] {1}, "a.wav", null)).maxCost(cap));
-            c.tasks().create(TaskCreateParams.of("v", Map.of("prompt", "x")).maxCost(cap));
-            c.videos().create(VideoCreateParams.of("v").prompt("x").maxCost(cap));
-            c.videos().create(VideoCreateParams.of("v").prompt("x").inputReference(png).maxCost(cap));
-            c.messages().create(MessageParams.of("m", 8).message("user", "x").maxCost(cap));
-            c.responses().create(ResponseParams.of("m", "x").maxCost(cap));
+            c.embeddings().create(EmbeddingParams.of("e", "x").maxCostEstimate(cap));
+            c.images().generate(ImageGenerateParams.of("i", "x").maxCostEstimate(cap));
+            c.images().edit(ImageEditParams.of("i", "x").image("https://example.com/a.png").maxCostEstimate(cap));
+            c.images().edit(ImageEditParams.of("i", "x").image(png).maxCostEstimate(cap));
+            c.audio().speech().create(SpeechParams.of("s", "x", "v").maxCostEstimate(cap)).bytes();
+            c.audio().transcriptions().create(TranscriptionParams.of("t", new FileInput(new byte[] {1}, "a.wav", null)).maxCostEstimate(cap));
+            c.tasks().create(TaskCreateParams.of("v", Map.of("prompt", "x")).maxCostEstimate(cap));
+            c.videos().create(VideoCreateParams.of("v").prompt("x").maxCostEstimate(cap));
+            c.videos().create(VideoCreateParams.of("v").prompt("x").inputReference(png).maxCostEstimate(cap));
+            c.messages().create(MessageParams.of("m", 8).message("user", "x").maxCostEstimate(cap));
+            c.responses().create(ResponseParams.of("m", "x").maxCostEstimate(cap));
             assertEquals(13, s.calls.size());
             for (Support.Req r : s.calls) {
                 String ct = r.header("Content-Type");
                 if (ct != null && ct.startsWith("multipart/form-data")) {
-                    assertTrue(r.text().contains("name=\"max_cost\"\r\n\r\n0.5000\r\n"), r.path + " multipart");
+                    assertTrue(r.text().contains("name=\"max_cost_estimate\"\r\n\r\n0.5000\r\n"), r.path + " multipart");
                 } else {
-                    assertEquals(cap, r.json().get("max_cost"), r.path);
+                    assertEquals(cap, r.json().get("max_cost_estimate"), r.path);
                 }
             }
         }
     }
 
     @Test
-    void maxCostExceededIsTypedAndNotRetried() {
-        try (Server s = new Server((r, i) -> Reply.of("error_402_max_cost"))) {
+    void maxCostEstimateExceededIsTypedAndNotRetried() {
+        try (Server s = new Server((r, i) -> Reply.of("error_402_max_cost_estimate"))) {
             VberClient c = Support.client(s, new ArrayList<>(), b -> b.maxRetries(2));
-            MaxCostExceededException e = assertThrows(MaxCostExceededException.class,
-                    () -> c.images().generate(ImageGenerateParams.of("i", "x").maxCost("0.0001")));
+            MaxCostEstimateExceededException e = assertThrows(MaxCostEstimateExceededException.class,
+                    () -> c.images().generate(ImageGenerateParams.of("i", "x").maxCostEstimate("0.0001")));
             assertTrue(e instanceof BillingException);
             assertEquals(402, e.status());
-            assertEquals("max_cost_exceeded", e.code());
-            assertEquals("max_cost", e.param());
+            assertEquals("max_cost_estimate_exceeded", e.code());
+            assertEquals("max_cost_estimate", e.param());
             assertEquals(1, s.calls.size());
         }
     }
@@ -350,16 +350,16 @@ class ResourcesTest {
             assertEquals("succeeded", t.status());
             assertEquals(3, s.calls.size());
             assertEquals(2, sleeps.size());
-            // The quote stays beside the charge once the task is terminal; no max_cost was set.
+            // The quote stays beside the charge once the task is terminal; no max_cost_estimate was set.
             // It is an estimate, not a cap, so the charge may differ from it.
             assertNotNull(t.cost());
             assertNotNull(t.costEstimate());
-            assertNull(t.maxCost());
+            assertNull(t.maxCostEstimate());
         }
         Map<String, Object> capped = new LinkedHashMap<>(done);
-        capped.put("max_cost", "0.5000");
+        capped.put("max_cost_estimate", "0.5000");
         try (Server s = new Server((r, i) -> Reply.json(200, capped))) {
-            assertEquals("0.5000", Support.client(s).tasks().retrieve("task_1").maxCost());
+            assertEquals("0.5000", Support.client(s).tasks().retrieve("task_1").maxCostEstimate());
         }
         Map<String, Object> failed = new LinkedHashMap<>(done);
         failed.put("status", "failed");

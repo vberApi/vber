@@ -13,7 +13,7 @@ use Vber\Stream;
 final class Responses extends Resource
 {
     /**
-     * @param array<string, mixed> $params model, input, instructions, max_output_tokens, tools, max_cost, …
+     * @param array<string, mixed> $params model, input, instructions, max_output_tokens, tools, max_cost_estimate, …
      * @param array<string, mixed> $options
      */
     public function create(array $params, array $options = []): Response

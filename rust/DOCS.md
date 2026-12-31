@@ -3,7 +3,7 @@ title: Rust SDK
 description: The official Rust client — async on tokio, typed requests and responses, rustls by default.
 sdk: rust
 package: vber
-version: 0.3.2
+version: 0.4.0
 install: cargo add vber
 order: 6
 ---
@@ -21,7 +21,7 @@ cargo add tokio --features macros,rt-multi-thread
 cargo add serde_json  # the json! macro for model inputs
 ```
 
-TLS is rustls by default; `vber = { version = "0.3", default-features = false, features = ["native-tls"] }`
+TLS is rustls by default; `vber = { version = "0.4", default-features = false, features = ["native-tls"] }`
 uses the platform's TLS instead.
 
 With Rust 1.85 to 1.87 in a project of edition 2021, put `resolver = "3"` under `[package]` (or
@@ -213,32 +213,33 @@ q.charge_basis;  // "actual_usage": the charge is the price of what the model ac
 
 Available on `chat().completions()`, `embeddings()`, `images()`, `audio().speech()`, `tasks()`,
 `videos()`, `messages()` and `responses()`. The quote is not a cap: the final charge follows the
-actual usage (tokens, images, output seconds …), usually below the quote, and above it only when the
-model used more than estimated — unless the call carries `max_cost`, which the charge never exceeds.
+actual usage (tokens, images, output seconds …), usually below the quote, and above it when the model used more than estimated, whether or not the call carries `max_cost_estimate`.
 
-## Max cost
+## Estimate limit
 
-Every billable params struct has `max_cost`, the most the call may charge in USD (a string with at
-most 4 decimals; `None` means no cap). A request whose estimate is above it fails with
-`ErrorKind::MaxCostExceeded` (402, also `ErrorKind::Billing`) before any work; a stream stops where
-the next output would pass it (finish reason `length`); the charge never exceeds it. Set it on every
-call an agent or a batch job makes.
+Every billable params struct has `max_cost_estimate`, a limit on the cost estimate of the call in
+USD (a string with at most 4 decimals; `None` means no limit). A request whose estimate is above it
+fails with `ErrorKind::MaxCostEstimateExceeded` (402, also `ErrorKind::Billing`) before any work; a
+chat sent without `max_tokens` has its output limit lowered to what it affords (it may end
+with finish reason `length`). It checks the estimate only: the charge follows the actual usage and
+can be above it. Set it on every call an agent or a batch job makes, so a call whose estimate is
+higher than expected does not start.
 
 ```rust
 let params = TaskCreateParams {
     model: "seedance-2-5".into(),
     input: input.clone(),
-    max_cost: Some("1.5000".into()),
+    max_cost_estimate: Some("1.5000".into()),
     ..Default::default()
 };
 match client.tasks().run(params, WaitOptions::new()).await {
     Ok(task) => println!("{} {:?}", task.id, task.cost),
-    Err(err) if err.is(ErrorKind::MaxCostExceeded) => {} // nothing ran, nothing was charged
+    Err(err) if err.is(ErrorKind::MaxCostEstimateExceeded) => {} // nothing ran, nothing was charged
     Err(err) => return Err(err),
 }
 ```
 
-`quote` with `max_cost` returns the quote of the capped request (`q.max_cost`), or the same error when
+`quote` with `max_cost_estimate` returns the quote of the request sent with it (`q.max_cost_estimate`), or the same error when
 the estimate is above it.
 
 ## Video and other long-running tasks
@@ -584,6 +585,10 @@ A model being retired has `status` `"deprecated"` and keeps working. `retires_at
 end time is set) is when it stops: from then on it leaves the list and calls to it fail with
 `model_retired` for 90 days, then with `model_not_found`. `replacement` is the ID of the model to move to, when one is named.
 
+A model with `status` `"preview"` is one your account may call before it is on sale: it is never in the list, only
+its detail has that status, and its parameters and prices may still change. To an account that may
+not call it the name does not exist (`model_not_found`).
+
 ## Compatibility surfaces
 
 OpenAI Videos, Anthropic Messages and OpenAI Responses are available too, for code that already speaks them:
@@ -627,7 +632,7 @@ the class with `err.is(ErrorKind::…)`:
 | `BadRequest` | 400 | `invalid_parameter`, `missing_parameter`, `unsupported_parameter`, `invalid_json` |
 | `Authentication` | 401 | `invalid_api_key`, `revoked_api_key` |
 | `Billing` | 402 | `insufficient_balance`, `spend_limit_exceeded`, `account_restricted` |
-| `MaxCostExceeded` | 402 | `max_cost_exceeded` |
+| `MaxCostEstimateExceeded` | 402 | `max_cost_estimate_exceeded` |
 | `PermissionDenied` | 403 | `account_suspended`, `ip_not_allowed`, `scope_not_allowed` |
 | `NotFound` | 404 | `model_not_found`, `resource_not_found` |
 | `ModelRetired` | 404 | `model_retired` |
@@ -643,7 +648,7 @@ the class with `err.is(ErrorKind::…)`:
 | `ServiceUnavailable` | 503 | `service_unavailable` |
 | `GatewayTimeout` | 504 | `timeout` |
 
-`MaxCostExceeded` also matches `Billing`, the 422 classes `Unprocessable`, the 5xx classes `Server`.
+`MaxCostEstimateExceeded` also matches `Billing`, the 422 classes `Unprocessable`, the 5xx classes `Server`.
 Transport failures are `Error::Connection` (`err.is_connection()`, and `err.is_timeout()` for
 timeouts).
 

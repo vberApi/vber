@@ -28,7 +28,7 @@ var speechTypes = map[string]string{
 func (a *App) runSpeech(ctx context.Context, client *api.Client, m *api.ModelDetail, input map[string]any, o *runOpts) error {
 	if o.dryRun {
 		live := a.live("Pricing " + m.ID)
-		res, err := client.Generate(ctx, m.Endpoint, requestBody(m, input, "", nil, o.cap.usd, true), o.idemKey)
+		res, err := client.Generate(ctx, m.Endpoint, requestBody(m, input, "", nil, o.limit.usd, true), o.idemKey)
 		live.Stop()
 		if err != nil {
 			return err
@@ -46,7 +46,7 @@ func (a *App) runSpeech(ctx context.Context, client *api.Client, m *api.ModelDet
 	}
 	h.Set("Idempotency-Key", key)
 	live := a.live(a.withNote("Synthesising with "+m.ID, o.estimate))
-	resp, err := client.Open(ctx, api.Request{Method: http.MethodPost, Path: m.Endpoint, Body: requestBody(m, input, "", nil, o.cap.usd, false), Header: h, Idempotent: true})
+	resp, err := client.Open(ctx, api.Request{Method: http.MethodPost, Path: m.Endpoint, Body: requestBody(m, input, "", nil, o.limit.usd, false), Header: h, Idempotent: true})
 	if err != nil {
 		live.Stop()
 		return err
@@ -147,7 +147,7 @@ func (a *App) runTranscription(ctx context.Context, client *api.Client, m *api.M
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
 	go func() {
-		err := writeMultipart(mw, m.ID, input, fileParams, o.cap.usd, o.dryRun)
+		err := writeMultipart(mw, m.ID, input, fileParams, o.limit.usd, o.dryRun)
 		if err == nil {
 			err = mw.Close()
 		}
@@ -225,12 +225,12 @@ func (a *App) writeText(dest string, body []byte, force bool) error {
 	return nil
 }
 
-func writeMultipart(mw *multipart.Writer, model string, input map[string]any, files map[string]string, maxCost string, dryRun bool) error {
+func writeMultipart(mw *multipart.Writer, model string, input map[string]any, files map[string]string, maxCostEstimate string, dryRun bool) error {
 	if err := mw.WriteField("model", model); err != nil {
 		return err
 	}
-	if maxCost != "" {
-		if err := mw.WriteField("max_cost", maxCost); err != nil {
+	if maxCostEstimate != "" {
+		if err := mw.WriteField("max_cost_estimate", maxCostEstimate); err != nil {
 			return err
 		}
 	}

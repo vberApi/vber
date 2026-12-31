@@ -13,7 +13,7 @@ const cases = [
   ['error_404_model_retired_no_replacement', sdk.ModelRetiredError, 404, 'not_found_error', 'model_retired'],
   ['error_404_task', sdk.NotFoundError, 404, 'not_found_error', 'resource_not_found'],
   ['error_400', sdk.BadRequestError, 400, 'invalid_request_error', 'invalid_parameter'],
-  ['error_402_max_cost', sdk.MaxCostExceededError, 402, 'billing_error', 'max_cost_exceeded'],
+  ['error_402_max_cost_estimate', sdk.MaxCostEstimateExceededError, 402, 'billing_error', 'max_cost_estimate_exceeded'],
   ['error_429', sdk.RateLimitError, 429, 'rate_limit_error', 'concurrency_limit_exceeded'],
   ['error_429_queue_full', sdk.QueueFullError, 429, 'rate_limit_error', 'queue_full'],
   ['error_409_not_cancellable', sdk.TaskNotCancellableError, 409, 'conflict_error', 'task_not_cancellable'],
@@ -34,7 +34,7 @@ for (const [name, Cls, status, type, code] of cases) {
       assert.match(e.requestId, /^req_/);
       assert.equal(e.requestId, fx.response.headers['X-Request-Id']);
       if (name === 'error_400') assert.equal(e.param, 'duration');
-      if (name === 'error_402_max_cost') assert.equal(e.param, 'max_cost');
+      if (name === 'error_402_max_cost_estimate') assert.equal(e.param, 'max_cost_estimate');
       if (name === 'error_503') assert.equal(e.retryAfter, 1);
       return true;
     });
@@ -59,7 +59,7 @@ test('every code of the contract error catalogue maps to its row’s class', () 
   };
   const special = {
     idempotency_key_reused: sdk.IdempotencyKeyReusedError,
-    max_cost_exceeded: sdk.MaxCostExceededError,
+    max_cost_estimate_exceeded: sdk.MaxCostEstimateExceededError,
     content_rejected: sdk.ContentRejectedError,
     input_unprocessable: sdk.InputUnprocessableError,
     task_not_cancellable: sdk.TaskNotCancellableError,

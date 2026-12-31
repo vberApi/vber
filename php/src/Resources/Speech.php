@@ -12,7 +12,7 @@ final class Speech extends Resource
     /**
      * Synthesises speech; the charge is $result->meta->cost (X-Cost).
      *
-     * @param array<string, mixed> $params model, input, voice, response_format, speed, max_cost
+     * @param array<string, mixed> $params model, input, voice, response_format, speed, max_cost_estimate
      * @param array<string, mixed> $options
      */
     public function create(array $params, array $options = []): BinaryResponse

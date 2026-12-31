@@ -12,7 +12,7 @@
       "metadata": {
         "order_id": "42"
       },
-      "max_cost": "5.0000",
+      "max_cost_estimate": "5.0000",
       "dry_run": true
     }
   },
@@ -31,7 +31,7 @@
       "cost_estimate": "0.0472",
       "currency": "USD",
       "charge_basis": "actual_usage",
-      "max_cost": "5.0000"
+      "max_cost_estimate": "5.0000"
     }
   }
 }

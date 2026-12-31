@@ -128,15 +128,16 @@ pub struct Quote {
     pub object: String,
     /// A conservative estimate sized from the request, not a cap. The final charge follows the
     /// actual usage (`charge_basis` `"actual_usage"`), is usually lower, and can be higher when the
-    /// model used more than estimated unless the call sets `max_cost`, which it never exceeds.
+    /// model used more than estimated, whether or not the call sets `max_cost_estimate`: that limit
+    /// checks the estimate only.
     #[serde(deserialize_with = "nd")]
     pub cost_estimate: Money,
     #[serde(deserialize_with = "nd")]
     pub currency: String,
     #[serde(deserialize_with = "nd")]
     pub charge_basis: String,
-    /// The request's `max_cost`; `None` when none was set.
-    pub max_cost: Option<Money>,
+    /// The request's `max_cost_estimate`; `None` when none was set.
+    pub max_cost_estimate: Option<Money>,
     #[serde(skip)]
     meta: ResponseMeta,
     #[serde(skip)]
@@ -218,8 +219,8 @@ pub struct TaskError {
 
 /// A unified asynchronous task. `cost` is set once the task is terminal; `cost_estimate`, the
 /// conservative estimate it was quoted (not a cap), stays beside it so the two can be compared,
-/// and `max_cost` is the charge limit it runs under (`None` when none was set): `cost` never
-/// exceeds it. While queued (waiting for a free concurrency slot), `queue_position` is its place
+/// and `max_cost_estimate` is the limit on the estimate it was created under (`None` when none was
+/// set): `cost` follows the actual usage and can be above it. While queued (waiting for a free concurrency slot), `queue_position` is its place
 /// in its pool's queue (1 = next to start); `None` in every other status.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -244,7 +245,7 @@ pub struct Task {
     pub error: Option<TaskError>,
     pub cost: Option<Money>,
     pub cost_estimate: Option<Money>,
-    pub max_cost: Option<Money>,
+    pub max_cost_estimate: Option<Money>,
     #[serde(deserialize_with = "nd")]
     pub currency: String,
     pub usage: Option<Value>,

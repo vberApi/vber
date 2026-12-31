@@ -7,7 +7,8 @@ namespace Vber\Object;
 /**
  * A unified asynchronous task. cost is set once the task is terminal; cost_estimate, the
  * conservative estimate it was quoted (not a cap), stays beside it so the two can be compared, and
- * max_cost is the charge limit it runs under (null when none was set). While queued (waiting for a
+ * max_cost_estimate is the limit on the estimate it was created under (null when none was set): cost
+ * follows the actual usage and can be above it. While queued (waiting for a
  * free concurrency slot), queue_position is its place in its pool's queue (1 = next to start); null
  * in every other status.
  *
@@ -22,7 +23,7 @@ namespace Vber\Object;
  * @property-read TaskError|null $error
  * @property-read string|null $cost
  * @property-read string|null $cost_estimate
- * @property-read string|null $max_cost
+ * @property-read string|null $max_cost_estimate
  * @property-read string $currency
  * @property-read ApiObject|null $usage
  * @property-read int $created_at

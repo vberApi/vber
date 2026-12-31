@@ -218,17 +218,17 @@ func missingRequired(params []schema.Param, input map[string]any) []string {
 
 // requestBody shapes the call for the model's endpoint: tasks wrap the input, the OpenAI-shaped
 // endpoints take the input as the body itself.
-func requestBody(m *api.ModelDetail, input map[string]any, webhookURL string, metadata map[string]string, maxCost string, dryRun bool) any {
+func requestBody(m *api.ModelDetail, input map[string]any, webhookURL string, metadata map[string]string, maxCostEstimate string, dryRun bool) any {
 	if m.Endpoint == "/v1/tasks" {
-		return api.TaskCreate{Model: m.ID, Input: input, WebhookURL: webhookURL, Metadata: metadata, MaxCost: maxCost, DryRun: dryRun}
+		return api.TaskCreate{Model: m.ID, Input: input, WebhookURL: webhookURL, Metadata: metadata, MaxCostEstimate: maxCostEstimate, DryRun: dryRun}
 	}
 	body := make(map[string]any, len(input)+3)
 	for k, v := range input {
 		body[k] = v
 	}
 	body["model"] = m.ID
-	if maxCost != "" {
-		body["max_cost"] = maxCost
+	if maxCostEstimate != "" {
+		body["max_cost_estimate"] = maxCostEstimate
 	}
 	if dryRun {
 		body["dry_run"] = true

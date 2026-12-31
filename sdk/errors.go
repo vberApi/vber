@@ -13,26 +13,26 @@ import (
 // Error classes of the platform error table. An *APIError matches its class and the classes above
 // it with errors.Is, e.g. errors.Is(err, ErrContentRejected) and errors.Is(err, ErrUnprocessable).
 var (
-	ErrBadRequest           = errors.New("vber: bad request")            // 400 invalid_request_error
-	ErrAuthentication       = errors.New("vber: authentication failed")  // 401
-	ErrBilling              = errors.New("vber: billing error")          // 402
-	ErrMaxCostExceeded      = errors.New("vber: max cost exceeded")      // 402 max_cost_exceeded (nothing ran or was charged)
-	ErrPermissionDenied     = errors.New("vber: permission denied")      // 403
-	ErrNotFound             = errors.New("vber: not found")              // 404
-	ErrModelRetired         = errors.New("vber: model retired")          // 404 model_retired (retired in the last 90 days; never retried)
-	ErrConflict             = errors.New("vber: conflict")               // 409 conflict_error
-	ErrTaskNotCancellable   = errors.New("vber: task not cancellable")   // 409 task_not_cancellable (started or finished; never retried)
-	ErrUnprocessable        = errors.New("vber: unprocessable request")  // 422
-	ErrIdempotencyKeyReused = errors.New("vber: idempotency key reused") // 422 idempotency_key_reused
-	ErrContentRejected      = errors.New("vber: content rejected")       // 422 content_rejected
-	ErrInputUnprocessable   = errors.New("vber: input unprocessable")    // 422 input_unprocessable
-	ErrRateLimit            = errors.New("vber: rate limited")           // 429
-	ErrQueueFull            = errors.New("vber: queue full")             // 429 queue_full (nothing created or charged)
-	ErrServer               = errors.New("vber: server error")           // 5xx
-	ErrInternal             = errors.New("vber: internal error")         // 500
-	ErrGenerationFailed     = errors.New("vber: generation failed")      // 502
-	ErrServiceUnavailable   = errors.New("vber: service unavailable")    // 503
-	ErrGatewayTimeout       = errors.New("vber: gateway timeout")        // 504
+	ErrBadRequest              = errors.New("vber: bad request")                // 400 invalid_request_error
+	ErrAuthentication          = errors.New("vber: authentication failed")      // 401
+	ErrBilling                 = errors.New("vber: billing error")              // 402
+	ErrMaxCostEstimateExceeded = errors.New("vber: max cost estimate exceeded") // 402 max_cost_estimate_exceeded (the estimate is above the limit; nothing ran or was charged)
+	ErrPermissionDenied        = errors.New("vber: permission denied")          // 403
+	ErrNotFound                = errors.New("vber: not found")                  // 404
+	ErrModelRetired            = errors.New("vber: model retired")              // 404 model_retired (retired in the last 90 days; never retried)
+	ErrConflict                = errors.New("vber: conflict")                   // 409 conflict_error
+	ErrTaskNotCancellable      = errors.New("vber: task not cancellable")       // 409 task_not_cancellable (started or finished; never retried)
+	ErrUnprocessable           = errors.New("vber: unprocessable request")      // 422
+	ErrIdempotencyKeyReused    = errors.New("vber: idempotency key reused")     // 422 idempotency_key_reused
+	ErrContentRejected         = errors.New("vber: content rejected")           // 422 content_rejected
+	ErrInputUnprocessable      = errors.New("vber: input unprocessable")        // 422 input_unprocessable
+	ErrRateLimit               = errors.New("vber: rate limited")               // 429
+	ErrQueueFull               = errors.New("vber: queue full")                 // 429 queue_full (nothing created or charged)
+	ErrServer                  = errors.New("vber: server error")               // 5xx
+	ErrInternal                = errors.New("vber: internal error")             // 500
+	ErrGenerationFailed        = errors.New("vber: generation failed")          // 502
+	ErrServiceUnavailable      = errors.New("vber: service unavailable")        // 503
+	ErrGatewayTimeout          = errors.New("vber: gateway timeout")            // 504
 
 	// ErrConnection: the request produced no complete response (DNS, TLS, reset, a body cut off).
 	// ErrTimeout is a subclass.
@@ -141,17 +141,17 @@ func (e *APIError) Is(target error) bool {
 }
 
 var parentClass = map[error]error{
-	ErrModelRetired:         ErrNotFound,
-	ErrMaxCostExceeded:      ErrBilling,
-	ErrTaskNotCancellable:   ErrConflict,
-	ErrQueueFull:            ErrRateLimit,
-	ErrIdempotencyKeyReused: ErrUnprocessable,
-	ErrContentRejected:      ErrUnprocessable,
-	ErrInputUnprocessable:   ErrUnprocessable,
-	ErrInternal:             ErrServer,
-	ErrGenerationFailed:     ErrServer,
-	ErrServiceUnavailable:   ErrServer,
-	ErrGatewayTimeout:       ErrServer,
+	ErrModelRetired:            ErrNotFound,
+	ErrMaxCostEstimateExceeded: ErrBilling,
+	ErrTaskNotCancellable:      ErrConflict,
+	ErrQueueFull:               ErrRateLimit,
+	ErrIdempotencyKeyReused:    ErrUnprocessable,
+	ErrContentRejected:         ErrUnprocessable,
+	ErrInputUnprocessable:      ErrUnprocessable,
+	ErrInternal:                ErrServer,
+	ErrGenerationFailed:        ErrServer,
+	ErrServiceUnavailable:      ErrServer,
+	ErrGatewayTimeout:          ErrServer,
 }
 
 var classByCode = map[string]error{
@@ -163,7 +163,7 @@ var classByCode = map[string]error{
 	"revoked_api_key":            ErrAuthentication,
 	"insufficient_balance":       ErrBilling,
 	"spend_limit_exceeded":       ErrBilling,
-	"max_cost_exceeded":          ErrMaxCostExceeded,
+	"max_cost_estimate_exceeded": ErrMaxCostEstimateExceeded,
 	"account_restricted":         ErrBilling,
 	"account_suspended":          ErrPermissionDenied,
 	"ip_not_allowed":             ErrPermissionDenied,

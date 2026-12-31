@@ -194,7 +194,7 @@ func (s *ImagesService) Edit(ctx context.Context, p ImageEditParams, opts ...Req
 		addStr(body, "size", p.Size)
 		addStr(body, "response_format", p.ResponseFormat)
 		addStr(body, "user", p.User)
-		addStr(body, "max_cost", p.MaxCost)
+		addStr(body, "max_cost_estimate", p.MaxCostEstimate)
 		for k, v := range p.Extra {
 			if _, ok := body[k]; !ok {
 				body[k] = v
@@ -202,7 +202,7 @@ func (s *ImagesService) Edit(ctx context.Context, p ImageEditParams, opts ...Req
 		}
 		return doJSON[ImagesResponse](ctx, s.c, call{method: http.MethodPost, path: "/v1/images/edits", body: body}, opts)
 	}
-	fields := map[string]string{"model": p.Model, "prompt": p.Prompt, "size": p.Size, "response_format": p.ResponseFormat, "user": p.User, "max_cost": p.MaxCost}
+	fields := map[string]string{"model": p.Model, "prompt": p.Prompt, "size": p.Size, "response_format": p.ResponseFormat, "user": p.User, "max_cost_estimate": p.MaxCostEstimate}
 	if p.N != nil {
 		fields["n"] = strconv.Itoa(*p.N)
 	}
@@ -346,7 +346,7 @@ func (s *TranscriptionsService) NewText(ctx context.Context, p TranscriptionPara
 }
 
 func transcriptionBody(p TranscriptionParams) ([]byte, string, error) {
-	fields := map[string]string{"model": p.Model, "language": p.Language, "prompt": p.Prompt, "response_format": p.ResponseFormat, "user": p.User, "max_cost": p.MaxCost}
+	fields := map[string]string{"model": p.Model, "language": p.Language, "prompt": p.Prompt, "response_format": p.ResponseFormat, "user": p.User, "max_cost_estimate": p.MaxCostEstimate}
 	if p.Temperature != nil {
 		fields["temperature"] = strconv.FormatFloat(*p.Temperature, 'f', -1, 64)
 	}
@@ -730,7 +730,7 @@ type VideosService struct{ c *Client }
 // New creates a video (WithWait to block up to 60 s).
 func (s *VideosService) New(ctx context.Context, p VideoCreateParams, opts ...RequestOption) (*Video, error) {
 	if p.InputReferenceFile != nil {
-		fields := map[string]string{"model": p.Model, "prompt": p.Prompt, "seconds": p.Seconds, "size": p.Size, "webhook_url": p.WebhookURL, "user": p.User, "max_cost": p.MaxCost}
+		fields := map[string]string{"model": p.Model, "prompt": p.Prompt, "seconds": p.Seconds, "size": p.Size, "webhook_url": p.WebhookURL, "user": p.User, "max_cost_estimate": p.MaxCostEstimate}
 		extra := Extra{}
 		for k, v := range p.Extra {
 			extra[k] = v

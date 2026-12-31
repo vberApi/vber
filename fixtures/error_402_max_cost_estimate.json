@@ -5,7 +5,7 @@
     "body": {
       "model": "seedream-4-0",
       "prompt": "A red fox in fresh snow",
-      "max_cost": "0.0001"
+      "max_cost_estimate": "0.0001"
     }
   },
   "response": {
@@ -21,9 +21,9 @@
     "body": {
       "error": {
         "type": "billing_error",
-        "code": "max_cost_exceeded",
-        "message": "The estimated cost of this request (0.0360) exceeds max_cost (0.0001). Nothing was charged.",
-        "param": "max_cost",
+        "code": "max_cost_estimate_exceeded",
+        "message": "The estimated cost of this request (0.0360) exceeds max_cost_estimate (0.0001). Nothing was charged.",
+        "param": "max_cost_estimate",
         "request_id": "req_01MAB3PDH5F9WB36K0ZGRYMTZV"
       }
     }

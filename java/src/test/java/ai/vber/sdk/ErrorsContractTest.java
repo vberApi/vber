@@ -22,7 +22,7 @@ import ai.vber.sdk.errors.GenerationFailedException;
 import ai.vber.sdk.errors.IdempotencyKeyReusedException;
 import ai.vber.sdk.errors.InputUnprocessableException;
 import ai.vber.sdk.errors.InternalServerException;
-import ai.vber.sdk.errors.MaxCostExceededException;
+import ai.vber.sdk.errors.MaxCostEstimateExceededException;
 import ai.vber.sdk.errors.ModelRetiredException;
 import ai.vber.sdk.errors.NotFoundException;
 import ai.vber.sdk.errors.PermissionDeniedException;
@@ -90,7 +90,7 @@ class ErrorsContractTest {
         "error_400, BadRequestException, 400, invalid_request_error, invalid_parameter",
         "error_400_library_not_open, BadRequestException, 400, invalid_request_error, invalid_parameter",
         "error_400_library_not_eligible, BadRequestException, 400, invalid_request_error, invalid_parameter",
-        "error_402_max_cost, MaxCostExceededException, 402, billing_error, max_cost_exceeded",
+        "error_402_max_cost_estimate, MaxCostEstimateExceededException, 402, billing_error, max_cost_estimate_exceeded",
         "error_429, RateLimitException, 429, rate_limit_error, concurrency_limit_exceeded",
         "error_429_queue_full, QueueFullException, 429, rate_limit_error, queue_full",
         "error_409_not_cancellable, TaskNotCancellableException, 409, conflict_error, task_not_cancellable",
@@ -117,7 +117,7 @@ class ErrorsContractTest {
                 Map.entry(409, ConflictException.class), Map.entry(422, UnprocessableEntityException.class), Map.entry(429, RateLimitException.class),
                 Map.entry(500, InternalServerException.class), Map.entry(502, GenerationFailedException.class),
                 Map.entry(503, ServiceUnavailableException.class), Map.entry(504, GatewayTimeoutException.class));
-        Map<String, Class<?>> special = Map.of("max_cost_exceeded", MaxCostExceededException.class, "idempotency_key_reused", IdempotencyKeyReusedException.class,
+        Map<String, Class<?>> special = Map.of("max_cost_estimate_exceeded", MaxCostEstimateExceededException.class, "idempotency_key_reused", IdempotencyKeyReusedException.class,
                 "content_rejected", ContentRejectedException.class, "input_unprocessable", InputUnprocessableException.class,
                 "task_not_cancellable", TaskNotCancellableException.class, "queue_full", QueueFullException.class,
                 "model_retired", ModelRetiredException.class);
@@ -191,11 +191,11 @@ class ErrorsContractTest {
     }
 
     /**
-     * Every request schema of the contract that takes max_cost maps to the params builder the SDK
+     * Every request schema of the contract that takes max_cost_estimate maps to the params builder the SDK
      * sends it with, and that builder is billable: a new billable operation fails here until it is.
      */
     @Test
-    void everyBillableRequestTakesMaxCost() throws Exception {
+    void everyBillableRequestTakesMaxCostEstimate() throws Exception {
         JsonNode schemas = Support.JSON.readTree(Files.readString(Support.ROOT.resolve("spec/openapi.json"))).get("schemas");
         Map<String, Class<?>> params = new java.util.HashMap<>(Map.ofEntries(
                 Map.entry("ChatCompletionRequest", ChatCompletionParams.class), Map.entry("EmbeddingsRequest", EmbeddingParams.class),
@@ -210,13 +210,13 @@ class ErrorsContractTest {
         while (it.hasNext()) {
             Map.Entry<String, JsonNode> e = it.next();
             JsonNode props = e.getValue().get("properties");
-            if (props == null || !props.has("max_cost") || !e.getKey().endsWith("Request")) {
+            if (props == null || !props.has("max_cost_estimate") || !e.getKey().endsWith("Request")) {
                 continue;
             }
             Class<?> p = params.remove(e.getKey());
-            assertNotNull(p, "request schema " + e.getKey() + " takes max_cost: map it to its params");
+            assertNotNull(p, "request schema " + e.getKey() + " takes max_cost_estimate: map it to its params");
             assertTrue(BillableParams.class.isAssignableFrom(p), p.getSimpleName() + " is not BillableParams (" + e.getKey() + ")");
         }
-        assertTrue(params.isEmpty(), "no longer take max_cost: " + params.keySet());
+        assertTrue(params.isEmpty(), "no longer take max_cost_estimate: " + params.keySet());
     }
 }

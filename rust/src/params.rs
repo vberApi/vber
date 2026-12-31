@@ -6,16 +6,16 @@
 //! let params = ChatCompletionParams {
 //!     model: "<chat-model-id>".into(),
 //!     messages: vec![ChatMessage::user("Hello")],
-//!     max_cost: Some("0.5000".into()),
+//!     max_cost_estimate: Some("0.5000".into()),
 //!     ..Default::default()
 //! };
 //! ```
 //!
 //! `extra` carries further top-level body members (model parameters of the model's
-//! `input_schema`); a named field wins on a clash. Every billable request takes `max_cost` (USD,
+//! `input_schema`); a named field wins on a clash. Every billable request takes `max_cost_estimate` (USD,
 //! e.g. `"0.5000"`): a larger conservative estimate fails with
-//! [`ErrorKind::MaxCostExceeded`](crate::ErrorKind::MaxCostExceeded) before any work, and the
-//! charge never exceeds it.
+//! [`ErrorKind::MaxCostEstimateExceeded`](crate::ErrorKind::MaxCostEstimateExceeded) before any work.
+//! It checks the estimate only: the charge follows actual usage and can be above it.
 
 use std::collections::BTreeMap;
 
@@ -99,9 +99,9 @@ pub struct ChatCompletionParams {
     pub reasoning_effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
-    /// Caps the charge in USD, e.g. `"0.5000"`; `None`: no cap.
+    /// Limits the cost estimate in USD, e.g. `"0.5000"` (the charge follows actual usage); `None`: no limit.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_cost: Option<Money>,
+    pub max_cost_estimate: Option<Money>,
     /// Further body members.
     #[serde(skip)]
     pub extra: Extra,
@@ -118,9 +118,9 @@ pub struct EmbeddingParams {
     pub dimensions: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
-    /// Caps the charge in USD, e.g. `"0.5000"`; `None`: no cap.
+    /// Limits the cost estimate in USD, e.g. `"0.5000"` (the charge follows actual usage); `None`: no limit.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_cost: Option<Money>,
+    pub max_cost_estimate: Option<Money>,
     /// Further body members.
     #[serde(skip)]
     pub extra: Extra,
@@ -139,9 +139,9 @@ pub struct ImageGenerateParams {
     pub response_format: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
-    /// Caps the charge in USD, e.g. `"0.5000"`; `None`: no cap.
+    /// Limits the cost estimate in USD, e.g. `"0.5000"` (the charge follows actual usage); `None`: no limit.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_cost: Option<Money>,
+    pub max_cost_estimate: Option<Money>,
     /// Further body members.
     #[serde(skip)]
     pub extra: Extra,
@@ -199,8 +199,8 @@ pub struct ImageEditParams {
     pub size: Option<String>,
     pub response_format: Option<String>,
     pub user: Option<String>,
-    /// Caps the charge in USD, e.g. `"0.5000"`; `None`: no cap.
-    pub max_cost: Option<Money>,
+    /// Limits the cost estimate in USD, e.g. `"0.5000"` (the charge follows actual usage); `None`: no limit.
+    pub max_cost_estimate: Option<Money>,
     /// Further body members.
     pub extra: Extra,
 }
@@ -217,9 +217,9 @@ pub struct SpeechParams {
     pub speed: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
-    /// Caps the charge in USD, e.g. `"0.5000"`; `None`: no cap.
+    /// Limits the cost estimate in USD, e.g. `"0.5000"` (the charge follows actual usage); `None`: no limit.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_cost: Option<Money>,
+    pub max_cost_estimate: Option<Money>,
     /// Further body members.
     #[serde(skip)]
     pub extra: Extra,
@@ -236,8 +236,8 @@ pub struct TranscriptionParams {
     pub response_format: Option<String>,
     pub temperature: Option<f64>,
     pub user: Option<String>,
-    /// Caps the charge in USD, e.g. `"0.5000"`; `None`: no cap.
-    pub max_cost: Option<Money>,
+    /// Limits the cost estimate in USD, e.g. `"0.5000"` (the charge follows actual usage); `None`: no limit.
+    pub max_cost_estimate: Option<Money>,
     /// Further form fields.
     pub extra: Extra,
 }
@@ -254,9 +254,9 @@ pub struct TaskCreateParams {
     pub metadata: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
-    /// Caps the charge in USD, e.g. `"0.5000"`; `None`: no cap.
+    /// Limits the cost estimate in USD, e.g. `"0.5000"` (the charge follows actual usage); `None`: no limit.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_cost: Option<Money>,
+    pub max_cost_estimate: Option<Money>,
     /// Further body members.
     #[serde(skip)]
     pub extra: Extra,
@@ -298,9 +298,9 @@ pub struct VideoCreateParams {
     pub metadata: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
-    /// Caps the charge in USD, e.g. `"0.5000"`; `None`: no cap.
+    /// Limits the cost estimate in USD, e.g. `"0.5000"` (the charge follows actual usage); `None`: no limit.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_cost: Option<Money>,
+    pub max_cost_estimate: Option<Money>,
     /// Further body members.
     #[serde(skip)]
     pub extra: Extra,
@@ -338,9 +338,9 @@ pub struct MessageParams {
     pub tool_choice: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Object>,
-    /// Caps the charge in USD, e.g. `"0.5000"`; `None`: no cap.
+    /// Limits the cost estimate in USD, e.g. `"0.5000"` (the charge follows actual usage); `None`: no limit.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_cost: Option<Money>,
+    pub max_cost_estimate: Option<Money>,
     /// Further body members.
     #[serde(skip)]
     pub extra: Extra,
@@ -371,9 +371,9 @@ pub struct ResponseParams {
     pub metadata: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
-    /// Caps the charge in USD, e.g. `"0.5000"`; `None`: no cap.
+    /// Limits the cost estimate in USD, e.g. `"0.5000"` (the charge follows actual usage); `None`: no limit.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_cost: Option<Money>,
+    pub max_cost_estimate: Option<Money>,
     /// Further body members.
     #[serde(skip)]
     pub extra: Extra,

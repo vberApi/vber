@@ -20,7 +20,7 @@ final class Videos extends Resource
     /**
      * `input_reference` may be a URL, a reference object (['file_id' => …]) or a FileInput (multipart).
      *
-     * @param array<string, mixed> $params model, prompt, seconds, size, input_reference, webhook_url, metadata, max_cost
+     * @param array<string, mixed> $params model, prompt, seconds, size, input_reference, webhook_url, metadata, max_cost_estimate
      * @param array<string, mixed> $options idempotency_key, max_retries, headers, wait
      */
     public function create(array $params, array $options = []): Video

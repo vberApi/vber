@@ -69,13 +69,13 @@ type Quote struct {
 	Object string `json:"object"`
 	// CostEstimate is a conservative estimate sized from the request, not a cap. The final charge
 	// follows the actual usage (ChargeBasis "actual_usage"), is usually lower, and can be higher when
-	// the model used more than estimated unless the call sets max_cost (MaxCost), which it never
-	// exceeds.
+	// the model used more than estimated, whether or not the call sets max_cost_estimate (MaxCostEstimate):
+	// that limit checks the estimate only.
 	CostEstimate Money  `json:"cost_estimate"`
 	Currency     string `json:"currency"`
 	ChargeBasis  string `json:"charge_basis"`
-	// MaxCost is the request's max_cost; nil when none was set.
-	MaxCost *Money `json:"max_cost"`
+	// MaxCostEstimate is the request's max_cost_estimate; nil when none was set.
+	MaxCostEstimate *Money `json:"max_cost_estimate"`
 }
 
 // TaskStatus values; succeeded, failed and canceled are terminal.
@@ -108,7 +108,8 @@ type TaskError struct {
 
 // Task is a unified asynchronous task. Cost is set once the task is terminal; CostEstimate, the
 // conservative estimate it was quoted (not a cap), stays beside it so the two can be compared, and
-// MaxCost is the charge limit it runs under (nil when none was set): Cost never exceeds it. While
+// MaxCostEstimate is the limit on the estimate it was created under (nil when none was set): Cost follows
+// the actual usage and can be above it. While
 // queued (waiting for a free concurrency slot), QueuePosition is its place in its pool's queue (1 =
 // next to start); nil in every other status.
 type Task struct {
@@ -122,14 +123,14 @@ type Task struct {
 	Output        map[string]any `json:"output"`
 	// OutputExpired: the result files are gone (retention ended at ExpiresAt, or they were
 	// deleted); Output then carries no URLs.
-	OutputExpired bool           `json:"output_expired"`
-	Error         *TaskError     `json:"error"`
-	Cost          *Money         `json:"cost"`
-	CostEstimate  *Money         `json:"cost_estimate"`
-	MaxCost       *Money         `json:"max_cost"`
-	Currency      string         `json:"currency"`
-	Usage         map[string]any `json:"usage"`
-	CreatedAt     int64          `json:"created_at"`
+	OutputExpired   bool           `json:"output_expired"`
+	Error           *TaskError     `json:"error"`
+	Cost            *Money         `json:"cost"`
+	CostEstimate    *Money         `json:"cost_estimate"`
+	MaxCostEstimate *Money         `json:"max_cost_estimate"`
+	Currency        string         `json:"currency"`
+	Usage           map[string]any `json:"usage"`
+	CreatedAt       int64          `json:"created_at"`
 	// QueuedAt: when it began waiting in the queue; nil when it started as soon as it was created.
 	QueuedAt *int64 `json:"queued_at"`
 	// StartedAt: when it left the queue and started; nil while queued and if it never started.

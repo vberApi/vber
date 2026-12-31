@@ -246,7 +246,7 @@ func TestQuotesSendDryRun(t *testing.T) {
 	}
 }
 
-func TestQuoteChargeBasisAndMaxCost(t *testing.T) {
+func TestQuoteChargeBasisAndMaxCostEstimate(t *testing.T) {
 	needFixtures(t)
 	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
 		if r.URL.Path == "/v1/tasks" {
@@ -256,23 +256,23 @@ func TestQuoteChargeBasisAndMaxCost(t *testing.T) {
 		write(w, fixture(t, "chat_quote"))
 	})
 	c := newClient(t, s)
-	q, err := c.Tasks.Quote(ctx, vber.TaskCreateParams{Model: "v", Input: map[string]any{"prompt": "x"}, MaxCost: "5.0000"})
-	if err != nil || q.ChargeBasis != "actual_usage" || q.MaxCost == nil || *q.MaxCost != "5.0000" {
+	q, err := c.Tasks.Quote(ctx, vber.TaskCreateParams{Model: "v", Input: map[string]any{"prompt": "x"}, MaxCostEstimate: "5.0000"})
+	if err != nil || q.ChargeBasis != "actual_usage" || q.MaxCostEstimate == nil || *q.MaxCostEstimate != "5.0000" {
 		t.Fatalf("%+v %v", q, err)
 	}
-	if got := s.json(t, 0); got["max_cost"] != "5.0000" || got["dry_run"] != true {
+	if got := s.json(t, 0); got["max_cost_estimate"] != "5.0000" || got["dry_run"] != true {
 		t.Fatalf("%v", got)
 	}
 	q, err = c.Chat.Completions.Quote(ctx, vber.ChatCompletionParams{Model: "dev-chat", Messages: msgs})
-	if err != nil || q.MaxCost != nil {
+	if err != nil || q.MaxCostEstimate != nil {
 		t.Fatalf("%+v %v", q, err)
 	}
-	if _, set := s.json(t, 1)["max_cost"]; set {
-		t.Fatal("an empty MaxCost is not sent")
+	if _, set := s.json(t, 1)["max_cost_estimate"]; set {
+		t.Fatal("an empty MaxCostEstimate is not sent")
 	}
 }
 
-func TestMaxCostReachesEveryBillableCall(t *testing.T) {
+func TestMaxCostEstimateReachesEveryBillableCall(t *testing.T) {
 	needFixtures(t)
 	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
 		stream := r.Header.Get("Accept") == "text/event-stream"
@@ -294,34 +294,34 @@ func TestMaxCostReachesEveryBillableCall(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, err := c.Chat.Completions.New(ctx, vber.ChatCompletionParams{Model: "m", Messages: msgs, MaxCost: capUSD})
+	_, err := c.Chat.Completions.New(ctx, vber.ChatCompletionParams{Model: "m", Messages: msgs, MaxCostEstimate: capUSD})
 	must(err)
-	st, err := c.Chat.Completions.NewStreaming(ctx, vber.ChatCompletionParams{Model: "m", Messages: msgs, MaxCost: capUSD})
+	st, err := c.Chat.Completions.NewStreaming(ctx, vber.ChatCompletionParams{Model: "m", Messages: msgs, MaxCostEstimate: capUSD})
 	must(err)
 	_, err = st.FinalCompletion()
 	must(err)
-	_, err = c.Embeddings.New(ctx, vber.EmbeddingParams{Model: "e", Input: "x", MaxCost: capUSD})
+	_, err = c.Embeddings.New(ctx, vber.EmbeddingParams{Model: "e", Input: "x", MaxCostEstimate: capUSD})
 	must(err)
-	_, err = c.Images.Generate(ctx, vber.ImageGenerateParams{Model: "i", Prompt: "x", MaxCost: capUSD})
+	_, err = c.Images.Generate(ctx, vber.ImageGenerateParams{Model: "i", Prompt: "x", MaxCostEstimate: capUSD})
 	must(err)
-	_, err = c.Images.Edit(ctx, vber.ImageEditParams{Model: "i", Prompt: "x", Image: []string{"https://example.com/a.png"}, MaxCost: capUSD})
+	_, err = c.Images.Edit(ctx, vber.ImageEditParams{Model: "i", Prompt: "x", Image: []string{"https://example.com/a.png"}, MaxCostEstimate: capUSD})
 	must(err)
-	_, err = c.Images.Edit(ctx, vber.ImageEditParams{Model: "i", Prompt: "x", ImageFiles: []vber.FileData{file()}, MaxCost: capUSD})
+	_, err = c.Images.Edit(ctx, vber.ImageEditParams{Model: "i", Prompt: "x", ImageFiles: []vber.FileData{file()}, MaxCostEstimate: capUSD})
 	must(err)
-	audio, err := c.Audio.Speech.New(ctx, vber.SpeechParams{Model: "s", Input: "x", Voice: "v", MaxCost: capUSD})
+	audio, err := c.Audio.Speech.New(ctx, vber.SpeechParams{Model: "s", Input: "x", Voice: "v", MaxCostEstimate: capUSD})
 	must(err)
 	_, _ = audio.Bytes()
-	_, err = c.Audio.Transcriptions.New(ctx, vber.TranscriptionParams{Model: "t", File: file(), MaxCost: capUSD})
+	_, err = c.Audio.Transcriptions.New(ctx, vber.TranscriptionParams{Model: "t", File: file(), MaxCostEstimate: capUSD})
 	must(err)
-	_, err = c.Tasks.New(ctx, vber.TaskCreateParams{Model: "v", Input: map[string]any{"prompt": "x"}, MaxCost: capUSD})
+	_, err = c.Tasks.New(ctx, vber.TaskCreateParams{Model: "v", Input: map[string]any{"prompt": "x"}, MaxCostEstimate: capUSD})
 	must(err)
-	_, err = c.Videos.New(ctx, vber.VideoCreateParams{Model: "v", Prompt: "x", MaxCost: capUSD})
+	_, err = c.Videos.New(ctx, vber.VideoCreateParams{Model: "v", Prompt: "x", MaxCostEstimate: capUSD})
 	must(err)
-	_, err = c.Videos.New(ctx, vber.VideoCreateParams{Model: "v", Prompt: "x", InputReferenceFile: vber.Ptr(file()), MaxCost: capUSD})
+	_, err = c.Videos.New(ctx, vber.VideoCreateParams{Model: "v", Prompt: "x", InputReferenceFile: vber.Ptr(file()), MaxCostEstimate: capUSD})
 	must(err)
-	_, err = c.Messages.New(ctx, vber.MessageParams{Model: "m", MaxTokens: 8, Messages: []map[string]any{{"role": "user", "content": "x"}}, MaxCost: capUSD})
+	_, err = c.Messages.New(ctx, vber.MessageParams{Model: "m", MaxTokens: 8, Messages: []map[string]any{{"role": "user", "content": "x"}}, MaxCostEstimate: capUSD})
 	must(err)
-	_, err = c.Responses.New(ctx, vber.ResponseParams{Model: "m", Input: "x", MaxCost: capUSD})
+	_, err = c.Responses.New(ctx, vber.ResponseParams{Model: "m", Input: "x", MaxCostEstimate: capUSD})
 	must(err)
 	if s.count() != 13 {
 		t.Fatalf("%d calls", s.count())
@@ -329,25 +329,27 @@ func TestMaxCostReachesEveryBillableCall(t *testing.T) {
 	for i := 0; i < s.count(); i++ {
 		call := s.call(i)
 		if strings.HasPrefix(call.Header.Get("Content-Type"), "multipart/form-data") {
-			if !bytes.Contains(call.Body, []byte("name=\"max_cost\"\r\n\r\n"+capUSD+"\r\n")) {
-				t.Errorf("%s multipart lacks max_cost", call.Path)
+			if !bytes.Contains(call.Body, []byte("name=\"max_cost_estimate\"\r\n\r\n"+capUSD+"\r\n")) {
+				t.Errorf("%s multipart lacks max_cost_estimate", call.Path)
 			}
-		} else if s.json(t, i)["max_cost"] != capUSD {
-			t.Errorf("%s JSON lacks max_cost: %s", call.Path, call.Body)
+		} else if s.json(t, i)["max_cost_estimate"] != capUSD {
+			t.Errorf("%s JSON lacks max_cost_estimate: %s", call.Path, call.Body)
 		}
 	}
 }
 
-func TestMaxCostExceededIsTypedAndNotRetried(t *testing.T) {
+func TestMaxCostEstimateExceededIsTypedAndNotRetried(t *testing.T) {
 	needFixtures(t)
-	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) { write(w, fixture(t, "error_402_max_cost")) })
+	s := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) {
+		write(w, fixture(t, "error_402_max_cost_estimate"))
+	})
 	c := newClient(t, s, vber.WithMaxRetries(2))
-	_, err := c.Images.Generate(ctx, vber.ImageGenerateParams{Model: "i", Prompt: "x", MaxCost: "0.0001"})
+	_, err := c.Images.Generate(ctx, vber.ImageGenerateParams{Model: "i", Prompt: "x", MaxCostEstimate: "0.0001"})
 	var apiErr *vber.APIError
-	if !errors.As(err, &apiErr) || !errors.Is(err, vber.ErrMaxCostExceeded) || !errors.Is(err, vber.ErrBilling) {
+	if !errors.As(err, &apiErr) || !errors.Is(err, vber.ErrMaxCostEstimateExceeded) || !errors.Is(err, vber.ErrBilling) {
 		t.Fatalf("%T %v", err, err)
 	}
-	if apiErr.Status != 402 || apiErr.Code != "max_cost_exceeded" || apiErr.Param != "max_cost" || s.count() != 1 {
+	if apiErr.Status != 402 || apiErr.Code != "max_cost_estimate_exceeded" || apiErr.Param != "max_cost_estimate" || s.count() != 1 {
 		t.Fatalf("%+v after %d calls", apiErr, s.count())
 	}
 }
@@ -536,19 +538,19 @@ func TestWaitPollsAndRunFails(t *testing.T) {
 	if err != nil || task.Status != vber.TaskSucceeded || s.count() != 3 {
 		t.Fatalf("%v %v calls %d", task, err, s.count())
 	}
-	// The quote stays beside the charge once the task is terminal; no max_cost was set.
+	// The quote stays beside the charge once the task is terminal; no max_cost_estimate was set.
 	// It is an estimate, not a cap, so the charge may differ from it.
-	if task.Cost == nil || task.CostEstimate == nil || task.MaxCost != nil {
-		t.Fatalf("finished task cost %v estimate %v max_cost %v", task.Cost, task.CostEstimate, task.MaxCost)
+	if task.Cost == nil || task.CostEstimate == nil || task.MaxCostEstimate != nil {
+		t.Fatalf("finished task cost %v estimate %v max_cost_estimate %v", task.Cost, task.CostEstimate, task.MaxCostEstimate)
 	}
 	capped := map[string]any{}
 	for k, v := range done {
 		capped[k] = v
 	}
-	capped["max_cost"] = "0.5000"
+	capped["max_cost_estimate"] = "0.5000"
 	m := newServer(t, func(w http.ResponseWriter, r *http.Request, i int) { writeJSON(w, 200, capped) })
-	if got, err := newClient(t, m).Tasks.Get(ctx, "task_1"); err != nil || got.MaxCost == nil || *got.MaxCost != "0.5000" {
-		t.Fatalf("max_cost %v %v", got, err)
+	if got, err := newClient(t, m).Tasks.Get(ctx, "task_1"); err != nil || got.MaxCostEstimate == nil || *got.MaxCostEstimate != "0.5000" {
+		t.Fatalf("max_cost_estimate %v %v", got, err)
 	}
 	failed := map[string]any{}
 	for k, v := range done {

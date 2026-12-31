@@ -13,7 +13,7 @@ use Vber\Object\Quote;
 final class ChatCompletions extends Resource
 {
     /**
-     * @param array<string, mixed> $params model, messages, max_tokens, temperature, tools, max_cost, … (model parameters pass through)
+     * @param array<string, mixed> $params model, messages, max_tokens, temperature, tools, max_cost_estimate, … (model parameters pass through)
      * @param array<string, mixed> $options
      */
     public function create(array $params, array $options = []): ChatCompletion

@@ -28,7 +28,7 @@
       "error": null,
       "cost": "0.0483",
       "cost_estimate": "0.0472",
-      "max_cost": null,
+      "max_cost_estimate": null,
       "currency": "USD",
       "usage": {
         "output_tokens": 40176,

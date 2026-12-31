@@ -19,14 +19,20 @@ import (
 // DefaultProfile is used when no profile was chosen.
 const DefaultProfile = "default"
 
+// formerLimitKey (surface:former-name) is what max_cost_estimate was called before 0.4.0.
+const formerLimitKey = "max_" + "cost"
+
 // Profile holds per-environment settings.
 type Profile struct {
 	BaseURL string `json:"base_url,omitempty"`
 	Output  string `json:"output,omitempty"` // "table" (default) or "json"
 	Locale  string `json:"locale,omitempty"` // "en" or "zh-TW": language of model descriptions
-	// MaxCost caps every run and quote of the profile (USD, 4 decimals) unless --max-cost or
-	// VBER_MAX_COST says otherwise.
-	MaxCost string `json:"max_cost,omitempty"`
+	// MaxCostEstimate limits the cost estimate of every run and quote of the profile (USD, 4 decimals) unless --max-cost-estimate or
+	// VBER_MAX_COST_ESTIMATE says otherwise.
+	MaxCostEstimate string `json:"max_cost_estimate,omitempty"`
+	// LegacyMaxCost (surface:former-name) is the same setting under the name it had before 0.4.0. Load carries
+	// it over, so a limit set with an older release keeps refusing dearer requests; never written.
+	LegacyMaxCost string `json:"max_cost,omitempty"`
 	// ConfirmAbove is the estimate (USD) from which an interactive run asks before it starts;
 	// empty means DefaultConfirmAbove, "0.0000" asks before every run.
 	ConfirmAbove string `json:"confirm_above,omitempty"`
@@ -48,7 +54,7 @@ var Keys = []struct{ Name, Help string }{
 	{"base_url", "API base URL, e.g. https://api.example.com"},
 	{"output", "default output format: table or json"},
 	{"locale", "language of model descriptions: en or zh-TW"},
-	{"max_cost", "maximum charge of every run in USD, e.g. 1.0000 (--max-cost overrides it)"},
+	{"max_cost_estimate", "limit on the cost estimate of every run in USD, e.g. 1.0000 (--max-cost-estimate overrides it)"},
 	{"confirm_above", "interactive runs estimated at or above this many USD ask first (default " + DefaultConfirmAbove + ")"},
 }
 
@@ -88,6 +94,15 @@ func Load(dir string) (*File, error) {
 	}
 	if f.Profiles == nil {
 		f.Profiles = map[string]*Profile{}
+	}
+	for _, p := range f.Profiles {
+		if p == nil {
+			continue
+		}
+		if p.MaxCostEstimate == "" {
+			p.MaxCostEstimate = p.LegacyMaxCost
+		}
+		p.LegacyMaxCost = ""
 	}
 	return f, nil
 }
@@ -157,8 +172,8 @@ func (p *Profile) Get(key string) (string, error) {
 		return p.Output, nil
 	case "locale":
 		return p.Locale, nil
-	case "max_cost":
-		return p.MaxCost, nil
+	case "max_cost_estimate":
+		return p.MaxCostEstimate, nil
 	case "confirm_above":
 		return p.ConfirmAbove, nil
 	}
@@ -181,19 +196,19 @@ func (p *Profile) Set(key, value string) error {
 			return fmt.Errorf("locale must be en or zh-TW, not %q", value)
 		}
 		p.Locale = value
-	case "max_cost", "confirm_above":
+	case "max_cost_estimate", "confirm_above":
 		if value != "" {
 			usd, n, err := ui.ParseLimit(value)
 			if err != nil {
 				return fmt.Errorf("%s: %w", key, err)
 			}
-			if n <= 0 && key == "max_cost" {
-				return errors.New("max_cost must be above 0 (unset it to remove the cap)")
+			if n <= 0 && key == "max_cost_estimate" {
+				return errors.New("max_cost_estimate must be above 0 (unset it to remove the limit)")
 			}
 			value = usd
 		}
-		if key == "max_cost" {
-			p.MaxCost = value
+		if key == "max_cost_estimate" {
+			p.MaxCostEstimate = value
 		} else {
 			p.ConfirmAbove = value
 		}
@@ -207,6 +222,9 @@ func unknownKey(key string) error {
 	names := make([]string, len(Keys))
 	for i, k := range Keys {
 		names[i] = k.Name
+	}
+	if key == formerLimitKey {
+		return fmt.Errorf("%s was renamed max_cost_estimate: it limits the cost estimate, not the charge", key)
 	}
 	return fmt.Errorf("unknown key %q (keys: %s)", key, strings.Join(names, ", "))
 }

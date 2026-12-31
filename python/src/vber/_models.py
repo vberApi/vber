@@ -215,14 +215,15 @@ class Quote(BaseModel):
 
     ``cost_estimate`` is a conservative estimate sized from the request, not a cap: the final charge
     follows the actual usage (``charge_basis == "actual_usage"``), is usually lower, and can be higher
-    when the model used more than estimated unless the call sets ``max_cost``, which it never exceeds.
+    when the model used more than estimated, whether or not the call sets ``max_cost_estimate``: that limit
+    checks the estimate only.
     """
 
     object: str
     cost_estimate: Money
     currency: str
     charge_basis: Literal["actual_usage"]
-    max_cost: Optional[Money]
+    max_cost_estimate: Optional[Money]
 
 
 @_model
@@ -237,7 +238,8 @@ class TaskError(BaseModel):
 class Task(BaseModel):
     """A unified asynchronous task. ``cost`` is set once the task is terminal; ``cost_estimate``,
     the conservative estimate it was quoted (not a cap), stays beside it so the two can be compared,
-    and ``max_cost`` is the charge limit it runs under (``None`` when none was set). While
+    and ``max_cost_estimate`` is the limit on the estimate it was created under (``None`` when none was
+    set): ``cost`` follows the actual usage and can be above it. While
     ``queued`` (waiting for a free concurrency slot), ``queue_position`` is its place in its pool's
     queue (1 = next to start); ``None`` in every other status."""
 
@@ -254,7 +256,7 @@ class Task(BaseModel):
     error: Optional[TaskError]
     cost: Optional[Money]
     cost_estimate: Optional[Money]
-    max_cost: Optional[Money]
+    max_cost_estimate: Optional[Money]
     currency: str
     usage: Optional[Dict[str, Any]]
     created_at: int
